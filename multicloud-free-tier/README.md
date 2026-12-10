@@ -99,7 +99,7 @@ Server-rendered, ops-flavoured, no JavaScript build step.
 | Scheduling | **Bash** — a claim-loop worker and an hourly sweeper | Celery + Celery beat + Redis |
 | Provisioning | **Terraform** (`modules/aws`, `modules/gcp`) | *unchanged* |
 | Database | **Postgres** | *unchanged* |
-| CI | GitHub Actions — `ruff`, `shellcheck`, `ansible-lint`, plus the authorship-watermark check | — |
+| CI | GitHub Actions (repo root) — `ruff`, `pytest`, `compileall`, `node --check`, `shellcheck` | — |
 
 Auth is a **signed session cookie** (Flask's built-in `session`), not a JWT, so
 the UI and the JSON endpoints are one origin and there is no CORS surface and no
@@ -246,6 +246,7 @@ stateDiagram-v2
     active --> destroying: you click Destroy<br/>OR the sweeper flags it
     destroying --> destroyed: terraform destroy worked ✅
     destroying --> error: terraform destroy failed ❌
+    error --> destroying: you click Destroy
     destroyed --> [*]
     error --> [*]
 ```
@@ -487,5 +488,5 @@ docker-compose.yml       postgres, web, worker, sweeper
   for a portfolio demo, wrong for anything real — restrict the CIDR.
 - **Schema is applied, not migrated.** `db/schema.sql` runs idempotently on
   start; schema changes are applied directly in `db/schema.sql`.
-- **`ansible-lint` is advisory in CI** (non-blocking); `ruff` and `shellcheck`
-  are blocking.
+- **The Ansible playbooks and Terraform modules are not linted in CI**; only
+  `ruff`, `pytest` and `shellcheck` gate this project.

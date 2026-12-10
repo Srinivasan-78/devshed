@@ -7,7 +7,7 @@
   async function poll() {
     try {
       var res = await fetch("/resources/fragment", { credentials: "same-origin" });
-      if (!res.ok) return;
+      if (!res.ok || res.redirected) return; // redirected = session expired -> login page
       var html = await res.text();
       var current = document.getElementById("resources");
       if (current) current.outerHTML = html;

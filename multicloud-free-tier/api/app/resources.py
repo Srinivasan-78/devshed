@@ -168,12 +168,11 @@ def destroy_resource(user, resource_id):
     )
     if row is None:
         abort(404)
-    if row["status"] in ("active", "error"):
-        db.execute(
-            "UPDATE resources SET status = 'destroying', claimed_at = NULL, "
-            "updated_at = now() WHERE id = %(id)s",
-            {"id": str(resource_id)},
-        )
+    if row["status"] in ("active", "error") and db.execute(
+        "UPDATE resources SET status = 'destroying', claimed_at = NULL, "
+        "updated_at = now() WHERE id = %(id)s AND status IN ('active', 'error')",
+        {"id": str(resource_id)},
+    ):
         flash("teardown queued", "ok")
     else:
         flash(f"cannot destroy from status '{row['status']}'", "error")

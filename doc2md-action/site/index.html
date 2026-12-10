@@ -48,12 +48,12 @@
       <div class="pickers">
         <label class="ds-btn ds-btn-primary">
           Choose files
-          <input id="picker" type="file" multiple hidden
+          <input id="picker" type="file" multiple
                  accept=".pdf,.docx,.xlsx,.xlsm,.xlsb,.xls,.ods,.pptx,.csv,.tsv,.txt,.md,.markdown,.rst,.log,.html,.htm,.xml,.zip,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp,.gif">
         </label>
         <label class="ds-btn">
           Choose a folder
-          <input id="folder-picker" type="file" webkitdirectory directory multiple hidden>
+          <input id="folder-picker" type="file" webkitdirectory directory multiple>
         </label>
       </div>
     </div>
@@ -83,7 +83,7 @@
       </div>
     </div>
 
-    <p id="status" class="micro status" hidden></p>
+    <p id="status" class="micro status" role="status" hidden></p>
   </section>
 
   <section id="results" class="section-bleed" hidden>

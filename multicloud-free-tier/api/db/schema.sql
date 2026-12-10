@@ -1,5 +1,5 @@
 -- Idempotent bootstrap schema. Applied on every container start by
--- bin/entrypoint.sh (safe to re-run). db/migrations/ keeps the numbered trail.
+-- bin/entrypoint.sh (safe to re-run). There is no migrations directory.
 --
 -- Ported from the SQLAlchemy models in the old api/app/models/models.py:
 --   * UUID enum column -> text + CHECK constraint (no CREATE TYPE to migrate)

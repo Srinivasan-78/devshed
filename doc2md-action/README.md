@@ -98,7 +98,7 @@ down the belt on its own.
 
 ```mermaid
 flowchart TD
-    S[Push to GitHub] --> P[Install Python 3.11]
+    S[Push to GitHub] --> P[Install Python 3.12]
     P --> T[Install Tesseract for OCR<br/>and LibreOffice for old Office files]
     T --> G[Find every file matching 'files']
     G --> L[For each file...]
@@ -241,10 +241,11 @@ and status — plus a preview of the text.
 ## Deploying it
 
 1. In **Settings → Pages**, set **Source** to **GitHub Actions**.
-2. Push to `main`. `.github/workflows/pages.yml` publishes `site/` to
-   `https://<user>.github.io/<repo>/`.
+2. Push to `main`. The repository's `.github/workflows/pages.yml` publishes `site/` to
+   `https://<user>.github.io/<repo>/doc2md-action/site/`.
 
-To try it locally, run `python -m http.server -d site` and open <http://localhost:8000>.
+To try it locally, run `python -m http.server` from the repository root (the page loads
+`../../shared/`) and open <http://localhost:8000/doc2md-action/site/>.
 
 ## How it differs from the Action
 
@@ -267,6 +268,5 @@ To try it locally, run `python -m http.server -d site` and open <http://localhos
 | `action.yml` | The Action's inputs, outputs and job steps |
 | `src/convert.py` | The converter that runs on the GitHub runner |
 | `site/` | The browser converter (`index.html`, `app.js`, `style.css`) |
-| `.github/workflows/pages.yml` | Publishes `site/` to GitHub Pages |
-| `.github/workflows/example.yml` | A working example of using the Action (`workflow_dispatch` manual trigger) |
+| `.github/workflows/pages.yml` (repository root) | Publishes `site/` to GitHub Pages |
 | `docs/img/` | The diagrams in this README |

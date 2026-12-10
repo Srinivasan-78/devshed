@@ -37,7 +37,7 @@ def validate(data):
         got = len(chunks) if isinstance(chunks, list) else "non-list"
         raise ValueError(f"expected 6-16 chunks, got {got}")
     for i, c in enumerate(chunks):
-        if "text" not in c or not isinstance(c["text"], str) or not c["text"].strip():
+        if not isinstance(c, dict) or not isinstance(c.get("text"), str) or not c["text"].strip():
             raise ValueError(f"chunk {i} missing/empty 'text'")
         words = len(c["text"].split())
         if words > 60:
@@ -107,7 +107,7 @@ def call_gemini(prompt, api_key):
 def call_deepseek(prompt, api_key):
     from openai import OpenAI, RateLimitError, APIStatusError
 
-    client = OpenAI(api_key=api_key, base_url="https://api.deepseek.com")
+    client = OpenAI(api_key=api_key, base_url="https://api.deepseek.com", timeout=120)
 
     last_err = None
     for attempt in range(1, 3):

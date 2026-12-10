@@ -26,7 +26,7 @@
         <label>Provider
           <select name="provider">
             {% for p in providers %}
-              <option value="{{ p }}">{{ p }}{% if p in configured %} — configured{% endif %}</option>
+              <option value="{{ p }}"{% if not catalog[p].implemented %} disabled{% endif %}>{{ p }}{% if p in configured %} — configured{% endif %}</option>
             {% endfor %}
           </select>
         </label>
@@ -42,7 +42,7 @@
       <h2>Provision <span class="muted">(free-tier only, server-enforced)</span></h2>
       <form method="post" action="{{ url_for('resources.create_resource') }}" class="row">
         <input type="hidden" name="resource_type" value="compute">
-        <select name="provider">
+        <select name="provider" aria-label="Provider">
           {% for p, meta in catalog.items() %}
             <option value="{{ p }}"{% if not meta.implemented %} disabled{% endif %}>
               {{ p }}{% if not meta.implemented %} (module not built yet){% endif %}

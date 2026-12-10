@@ -98,14 +98,15 @@
     const copyBtn = document.getElementById("copy-btn");
 
     function update() {
-      const t = (topic.value || "TCP/IP").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      const raw = topic.value || "TCP/IP";
+      const t = pwsh.checked ? `'${raw.replace(/'/g, "''")}'` : `'${raw.replace(/'/g, "'\\''")}'`;
       const g = bg.value;
       const lines = [
         "cd study-brainrot-generator",
         "pip install -r requirements.txt",
       ];
       if (pwsh.checked) {
-        lines.push(`$env:TOPIC = "${t}"`);
+        lines.push(`$env:TOPIC = ${t}`);
         if (manual.checked) {
           lines.push("python scripts/script_gen.py --check");
         } else {
@@ -116,10 +117,10 @@
         lines.push(`$env:BACKGROUND_GROUP = "${g}"; python scripts/assemble.py`);
       } else {
         if (manual.checked) {
-          lines.push(`TOPIC="${t}" python scripts/script_gen.py --check`);
+          lines.push(`TOPIC=${t} python scripts/script_gen.py --check`);
         } else {
-          lines.push(`TOPIC="${t}" python scripts/research.py`);
-          lines.push(`TOPIC="${t}" GEMINI_API_KEY="$GEMINI_API_KEY" python scripts/script_gen.py`);
+          lines.push(`TOPIC=${t} python scripts/research.py`);
+          lines.push(`TOPIC=${t} GEMINI_API_KEY="$GEMINI_API_KEY" python scripts/script_gen.py`);
         }
         lines.push("python scripts/voice_gen.py");
         lines.push(`BACKGROUND_GROUP="${g}" python scripts/assemble.py`);

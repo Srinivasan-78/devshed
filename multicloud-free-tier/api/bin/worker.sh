@@ -52,7 +52,7 @@ while true; do
     psql -Xq -v id="$id" <<'SQL' || true
 UPDATE resources
    SET status = 'error',
-       error_message = 'worker: ansible-playbook run failed',
+       error_message = COALESCE(error_message, 'worker: ansible-playbook run failed'),
        claimed_at = NULL,
        updated_at = now()
  WHERE id = :'id';

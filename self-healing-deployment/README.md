@@ -155,7 +155,7 @@ sequenceDiagram
 
 ---
 
-## The three possible endings
+## The four possible endings
 
 | What went wrong | Was anything replaced? | What happens | Logged as |
 |---|---|---|---|

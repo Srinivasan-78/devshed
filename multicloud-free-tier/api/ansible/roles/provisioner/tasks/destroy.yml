@@ -46,7 +46,7 @@
 
         - name: Re-render tfvars (spec + credentials)
           ansible.builtin.copy:
-            content: "{{ (job.spec | combine(cred_raw.stdout | from_json)) | to_nice_json }}"
+            content: "{{ ((cred_raw.stdout | from_json) | combine(job.spec)) | to_nice_json }}"
             dest: "{{ workspace }}/terraform.tfvars.json"
             mode: "0600"
           no_log: true

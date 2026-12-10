@@ -91,7 +91,7 @@ function render(events) {
   const container = document.getElementById("events");
   const empty = document.getElementById("empty");
   container.innerHTML = "";
-  if (!events || events.length === 0) {
+  if (!Array.isArray(events) || events.length === 0) {
     empty.style.display = "block";
     return;
   }

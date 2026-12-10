@@ -66,6 +66,10 @@ main:focus { outline: none; }
 .drop-title { margin: 0 0 0.4rem; font-size: 1.15rem; font-weight: 600; }
 .card-body { margin: 0 auto 1.25rem; max-width: 48ch; color: var(--c-mute); font-size: 0.9rem; }
 .pickers { display: flex; flex-wrap: wrap; gap: 0.55rem; justify-content: center; }
+/* Visually hidden but still focusable, so keyboard users can open the pickers. */
+.pickers label { position: relative; }
+.pickers input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.pickers label:focus-within { outline: 2px solid var(--c-signal); outline-offset: 2px; }
 
 .options-head { margin-bottom: 0.85rem; }
 .options-grid { display: flex; flex-wrap: wrap; gap: 1rem 1.35rem; align-items: flex-end; }

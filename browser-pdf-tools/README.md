@@ -71,17 +71,17 @@ flowchart TD
     style E fill:#eef7ef,stroke:#63b06b
 ```
 
-The whole website is **one single page**. There are four `<section>` blocks in `index.html`, and only one of them is visible at a time. "Changing screens" is really just JavaScript adding the CSS class `active` to one section and taking it off the others — the function `showScreen()` in `app.js:37`. Nothing ever reloads.
+The whole website is **one single page**. There are four `<section>` blocks in `index.html`, and only one of them is visible at a time. "Changing screens" is really just JavaScript adding the CSS class `active` to one section and taking it off the others — the function `showScreen()` in `app.js:53`. Nothing ever reloads.
 
 ---
 
 ## What's inside the box (the files)
 
 ```
-pdf/
+browser-pdf-tools/
 ├── index.html         the skeleton — the 4 screens, and nothing else
 ├── style.css          the paint job — colors, spacing, the tool-card grid
-├── app.js             the brain — every single thing the site does (~490 lines)
+├── app.js             the brain — every single thing the site does (~580 lines)
 ├── main.py            the optional helper server, for the Edit Text tool
 ├── requirements.txt   the 4 Python packages that helper needs
 ├── Dockerfile         a recipe for running the helper in a container
@@ -115,7 +115,7 @@ curl -sL <url> | openssl dgst -sha384 -binary | openssl base64 -A
 
 ### 1. There is one big notebook called `state`
 
-Everything the app is currently thinking about lives in one object (`app.js:33`):
+Everything the app is currently thinking about lives in one object (`resetState()`, `app.js:45`):
 
 ```js
 state = {
@@ -134,7 +134,7 @@ state = {
 
 Pressing **← Tools** or **Start over** calls `resetState()`, which throws the whole notebook away and starts fresh. That's why the app never gets confused between two jobs.
 
-The clever bit is `pageOrder`. The app almost never *really* moves pages around while you're working — it just rearranges this little list of numbers. Only at the very end does it build a real PDF by copying pages in that order (`copyOrderTo()`, `app.js:428`). Shuffling numbers is instant; shuffling actual PDF pages is slow.
+The clever bit is `pageOrder`. The app almost never *really* moves pages around while you're working — it just rearranges this little list of numbers. Only at the very end does it build a real PDF by copying pages in that order (`copyOrderTo()`, `app.js:499`). Shuffling numbers is instant; shuffling actual PDF pages is slow.
 
 ### 2. What happens when you drop a file in
 
@@ -155,7 +155,7 @@ sequenceDiagram
     Browser->>You: show the thumbnail grid
 ```
 
-Those little page pictures ("thumbnails") are made in `renderThumbs()` (`app.js:181`). For each page, pdf.js paints it onto a `<canvas>` at 40% size — a canvas is just a rectangle the browser can draw pixels on. Then, depending on which tool you chose, the code attaches different behavior to each thumbnail:
+Those little page pictures ("thumbnails") are made in `renderThumbs()` (`app.js:236`). For each page, pdf.js paints it onto a `<canvas>` at 40% size — a canvas is just a rectangle the browser can draw pixels on. Then, depending on which tool you chose, the code attaches different behavior to each thumbnail:
 
 - **Remove** → clicking toggles it into `removedSet` and shows a ✕
 - **Extract** → clicking toggles it in `keepSet` and shows a ✓ (everything starts selected)
@@ -167,7 +167,7 @@ Same grid, different personality. That's the whole design of the app.
 
 ### 3. What happens when you press Process
 
-One `switch` statement (`app.js:388`) sends you to the right function:
+One `switch` statement (`app.js:443`) sends you to the right function:
 
 ```mermaid
 flowchart LR
@@ -188,11 +188,11 @@ flowchart LR
 
 Notice how boring most of them are — Remove, Extract and Reorder are *the same function* with a different list of page numbers. Once you see that, the app is much smaller than it looks.
 
-At the end, `showResult()` (`app.js:492`) turns the finished bytes into a **Blob** (a pretend file that only exists in memory) and makes a URL for it. Clicking Download creates an invisible `<a download>` link and clicks it for you. The "file" was never on any server — it was invented in your RAM about a second earlier.
+At the end, `showResult()` (`app.js:566`) turns the finished bytes into a **Blob** (a pretend file that only exists in memory) and makes a URL for it. Clicking Download creates an invisible `<a download>` link and clicks it for you. The "file" was never on any server — it was invented in your RAM about a second earlier.
 
 ### 4. Two gotchas worth knowing
 
-**PDF coordinates are upside down.** In a browser, y=0 is the *top*. In a PDF, y=0 is the *bottom*. So when you click to add text, the code has to flip it (`app.js:469`):
+**PDF coordinates are upside down.** In a browser, y=0 is the *top*. In a PDF, y=0 is the *bottom*. So when you click to add text, the code has to flip it (`app.js:543`):
 
 ```js
 y: pageHeight - t.y / t.scale
@@ -234,13 +234,13 @@ sequenceDiagram
     Browser->>You: Download
 ```
 
-*Note: In the browser UI, if `BACKEND_URL` is left empty in `app.js`, the "Edit Text" tool card is cleanly disabled and dimmed with instructions to start `main.py`.*
+*Note: the backend URL is stored in your browser (`localStorage`), not in `app.js`. Until one is set, the "Edit Text" card says it needs `main.py`; choose a file and use **Set Backend URL** in its workspace.*
 
 **Redaction, in kid terms:** a white sticker over a word is a lie — the word is still under it. PyMuPDF's `add_redact_annot` + `apply_redactions` is more like *dissolving* the ink. The letters are genuinely gone from the file.
 
 **Font matching:** the server looks up the original font by its `xref` (a PDF's internal address number), extracts it, and re-embeds it so your new text is indistinguishable. If the font isn't embedded — some PDFs just say "use Helvetica, you've probably got it" — it falls back to the closest standard font, picking bold/italic/serif/mono from the style flags. That's `pick_fallback_font()` in `main.py`.
 
-If you never set `BACKEND_URL`, this tool politely tells you it's unavailable and the other eight keep working exactly as before.
+If you never set a backend URL, this tool politely tells you it's unavailable and the other eight keep working exactly as before.
 
 ---
 
@@ -266,15 +266,11 @@ docker build -t pdf-backend .
 docker run -p 8000:8000 pdf-backend
 ```
 
-Then open `app.js` and point `BACKEND_URL` (line 14) at wherever it's running:
-
-```js
-const BACKEND_URL = "http://localhost:8000";
-```
+Then open the Edit Text tool, choose a PDF, click **Set Backend URL** and enter wherever it's running (e.g. `http://localhost:8000`). It is saved in your browser's `localStorage`.
 
 **Two things to be careful about before you show this to the world:**
 
-- `main.py` currently allows requests from *any* website (`allow_origins=["*"]`). Change that to your real address, e.g. `["https://yourname.github.io"]`.
+- `main.py` only accepts browser requests from the origins in the `ALLOWED_ORIGINS` environment variable (comma-separated; default `http://localhost:8000,http://127.0.0.1:8000`). Set it to the address the page is served from, e.g. `ALLOWED_ORIGINS=https://yourname.github.io`. Uploads are capped by `MAX_UPLOAD_BYTES` (default 50 MiB).
 - This has to be a normal always-on server — your own machine, a VPS, Fly.io, Render. It **cannot** be a GitHub Actions runner: a runner only wakes up for CI events, it isn't listening for web requests, and the token you'd need to trigger one would be visible to anyone who viewed the page source.
 
 ---
