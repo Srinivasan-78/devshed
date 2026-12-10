@@ -16,6 +16,8 @@ RestartSec=15s
 # Generous, so a big world always finishes saving before SIGKILL.
 TimeoutStopSec=180
 KillSignal=SIGTERM
+# TERM only run.sh, whose trap types `stop`; the rest get SIGKILL on timeout.
+KillMode=mixed
 SuccessExitStatus=0 143
 
 NoNewPrivileges=true

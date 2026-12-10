@@ -99,7 +99,7 @@ down the belt on its own.
 ```mermaid
 flowchart TD
     S[Push to GitHub] --> P[Install Python 3.12]
-    P --> T[Install Tesseract for OCR<br/>and LibreOffice for old Office files]
+    P --> T[Install Tesseract for OCR<br/>and, if old Office files exist, LibreOffice]
     T --> G[Find every file matching 'files']
     G --> L[For each file...]
     L --> C[Convert it to Markdown]
@@ -192,8 +192,9 @@ wire anything up.
 
 ## Good to know
 
-- Runs on `ubuntu-latest`. It installs Tesseract (for OCR) and LibreOffice (for old Office
-  files) at the start of the job, which adds a minute or two to the first run.
+- Runs on `ubuntu-latest`. It installs Tesseract (for OCR, unless `ocr` is `off`) at the start
+  of the job. LibreOffice is installed only when the repository contains `.doc`, `.xls` or
+  `.ppt` files (or `files` points outside the workspace), which adds a minute or two.
 - On Windows or macOS runners the conversion still works, but scans and old Office files are
   skipped with a warning.
 - `total-tokens` is an estimate, roughly four characters per token. Close enough for
@@ -253,8 +254,9 @@ To try it locally, run `python -m http.server` from the repository root (the pag
   browser. Use the Action for those. Binary `.xls` is read directly by SheetJS and works here.
 - OCR uses tesseract.js. The first OCR run downloads a language model (a few megabytes) and is
   noticeably slower than Tesseract on a runner.
-- PDF text, DOCX, PPTX and spreadsheets use pdf.js, mammoth, JSZip and SheetJS, all loaded from
-  jsDelivr, so the page needs network access on first load.
+- PDF text, DOCX, PPTX and spreadsheets use pdf.js, mammoth, JSZip and SheetJS, loaded from
+  jsDelivr (SheetJS from cdn.sheetjs.com) with pinned versions and `integrity` hashes, so the
+  page needs network access on first load.
 - Conversions run in a pool sized from `navigator.hardwareConcurrency`, with a matching pool of
   Tesseract workers, and results are held as Blobs so a large batch does not fill the JS heap.
   Folder structure is preserved in the downloaded zip.

@@ -10,6 +10,4 @@ DATABASE_URL = os.environ["DATABASE_URL"]
 SECRET_KEY = os.environ["SECRET_KEY"]
 FERNET_KEY = os.environ["FERNET_KEY"]
 
-TERRAFORM_ROOT = os.environ.get("TERRAFORM_ROOT", "/terraform")
 MAX_RESOURCES_PER_PROVIDER = int(os.environ.get("MAX_RESOURCES_PER_PROVIDER", "1"))
-AUTO_DESTROY_HOURS = int(os.environ.get("AUTO_DESTROY_HOURS", "24"))

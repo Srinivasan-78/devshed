@@ -79,19 +79,21 @@
     <div class="upload-row">
       <label for="fileInput" class="ds-btn ds-btn-primary">Load deployments.json</label>
       <input type="file" id="fileInput" class="visually-hidden" accept="application/json" />
-      <span id="fileName" class="file-name">Loaded default: deployment_log/deployments.json</span>
+      <span id="fileName" class="file-name"></span>
     </div>
   </section>
 </main>
 
 <script>
 const ICONS = { success: "✓", rollback: "↺", failed: "✕" };
+const EMPTY_HTML = document.getElementById("empty").innerHTML;
 
 function render(events) {
   const container = document.getElementById("events");
   const empty = document.getElementById("empty");
   container.innerHTML = "";
   if (!Array.isArray(events) || events.length === 0) {
+    empty.innerHTML = EMPTY_HTML;
     empty.style.display = "block";
     return;
   }
@@ -139,8 +141,14 @@ function render(events) {
 
 fetch("../deployment_log/deployments.json")
   .then(r => r.ok ? r.json() : Promise.reject())
-  .then(render)
-  .catch(() => render([]));
+  .then(events => {
+    render(events);
+    document.getElementById("fileName").textContent = "Loaded default: deployment_log/deployments.json";
+  })
+  .catch(() => {
+    render([]);
+    document.getElementById("fileName").textContent = "Default log could not be loaded";
+  });
 
 document.getElementById("fileInput").addEventListener("change", (ev) => {
   const file = ev.target.files[0];

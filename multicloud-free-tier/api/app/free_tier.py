@@ -46,9 +46,9 @@ SUPPORTED_PROVIDERS = list(FREE_TIER_ALLOWLIST.keys())
 # A provider is only provisionable if terraform/modules/<provider> exists.
 # azure and oracle are on the allowlist above -- their free-tier specs are
 # researched and correct -- but no module has been written for them yet, so
-# provisioning one would queue a Celery job that dies on os.listdir of a
-# directory that is not there, after the user has already stored real cloud
-# credentials. Reject it at the API instead, and let /catalog say so.
+# provisioning one would queue a job that the Ansible provisioner fails at its
+# "module blueprint must exist" check, after the user has already stored real
+# cloud credentials. Reject it at the API instead, and let /catalog say so.
 IMPLEMENTED_PROVIDERS = {"aws", "gcp"}
 
 

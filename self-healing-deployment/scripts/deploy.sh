@@ -14,6 +14,9 @@ CONTAINER_PORT="${CONTAINER_PORT:-8080}"
 HEALTH_ENDPOINT="${HEALTH_ENDPOINT:-/health}"
 LOG_PATH="${LOG_PATH:-$ROOT_DIR/deployment_log/deployments.json}"
 
+# Any docker command that aborts the script (set -e) still leaves a log entry.
+trap 'python3 "$ROOT_DIR/scripts/log_event.py" --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "script_error: $BASH_COMMAND"' ERR
+
 echo "=== Deploying $APP_NAME:$TARGET_VERSION ==="
 
 # 1. Build new image

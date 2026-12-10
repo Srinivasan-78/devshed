@@ -327,7 +327,7 @@
         else t.removeAttribute("aria-current");
         if (active) t.scrollIntoView({ block: "nearest", inline: "nearest" });
       });
-      if (key === "home" || !TOOLS[key]) {
+      if (key === "home" || !Object.hasOwn(TOOLS, key)) {
         workspace.classList.remove("open");
         launcher.style.display = "block";
         frame.src = "about:blank";
@@ -343,11 +343,16 @@
       history.replaceState(null, "", "#" + key);
     }
 
-    tabs.forEach(t => t.addEventListener("click", () => selectTool(t.dataset.tool)));
-    document.querySelectorAll("[data-launch]").forEach(b => b.addEventListener("click", () => selectTool(b.dataset.launch)));
+    // Clicks set the hash so each tool gets a history entry; hashchange does the switching.
+    tabs.forEach(t => t.addEventListener("click", () => { location.hash = t.dataset.tool; }));
+    document.querySelectorAll("[data-launch]").forEach(b => b.addEventListener("click", () => { location.hash = b.dataset.launch; }));
+    window.addEventListener("hashchange", () => {
+      const key = location.hash.replace("#", "");
+      selectTool(Object.hasOwn(TOOLS, key) ? key : "home");
+    });
 
     const initial = location.hash.replace("#", "");
-    if (TOOLS[initial]) selectTool(initial);
+    if (Object.hasOwn(TOOLS, initial)) selectTool(initial);
   </script>
 </body>
 </html>

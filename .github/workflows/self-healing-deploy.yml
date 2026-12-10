@@ -1,0 +1,76 @@
+name: Self-Healing Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "self-healing-deployment/**"
+      - ".github/workflows/self-healing-deploy.yml"
+  workflow_dispatch:
+    inputs:
+      target_version:
+        description: "Version tag to deploy"
+        required: true
+        default: "v1"
+      force_fail:
+        description: "Simulate a broken deploy (chaos test)"
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: self-healing-deployment/ansible
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"
+
+      # The playbook only uses ansible.builtin modules; no collections needed.
+      - name: Install Ansible
+        run: pip install ansible-core
+
+      # Inputs go through env, never straight into the script body, so a
+      # crafted workflow_dispatch input cannot inject shell commands.
+      - name: Resolve version tag
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.target_version }}
+          SHA: ${{ github.sha }}
+        run: |
+          version="${INPUT_VERSION:-$SHA}"
+          case "$version" in
+            [!A-Za-z0-9_]* | *[!A-Za-z0-9_.-]*)
+              echo "ERROR: target_version must be a valid Docker tag (got '$version')" >&2
+              exit 1
+              ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy with self-healing gate
+        env:
+          TARGET_VERSION: ${{ steps.version.outputs.version }}
+          FORCE_FAIL: ${{ inputs.force_fail || 'false' }}
+        run: |
+          ansible-playbook -i inventory.ini deploy.yml \
+            -e "target_version=$TARGET_VERSION" \
+            -e "force_fail=$FORCE_FAIL"
+
+      - name: Upload deployment log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: deployment-log-${{ github.run_id }}
+          path: self-healing-deployment/deployment_log/deployments.json
+          if-no-files-found: warn

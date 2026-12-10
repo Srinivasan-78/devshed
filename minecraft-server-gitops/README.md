@@ -84,7 +84,7 @@ sequenceDiagram
     You->>GitHub: git push (you changed config/server.properties)
     GitHub->>Robot: "Something changed — go do the deploy"
     Robot->>Robot: Unlock the deploy key (a secret)
-    Robot->>Host: rsync — copy the whole repo over
+    Robot->>Host: rsync — copy minecraft-server-gitops/ over
     Robot->>Host: "Back up the world first!"
     Host->>MC: save-off, save-all, then tar the world
     Robot->>Host: "Download the right server jar"
@@ -122,13 +122,13 @@ minecraft-server-gitops/
 │   └── runtime/
 │       ├── minecraft.service  tells Linux how to keep the server running
 │       └── run.sh             the command that actually starts Java
-│
-└── .github/
-    ├── workflows/             the three robots
-    │   ├── provision.yml
-    │   ├── deploy.yml
-    │   └── backup.yml
-    └── actions/ssh-setup/     shared "connect to the host" step
+
+.github/                       (at the root of the devshed monorepo, not in this folder)
+├── workflows/                 the three robots
+│   ├── minecraft-provision.yml
+│   ├── minecraft-deploy.yml
+│   └── minecraft-backup.yml
+└── actions/ssh-setup/         shared "connect to the host" step
 ```
 
 **Rule of thumb:** if you're changing how the *game* behaves, it's in `config/`. If you're changing how the *machinery* behaves, it's in `scripts/`. Most people only ever touch `config/`.
@@ -170,7 +170,7 @@ minecraft-server-gitops/
 
 ## The three robots (workflows)
 
-Each robot is a file in `.github/workflows/`. They all do the same first two steps — unlock the SSH key, copy the repo to the host — and then differ.
+Each robot is a file in the monorepo's root `.github/workflows/`. They all do the same first two steps — unlock the SSH key, copy this `minecraft-server-gitops/` folder (and nothing else from the monorepo) to the host — and then differ. None of them does anything until you set the repository variable `MINECRAFT_ENABLED` to `true` (step 4); until then every run is skipped, not failed.
 
 ```mermaid
 flowchart TD
@@ -178,9 +178,9 @@ flowchart TD
         S1["🔑 Write the deploy key"] --> S2["🚚 rsync the repo → host"]
     end
 
-    shared --> P["🏗️ <b>provision.yml</b><br/>Build the kitchen"]
-    shared --> D["📦 <b>deploy.yml</b><br/>Change the menu"]
-    shared --> B["💾 <b>backup.yml</b><br/>Photocopy the world"]
+    shared --> P["🏗️ <b>minecraft-provision.yml</b><br/>Build the kitchen"]
+    shared --> D["📦 <b>minecraft-deploy.yml</b><br/>Change the menu"]
+    shared --> B["💾 <b>minecraft-backup.yml</b><br/>Photocopy the world"]
 
     P --> P1["Install Java, jq, curl<br/>Create the 'minecraft' user<br/>Make /opt/minecraft<br/>Accept the EULA<br/>Install the systemd unit<br/>Download the jar<br/>Start it up"]
     D --> D1["Back up first<br/>Swap the jar if the version changed<br/>Copy config/ across<br/>Restart<br/>Check it came back"]
@@ -189,9 +189,9 @@ flowchart TD
 
 | Robot | When it runs | What it's for |
 |---|---|---|
-| **Provision Server** (`provision.yml`) | You click a button in the Actions tab | The very first setup. Safe to re-run any time — it never deletes a world. |
-| **Deploy Config & Version** (`deploy.yml`) | Automatically on every push that touches `config/` or `scripts/`, or by button | The everyday one. 95% of your life is this robot. |
-| **Backup World** (`backup.yml`) | Every Sunday at 04:00 UTC, or by button (with optional artifact download) | Insurance. |
+| **Minecraft - Provision Server** (`minecraft-provision.yml`) | You click a button in the Actions tab | The very first setup. Safe to re-run any time — it never deletes a world. |
+| **Minecraft - Deploy Config & Version** (`minecraft-deploy.yml`) | Automatically on every push to `main` that touches `minecraft-server-gitops/config/` or `minecraft-server-gitops/scripts/`, or by button | The everyday one. 95% of your life is this robot. It always restarts the server, even if nothing in the jar changed. |
+| **Minecraft - Backup World** (`minecraft-backup.yml`) | Every Sunday at 04:00 UTC, or by button (with optional artifact download) | Insurance. |
 
 All three share a **concurrency group** called `minecraft-vm`, which is a fancy way of saying: *only one robot may touch the server at a time, and the others politely queue.* Two robots restarting the server at once would be a mess.
 
@@ -292,9 +292,8 @@ sudo tee /etc/sudoers.d/minecraft-deploy >/dev/null <<'EOF'
                                   /home/<user>/minecraft-deploy/scripts/sync-config.sh
 <user> ALL=(ALL) NOPASSWD: /home/<user>/minecraft-deploy/scripts/backup.sh, \
                            /home/<user>/minecraft-deploy/scripts/status.sh, \
-                           /usr/bin/systemctl restart minecraft, \
-                           /usr/bin/cp /opt/minecraft/backups/world-*.tar.gz /tmp/, \
-                           /usr/bin/chown * /tmp/world-*.tar.gz
+                           /usr/bin/systemctl restart minecraft
+<user> ALL=(minecraft) NOPASSWD: /usr/bin/cat /opt/minecraft/backups/world-*.tar.gz
 EOF
 sudo chmod 440 /etc/sudoers.d/minecraft-deploy
 sudo visudo -cf /etc/sudoers.d/minecraft-deploy   # check it before you log out
@@ -303,7 +302,7 @@ sudo visudo -cf /etc/sudoers.d/minecraft-deploy   # check it before you log out
 Replace `<user>` with your actual SSH username. Two details that look fussy but aren't:
 
 - **`SETENV:`** on the first three. The workflows pass one-off overrides as environment variables (`sudo MC_RESTART=false … update.sh`), and `sudo` refuses to set variables it wasn't told to allow. Without that tag every deploy fails with *"sorry, you are not allowed to set the following environment variables"*.
-- **`cp` and `chown` carry their arguments.** Listed bare, they would let the deploy key copy any file anywhere as root — which is simply root. Pinning the arguments limits them to the one thing the backup download actually needs.
+- **The backup download runs as `minecraft`, not root.** In sudoers a `*` also matches spaces, so `world-*.tar.gz` cannot truly pin the argument — `cat` could be handed extra paths. That is why this rule uses `(minecraft)`: whatever it is tricked into reading, it can only read what the unprivileged `minecraft` user could read anyway. The backup workflow runs exactly `sudo -u minecraft /usr/bin/cat /opt/minecraft/backups/world-<stamp>.tar.gz`.
 
 Then read [Safety and security](#safety-and-security), because this step has a catch worth understanding.
 
@@ -318,7 +317,12 @@ Then read [Safety and security](#safety-and-security), because this step has a c
 | `SSH_PRIVATE_KEY` | The whole contents of `~/.ssh/mc_deploy` |
 | `SSH_KNOWN_HOSTS` | Output of `ssh-keyscan -H <host>` — optional, but recommended |
 
-Also optional: a repository **variable** `SSH_PORT`, if your SSH isn't on port 22.
+Then add a repository **variable** (*Settings → Secrets and variables → Actions → Variables*):
+
+| Variable | What goes in it |
+|---|---|
+| `MINECRAFT_ENABLED` | `true` — the on-switch. Without it all three workflows are skipped. |
+| `SSH_PORT` | Optional, if your SSH isn't on port 22 |
 
 > 💡 The workflows reference a GitHub **environment** called `minecraft`. Put the secrets there if you want an approval gate before every deploy; plain repository secrets work fine otherwise.
 >
@@ -336,7 +340,7 @@ Or set the lists to `[]` if you don't want a whitelist or any ops yet.
 
 ### 6. Run **Provision Server**
 
-Actions tab → *Provision Server* → *Run workflow*. Watch the log. At the end you get a little status table telling you whether the server is alive, which version it's running, and how big the world is.
+Actions tab → *Minecraft - Provision Server* → *Run workflow*. Watch the log. At the end you get a little status table telling you whether the server is alive, which version it's running, and how big the world is.
 
 Then open Minecraft, add a server, and type your host's address. 🎉
 
@@ -376,7 +380,7 @@ flowchart LR
 
 ### Restart without changing anything
 
-Actions → *Deploy Config & Version* → *Run workflow* → choose `restart-only`.
+Actions → *Minecraft - Deploy Config & Version* → *Run workflow* → choose `restart-only`.
 
 The other choices:
 
@@ -389,13 +393,18 @@ The other choices:
 
 ### Restore a backup
 
-On the host:
+On the host. Move the current world aside first — extracting on top of it would leave behind any region files created after the backup, giving you a mix of old and new:
 
 ```bash
 sudo systemctl stop minecraft
+for d in world world_nether world_the_end; do
+  sudo mv -T "/opt/minecraft/$d" "/opt/minecraft/$d.before-restore" 2>/dev/null || true
+done
 sudo -u minecraft tar -xzf /opt/minecraft/backups/world-<stamp>.tar.gz -C /opt/minecraft
 sudo systemctl start minecraft
 ```
+
+Once you're happy, delete the `*.before-restore` folders (a second restore can't move the world aside while they still exist). If you changed `level-name` in `server.properties`, use that name instead of `world`.
 
 ### Type commands into the server console
 
@@ -428,7 +437,7 @@ You don't need this section to use the project. It's here for when you get curio
 └── world/  world_nether/  world_the_end/          the actual world
 
 /etc/systemd/system/minecraft.service    the "keep this running" instruction
-/home/<user>/minecraft-deploy/           where the robot rsyncs this repo
+/home/<user>/minecraft-deploy/           where the robot rsyncs this folder
 ```
 
 ### Why there's a `run.sh` and not just a `java` command
@@ -437,7 +446,7 @@ Two problems, both solved by that little script:
 
 **Problem 1 — the server keeps hanging up.** Minecraft reads commands from its standard input. If you point that at a normal file, the server reads to the end, sees "no more input", decides the operator has left, and shuts itself down. So `run.sh` starts a `sleep infinity` process that holds the pipe open forever. The pipe never ends, so the server never thinks you've gone.
 
-**Problem 2 — pulling the plug mid-save.** When you run `systemctl stop`, Linux sends a polite "please finish up" signal (`SIGTERM`). Java doesn't know what to do with that, so it would just die — possibly mid-write. `run.sh` catches the signal and instead types `stop` into the console, which is the proper in-game shutdown that saves everything first. The unit file allows a generous 180 seconds for that to happen.
+**Problem 2 — one clean way to shut down.** When you run `systemctl stop`, Linux sends a polite "please finish up" signal (`SIGTERM`). The unit uses `KillMode=mixed`, so that signal goes only to `run.sh`, not to Java directly. `run.sh` catches it and types `stop` into the console — the server's normal in-game shutdown, which saves everything first. The unit file allows a generous 180 seconds for that to happen before anything still running is force-killed.
 
 ```mermaid
 flowchart TD
@@ -491,7 +500,7 @@ The `minecraft.service` file locks the server into a small box:
 | Server starts, then dies seconds later | `MC_MEMORY` is bigger than the machine's actual RAM | Lower it; leave ~2 GB for the OS |
 | Friends can't join, but the workflow is green | Port 25565 open in only one of the two firewalls | Check the cloud firewall *and* `ufw` |
 | Wrong Java version errors | Newer Minecraft needs newer Java | Bump `MC_JAVA_VERSION` and re-run *Provision Server* |
-| Nightly backups quietly stopped | GitHub pauses scheduled workflows on repos with 60 days of no activity | Push anything, or run the workflow by hand |
+| Weekly backups quietly stopped | GitHub pauses scheduled workflows on repos with 60 days of no activity | Push anything, or run the workflow by hand |
 
 **Your first two debugging moves, always:**
 
@@ -504,17 +513,20 @@ sudo journalctl -u minecraft -n 100  # what did it say on the way down?
 
 ## Safety and security
 
-Three things worth knowing plainly:
+Four things worth knowing plainly:
 
 **1. Port 22 is open to the entire internet.** It has to be — GitHub's runners don't have fixed IP addresses, so there's nothing you can allow-list. Defend it properly: keep `PasswordAuthentication no` in `/etc/ssh/sshd_config` so only keys work, and consider installing `fail2ban` to block repeat guessers.
 
 **2. Push access to `main` is effectively root on the host.** The sudoers rule in step 3 only allows specific scripts — but those scripts come *from this repository*. Anyone who can change a script and push it can make the host run it as root. So:
 
-- Keep the repository **private**.
+- Keep the list of people with **write access** short.
 - **Protect `main`** with branch protection.
+- Put the SSH secrets in the `minecraft` **environment** with required reviewers if you want a human approval before each run.
 - **Never** let these workflows run on pull requests from forks.
 
-**3. The backup keeps 7 archives, on the same machine as the world.** That protects you from "I made a bad change." It does **not** protect you from "the machine died." For anything you'd be sad to lose, push the archive off the host to object storage. Downloading backups as GitHub artifacts is opt-in for a reason — worlds outgrow the artifact size limits fast.
+**3. `config/` is public.** The devshed repository is public, and its GitHub Pages site publishes `minecraft-server-gitops/config/*` so the launcher's Minecraft panel can show it. Anyone can read your `server.properties`, `server.env`, ops list and whitelist. **Never put a secret in `config/`** — no RCON password, no tokens. Secrets belong in GitHub secrets only.
+
+**4. The backup keeps 7 archives, on the same machine as the world.** That protects you from "I made a bad change." It does **not** protect you from "the machine died." For anything you'd be sad to lose, push the archive off the host to object storage. Downloading backups as GitHub artifacts is opt-in for a reason — worlds outgrow the artifact size limits fast.
 
 ---
 

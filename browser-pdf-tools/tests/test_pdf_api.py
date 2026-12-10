@@ -73,3 +73,9 @@ def test_inspect_and_apply_edits_roundtrip():
     )
     assert res2.status_code == 200
     assert res2.headers["content-type"] == "application/pdf"
+
+    out = pymupdf.open(stream=res2.content, filetype="pdf")
+    text = out[0].get_text()
+    out.close()
+    assert "Updated" in text
+    assert "Hello" not in text

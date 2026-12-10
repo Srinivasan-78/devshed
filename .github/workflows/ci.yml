@@ -31,11 +31,11 @@ jobs:
             -r self-healing-deployment/app/requirements.txt \
             -r study-brainrot-generator/requirements.txt
       - name: Run Ruff checks
-        run: ruff check --select E9,F63,F7,F82 browser-pdf-tools doc2md-action/src multicloud-free-tier/api self-healing-deployment study-brainrot-generator/scripts
+        run: ruff check --select E9,F63,F7,F82 browser-pdf-tools doc2md-action/src doc2md-action/tests multicloud-free-tier/api multicloud-free-tier/tests self-healing-deployment study-brainrot-generator/scripts study-brainrot-generator/tests
       - name: Run pytest suite
         run: pytest -q
       - name: Compile-check all Python files
-        run: python -m compileall -q browser-pdf-tools doc2md-action/src multicloud-free-tier/api self-healing-deployment study-brainrot-generator/scripts
+        run: python -m compileall -q browser-pdf-tools doc2md-action/src doc2md-action/tests multicloud-free-tier/api multicloud-free-tier/tests self-healing-deployment study-brainrot-generator/scripts study-brainrot-generator/tests
       - name: Validate JSON files
         run: python -c "import glob, json; [json.load(open(f, encoding='utf-8')) for f in glob.glob('**/*.json', recursive=True, include_hidden=True)]"
       - name: Syntax-check JS files

@@ -34,6 +34,10 @@ variable "region" {
 variable "zone" {
   type    = string
   default = "us-west1-a"
+  validation {
+    condition     = can(regex("^(us-west1|us-central1|us-east1)-[a-z]$", var.zone))
+    error_message = "Always-free e2-micro is only free in a us-west1, us-central1, or us-east1 zone."
+  }
 }
 
 variable "project_id" {

@@ -35,8 +35,8 @@
 
     - name: Assemble workspace path + tfvars (locked spec + caller credentials)
       ansible.builtin.set_fact:
-        workspace: "{{ terraform_root }}/tenants/{{ job.user_id }}/{{ job.provider }}"
-        tfvars: "{{ (cred_raw.stdout | from_json) | combine(job.spec) }}"
+        workspace: "{{ terraform_root }}/tenants/{{ job.user_id }}/{{ job.provider }}/{{ resource_id }}"
+        tfvars: "{{ (cred_raw.stdout | from_json) | combine(job.spec | dict2items | rejectattr('key', 'in', spec_display_keys) | items2dict) }}"
       no_log: true
 
     - name: Ensure tenant workspace exists

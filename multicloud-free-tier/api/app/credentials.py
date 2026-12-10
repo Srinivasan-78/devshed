@@ -43,6 +43,9 @@ def store(user):
     if missing:
         flash(f"missing required credential keys for {provider}: {', '.join(missing)}", "error")
         return redirect(url_for("resources.dashboard"))
+    if provider == "gcp" and not isinstance(payload["gcp_service_account_json"], str):
+        flash("gcp_service_account_json must be the key file's JSON as a string", "error")
+        return redirect(url_for("resources.dashboard"))
 
     db.execute(
         """

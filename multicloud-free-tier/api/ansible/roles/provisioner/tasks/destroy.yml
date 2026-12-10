@@ -21,15 +21,28 @@
 
     - name: Resolve workspace path
       ansible.builtin.set_fact:
-        workspace: "{{ terraform_root }}/tenants/{{ job.user_id }}/{{ job.provider }}"
+        workspace: "{{ terraform_root }}/tenants/{{ job.user_id }}/{{ job.provider }}/{{ resource_id }}"
 
     - name: Look for existing terraform state
       ansible.builtin.stat:
         path: "{{ workspace }}/terraform.tfstate"
       register: tfstate
 
+    # Rows provisioned before workspaces became per-resource keep their state
+    # in the old shared tenants/<user>/<provider> directory.
+    - name: Look for state in the pre-per-resource workspace
+      ansible.builtin.stat:
+        path: "{{ workspace | dirname }}/terraform.tfstate"
+      register: legacy_tfstate
+      when: not tfstate.stat.exists
+
+    - name: Use the pre-per-resource workspace
+      ansible.builtin.set_fact:
+        workspace: "{{ workspace | dirname }}"
+      when: not tfstate.stat.exists and legacy_tfstate.stat.exists
+
     - name: terraform destroy (only if something was provisioned)
-      when: tfstate.stat.exists
+      when: tfstate.stat.exists or (legacy_tfstate.stat.exists | default(false))
       block:
         - name: Credentials must exist to destroy
           ansible.builtin.assert:
@@ -46,7 +59,7 @@
 
         - name: Re-render tfvars (spec + credentials)
           ansible.builtin.copy:
-            content: "{{ ((cred_raw.stdout | from_json) | combine(job.spec)) | to_nice_json }}"
+            content: "{{ ((cred_raw.stdout | from_json) | combine(job.spec | dict2items | rejectattr('key', 'in', spec_display_keys) | items2dict)) | to_nice_json }}"
             dest: "{{ workspace }}/terraform.tfvars.json"
             mode: "0600"
           no_log: true

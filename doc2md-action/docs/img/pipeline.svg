@@ -37,11 +37,11 @@
     <!-- right: markdown -->
     <text x="775" y="46" font-size="18" font-weight="600" fill="#2c2a4a" text-anchor="middle">What you get</text>
     <rect x="690" y="70" width="170" height="180" rx="10" fill="#ffffff" stroke="#c9c5e8" stroke-width="2"/>
-    <text x="710" y="100" font-size="13" font-family="JetBrains Mono, Consolas, monospace" fill="#6b4ee6"># Page 1</text>
+    <text x="710" y="100" font-size="13" font-family="JetBrains Mono, Consolas, monospace" fill="#6b4ee6">## Page 1</text>
     <rect x="710" y="112" width="120" height="8" rx="4" fill="#e2defb"/>
     <rect x="710" y="128" width="130" height="8" rx="4" fill="#e2defb"/>
     <rect x="710" y="144" width="95" height="8" rx="4" fill="#e2defb"/>
-    <text x="710" y="178" font-size="13" font-family="JetBrains Mono, Consolas, monospace" fill="#6b4ee6"># Page 2</text>
+    <text x="710" y="178" font-size="13" font-family="JetBrains Mono, Consolas, monospace" fill="#6b4ee6">## Page 2</text>
     <rect x="710" y="190" width="125" height="8" rx="4" fill="#e2defb"/>
     <rect x="710" y="206" width="105" height="8" rx="4" fill="#e2defb"/>
     <rect x="710" y="222" width="135" height="8" rx="4" fill="#e2defb"/>

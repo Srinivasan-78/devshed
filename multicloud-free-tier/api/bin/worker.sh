@@ -2,8 +2,12 @@
 # Polls Postgres for work and hands each job to Ansible.
 #
 # One row at a time, claimed atomically with FOR UPDATE SKIP LOCKED and a
-# claimed_at stamp, so running two workers never double-runs a job.
+# claimed_at stamp, so running two workers never double-runs a job. A claim
+# goes stale after claim_minutes; each run is killed before that, so a
+# reclaimed job can never still be running elsewhere.
 set -uo pipefail
+
+claim_minutes=30
 
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
@@ -19,7 +23,7 @@ claim_sql="
 UPDATE resources SET claimed_at = now()
 WHERE id = (
     SELECT id FROM resources
-    WHERE (claimed_at IS NULL OR claimed_at < now() - interval '30 minutes')
+    WHERE (claimed_at IS NULL OR claimed_at < now() - interval '${claim_minutes} minutes')
       AND status IN ('pending', 'destroying')
     ORDER BY created_at
     FOR UPDATE SKIP LOCKED
@@ -30,7 +34,7 @@ RETURNING id::text || ' ' || status;
 
 echo "[worker] started"
 while true; do
-  job="$(psql -XqtAc "$claim_sql" 2>/dev/null || true)"
+  job="$(psql -XqtAc "$claim_sql" || true)"
   if [ -z "$job" ]; then
     sleep 3
     continue
@@ -45,7 +49,7 @@ while true; do
   esac
 
   echo "[worker] $status $id -> ansible-playbook $playbook"
-  if ansible-playbook -i 'localhost,' -c local "ansible/$playbook" -e "resource_id=$id"; then
+  if timeout -k 60 "$((claim_minutes - 5))m" ansible-playbook -i 'localhost,' -c local "ansible/$playbook" -e "resource_id=$id"; then
     echo "[worker] done $id"
   else
     echo "[worker] FAILED $id"

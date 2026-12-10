@@ -64,14 +64,14 @@ flowchart TD
     C -->|press <b>Process</b>| D["✅ Result screen"]
     D -->|press <b>Download</b>| E["💾 New PDF saved<br/>to your Downloads folder"]
     D -->|press <b>Start over</b>| A
-    C -->|press <b>← Tools</b>| A
+    C -->|press <b>← All PDF Tools</b>| A
 
     style A fill:#eef2fb,stroke:#2f6fed
     style D fill:#eef7ef,stroke:#63b06b
     style E fill:#eef7ef,stroke:#63b06b
 ```
 
-The whole website is **one single page**. There are four `<section>` blocks in `index.html`, and only one of them is visible at a time. "Changing screens" is really just JavaScript adding the CSS class `active` to one section and taking it off the others — the function `showScreen()` in `app.js:53`. Nothing ever reloads.
+The whole website is **one single page**. There are four `<section>` blocks in `index.html`, and only one of them is visible at a time. "Changing screens" is really just JavaScript adding the CSS class `active` to one section and taking it off the others — the function `showScreen()` in `app.js:54`. Nothing ever reloads.
 
 ---
 
@@ -132,9 +132,9 @@ state = {
 }
 ```
 
-Pressing **← Tools** or **Start over** calls `resetState()`, which throws the whole notebook away and starts fresh. That's why the app never gets confused between two jobs.
+Pressing **← All PDF Tools** or **Start over** calls `resetState()`, which throws the whole notebook away and starts fresh. That's why the app never gets confused between two jobs.
 
-The clever bit is `pageOrder`. The app almost never *really* moves pages around while you're working — it just rearranges this little list of numbers. Only at the very end does it build a real PDF by copying pages in that order (`copyOrderTo()`, `app.js:499`). Shuffling numbers is instant; shuffling actual PDF pages is slow.
+The clever bit is `pageOrder`. The app almost never *really* moves pages around while you're working — it just rearranges this little list of numbers. Only at the very end does it build a real PDF by copying pages in that order (`copyOrderTo()`, `app.js:502`). Shuffling numbers is instant; shuffling actual PDF pages is slow.
 
 ### 2. What happens when you drop a file in
 
@@ -155,7 +155,7 @@ sequenceDiagram
     Browser->>You: show the thumbnail grid
 ```
 
-Those little page pictures ("thumbnails") are made in `renderThumbs()` (`app.js:236`). For each page, pdf.js paints it onto a `<canvas>` at 40% size — a canvas is just a rectangle the browser can draw pixels on. Then, depending on which tool you chose, the code attaches different behavior to each thumbnail:
+Those little page pictures ("thumbnails") are made in `renderThumbs()` (`app.js:237`). For each page, pdf.js paints it onto a `<canvas>` at 40% size — a canvas is just a rectangle the browser can draw pixels on. Then, depending on which tool you chose, the code attaches different behavior to each thumbnail:
 
 - **Remove** → clicking toggles it into `removedSet` and shows a ✕
 - **Extract** → clicking toggles it in `keepSet` and shows a ✓ (everything starts selected)
@@ -167,7 +167,7 @@ Same grid, different personality. That's the whole design of the app.
 
 ### 3. What happens when you press Process
 
-One `switch` statement (`app.js:443`) sends you to the right function:
+One `switch` statement (`app.js:446`) sends you to the right function:
 
 ```mermaid
 flowchart LR
@@ -188,11 +188,11 @@ flowchart LR
 
 Notice how boring most of them are — Remove, Extract and Reorder are *the same function* with a different list of page numbers. Once you see that, the app is much smaller than it looks.
 
-At the end, `showResult()` (`app.js:566`) turns the finished bytes into a **Blob** (a pretend file that only exists in memory) and makes a URL for it. Clicking Download creates an invisible `<a download>` link and clicks it for you. The "file" was never on any server — it was invented in your RAM about a second earlier.
+At the end, `showResult()` (`app.js:569`) turns the finished bytes into a **Blob** (a pretend file that only exists in memory) and makes a URL for it. Clicking Download creates an invisible `<a download>` link and clicks it for you. The "file" was never on any server — it was invented in your RAM about a second earlier.
 
 ### 4. Two gotchas worth knowing
 
-**PDF coordinates are upside down.** In a browser, y=0 is the *top*. In a PDF, y=0 is the *bottom*. So when you click to add text, the code has to flip it (`app.js:543`):
+**PDF coordinates are upside down.** In a browser, y=0 is the *top*. In a PDF, y=0 is the *bottom*. So when you click to add text, the code has to flip it (`app.js:546`):
 
 ```js
 y: pageHeight - t.y / t.scale
@@ -238,7 +238,9 @@ sequenceDiagram
 
 **Redaction, in kid terms:** a white sticker over a word is a lie — the word is still under it. PyMuPDF's `add_redact_annot` + `apply_redactions` is more like *dissolving* the ink. The letters are genuinely gone from the file.
 
-**Font matching:** the server looks up the original font by its `xref` (a PDF's internal address number), extracts it, and re-embeds it so your new text is indistinguishable. If the font isn't embedded — some PDFs just say "use Helvetica, you've probably got it" — it falls back to the closest standard font, picking bold/italic/serif/mono from the style flags. That's `pick_fallback_font()` in `main.py`.
+**Font matching:** the server looks up the original font by its `xref` (a PDF's internal address number), extracts it, and re-embeds it so your new text is indistinguishable. If the font isn't embedded — some PDFs just say "use Helvetica, you've probably got it" — it falls back to the closest standard font, picking bold/italic/serif/mono from the style flags. That's `pick_fallback_font()` in `main.py`. The same fallback is used when the embedded font is only a *subset* that lacks a letter you typed, or when its name doesn't match the one the text reports — so the result is readable, but not always in the original font.
+
+Edit Text does not support rotated pages yet; the server answers with a clear error for those.
 
 If you never set a backend URL, this tool politely tells you it's unavailable and the other eight keep working exactly as before.
 
@@ -268,9 +270,10 @@ docker run -p 8000:8000 pdf-backend
 
 Then open the Edit Text tool, choose a PDF, click **Set Backend URL** and enter wherever it's running (e.g. `http://localhost:8000`). It is saved in your browser's `localStorage`.
 
-**Two things to be careful about before you show this to the world:**
+**Things to be careful about before you show this to the world:**
 
-- `main.py` only accepts browser requests from the origins in the `ALLOWED_ORIGINS` environment variable (comma-separated; default `http://localhost:8000,http://127.0.0.1:8000`). Set it to the address the page is served from, e.g. `ALLOWED_ORIGINS=https://yourname.github.io`. Uploads are capped by `MAX_UPLOAD_BYTES` (default 50 MiB).
+- `main.py` accepts browser requests from `http://localhost` / `http://127.0.0.1` on any port, plus the origins in the `ALLOWED_ORIGINS` environment variable (comma-separated). For a deployed page, set it to the address the page is served from, e.g. `ALLOWED_ORIGINS=https://yourname.github.io`.
+- Uploads over `MAX_UPLOAD_BYTES` (default 50 MiB) are refused — early when the request declares its size, otherwise after reading. That is a safety net, not a real limit: put the server behind a reverse proxy with a request-body size limit (e.g. nginx `client_max_body_size`) before exposing it.
 - This has to be a normal always-on server — your own machine, a VPS, Fly.io, Render. It **cannot** be a GitHub Actions runner: a runner only wakes up for CI events, it isn't listening for web requests, and the token you'd need to trigger one would be visible to anyone who viewed the page source.
 
 ---
@@ -279,7 +282,7 @@ Then open the Edit Text tool, choose a PDF, click **Set Backend URL** and enter 
 
 For the eight offline tools: your file is opened, changed, and saved entirely inside your browser tab. No upload, no server, no logs, no account, no cookies. Close the tab and every trace is gone.
 
-For Edit Text: the PDF is sent to the helper server — which is a program **you** started, on a machine **you** control. It holds the file in memory, does the edit, sends it back, and keeps nothing.
+For Edit Text: the PDF is sent to the helper server — which is a program **you** started, on a machine **you** control. It holds the file in memory (large uploads briefly in a temporary file), does the edit, sends it back, and keeps nothing.
 
 Two details that keep that promise honest:
 

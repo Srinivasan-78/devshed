@@ -34,17 +34,6 @@
   transform: translateY(-1px);
 }
 
-.tool-card.disabled {
-  opacity: 0.6 !important;
-  cursor: not-allowed;
-  background: var(--c-panel-2);
-}
-
-.tool-card.disabled:hover {
-  border-color: var(--c-rule);
-  transform: none;
-}
-
 .tool-card .tag {
   font-family: var(--font-mono);
   font-size: 0.72rem;
@@ -53,7 +42,6 @@
   text-transform: uppercase;
   color: var(--c-signal);
 }
-.tool-card.disabled .tag { color: var(--c-mute); }
 .tool-card .name { font-weight: 700; font-size: 1.04rem; letter-spacing: -0.015em; color: var(--c-body); }
 .desc, .tool-card .desc { color: var(--c-mute); font-size: 0.88rem; line-height: 1.45; }
 

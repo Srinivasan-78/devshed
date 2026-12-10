@@ -25,6 +25,8 @@ services:
   worker:
     build: ./api
     command: ["bash", "bin/wait-for-pg.sh", "bash", "bin/worker.sh"]
+    healthcheck:
+      disable: true
     env_file: ./api/.env
     depends_on:
       - postgres
@@ -35,6 +37,8 @@ services:
   sweeper:
     build: ./api
     command: ["bash", "bin/wait-for-pg.sh", "bash", "bin/sweeper.sh"]
+    healthcheck:
+      disable: true
     env_file: ./api/.env
     depends_on:
       - postgres

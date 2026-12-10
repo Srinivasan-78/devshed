@@ -13,6 +13,7 @@ load_env "$REPO_DIR/config/server.env"
 : "${MC_TYPE:=paper}"
 : "${MC_VERSION:=latest}"
 : "${MC_MEMORY:=4G}"
+: "${MC_JAVA_ARGS:=}"
 
 need curl; need jq
 
@@ -40,14 +41,9 @@ ln -sfn "$target" "$MC_ROOT/server.jar"
 chown -h "$MC_USER:$MC_USER" "$MC_ROOT/server.jar"
 log "Active jar: $MC_TYPE $resolved"
 
-# Keep the unit's copy of the version in step with the repo.
+# Keep the unit's copy of the settings (incl. JVM flags) in step with the repo.
 if [ -f "$MC_ROOT/server.env" ]; then
-  _s_type="${MC_TYPE//&/\\&}"; _s_type="${_s_type//|/\\|}"
-  _s_ver="${resolved//&/\\&}"; _s_ver="${_s_ver//|/\\|}"
-  _s_mem="${MC_MEMORY//&/\\&}"; _s_mem="${_s_mem//|/\\|}"
-  sed -i -e "s|^MC_TYPE=.*|MC_TYPE=$_s_type|" \
-         -e "s|^MC_VERSION=.*|MC_VERSION=$_s_ver|" \
-         -e "s|^MC_MEMORY=.*|MC_MEMORY=$_s_mem|" "$MC_ROOT/server.env"
+  write_server_env "$resolved"
 fi
 
 if [ "$MC_RESTART" = true ] && service_active; then
