@@ -94,7 +94,8 @@ runs:
           packages+=(tesseract-ocr)
           # tesseract-ocr-all is several gigabytes; install only the requested languages.
           for lang in ${INPUT_OCR_LANG//+/ }; do
-            packages+=("tesseract-ocr-${lang}")
+            # Debian names use hyphens where Tesseract codes use underscores (chi_sim -> chi-sim).
+            packages+=("tesseract-ocr-${lang//_/-}")
           done
         fi
         sudo apt-get update -qq
@@ -108,7 +109,7 @@ runs:
 
     - name: Install Python dependencies
       shell: bash
-      run: python -m pip install --quiet --upgrade pip -r "${{ github.action_path }}/requirements.txt"
+      run: python -m pip install --quiet --upgrade pip -r "$GITHUB_ACTION_PATH/requirements.txt"
 
     - name: Convert
       id: convert
@@ -124,4 +125,4 @@ runs:
         INPUT_COMPACT: ${{ inputs.compact }}
         INPUT_MERGE_INTO: ${{ inputs.merge-into }}
         INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
-      run: python "${{ github.action_path }}/src/convert.py"
+      run: python "$GITHUB_ACTION_PATH/src/convert.py"

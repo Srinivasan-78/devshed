@@ -50,6 +50,7 @@ def test_validate_accepts_a_well_formed_script():
         {"chunks": "not-a-list"},
         {"chunks": [{"text": "too few"}] * 3},
         {"chunks": [{"text": ""}] * 8},
+        {"chunks": ["text"] * 8},
         {"chunks": [{"text": "word " * 80}] * 8},
     ],
 )

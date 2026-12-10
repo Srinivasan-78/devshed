@@ -68,15 +68,10 @@ function buildHome(){
   TOOLS.forEach(t=>{
     const card = document.createElement('button');
     card.type = 'button';
-    const isEditDisabled = (t.id === 'edit' && !BACKEND_URL);
-    card.className = 'tool-card' + (isEditDisabled ? ' disabled' : '');
-    card.disabled = isEditDisabled;
-    card.innerHTML = `<div class="tag">${t.num}</div><div class="name">${t.name}</div><div class="desc">${isEditDisabled ? 'Requires backend configured (main.py)' : t.desc}</div>`;
-    if (isEditDisabled) {
-      card.title = 'Edit Text needs a backend configured (BACKEND_URL in app.js)';
-    } else {
-      card.addEventListener('click', ()=> openTool(t.id));
-    }
+    const needsBackend = (t.id === 'edit' && !BACKEND_URL);
+    card.className = 'tool-card';
+    card.innerHTML = `<div class="tag">${t.num}</div><div class="name">${t.name}</div><div class="desc">${needsBackend ? 'Requires the main.py backend — set its URL after choosing a file' : t.desc}</div>`;
+    card.addEventListener('click', ()=> openTool(t.id));
     grid.appendChild(card);
   });
 }
@@ -94,7 +89,6 @@ if (document.readyState === 'loading') {
 $('backBtn').addEventListener('click', ()=>{ resetState(); $('pageTitle').textContent='Browser PDF Tools'; showScreen('screen-home'); });
 
 function openTool(id){
-  if (id === 'edit' && !BACKEND_URL) return;
   resetState();
   state.tool = TOOLS.find(t=>t.id===id);
   $('pageTitle').textContent = state.tool.name;
@@ -154,6 +148,9 @@ async function enterWorkspace(){
     return;
   }
 
+  if (state.tool.id === 'extract' && state.keepSet.size === 0){
+    state.pageOrder.forEach(i=> state.keepSet.add(i)); // default: keep all until user deselects
+  }
   await renderThumbs();
 
   if (state.tool.id === 'rotate'){
@@ -242,10 +239,6 @@ async function renderThumbs(){
   const bytes = await state.pdfDoc.save();
   const pjsDoc = await pdfjsLib.getDocument({data:bytes}).promise;
 
-  if (state.tool.id === 'extract' && state.keepSet.size === 0){
-    state.pageOrder.forEach(i=> state.keepSet.add(i)); // default: keep all until user deselects
-  }
-
   for (let pos=0; pos<state.pageOrder.length; pos++){
     const origIdx = state.pageOrder[pos];
     const pjsPage = await pjsDoc.getPage(origIdx+1);
@@ -313,6 +306,7 @@ async function renderThumbs(){
     }
     wrap.appendChild(card);
   }
+  pjsDoc.destroy();
 }
 
 // --- Shared helper to render a PDF page onto a canvas ---
@@ -325,6 +319,7 @@ async function renderPageToCanvas(pageIndex, canvas, scale = 1.6){
   canvas.style.width = viewport.width + 'px';
   canvas.style.height = viewport.height + 'px';
   await pjsPage.render({canvasContext:canvas.getContext('2d'), viewport}).promise;
+  pjsDoc.destroy();
   return viewport;
 }
 
@@ -407,6 +402,7 @@ async function openTextEditor(pos){
   const scale = 1.4;
   const canvas = $('editorCanvas');
   $('textLayer').innerHTML = '';
+  $('textLayer').style.width = $('textLayer').style.height = '';
   await renderPageToCanvas(origIdx, canvas, scale);
   $('editorCanvasWrap').classList.remove('hidden');
   $('editorCanvasWrap').scrollIntoView({behavior:'smooth'});

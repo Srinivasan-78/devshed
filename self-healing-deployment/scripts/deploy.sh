@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
 # Configuration with sensible defaults
 APP_NAME="${APP_NAME:-demo-service}"
 IMAGE_NAME="${IMAGE_NAME:-demo-service}"
@@ -9,10 +12,7 @@ FORCE_FAIL="${FORCE_FAIL:-false}"
 HOST_PORT="${HOST_PORT:-8080}"
 CONTAINER_PORT="${CONTAINER_PORT:-8080}"
 HEALTH_ENDPOINT="${HEALTH_ENDPOINT:-/health}"
-LOG_PATH="${LOG_PATH:-deployment_log/deployments.json}"
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+LOG_PATH="${LOG_PATH:-$ROOT_DIR/deployment_log/deployments.json}"
 
 echo "=== Deploying $APP_NAME:$TARGET_VERSION ==="
 
@@ -24,7 +24,7 @@ fi
 
 # 2. Demote current active container to previous slot
 docker rm -f "$APP_NAME-previous" 2>/dev/null || true
-if docker ps -q --filter "name=^/${APP_NAME}-active$" | grep -q .; then
+if docker ps -aq --filter "name=^/${APP_NAME}-active$" | grep -q .; then
   echo "Demoting current active container to previous..."
   docker stop "$APP_NAME-active" >/dev/null
   docker rename "$APP_NAME-active" "$APP_NAME-previous"

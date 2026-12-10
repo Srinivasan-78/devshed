@@ -2,7 +2,7 @@
 
 Hand-written SQL sits next to each route. The schema is ``db/schema.sql``,
 applied idempotently on container start by ``bin/entrypoint.sh``; there is no
-migration tool — ``db/migrations/`` keeps a plain numbered trail.
+migration tool — schema changes are made directly in ``db/schema.sql``.
 """
 from contextlib import contextmanager
 

@@ -55,7 +55,8 @@ function compactMarkdown(text) {
   let out = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   out = out.replace(/[ \t]+\n/g, "\n");
   out = out.replace(/\n{3,}/g, "\n\n");
-  out = out.replace(/[ \t]{2,}/g, " ");
+  // Leading indentation is kept: it carries nested-list and code-block structure.
+  out = out.replace(/(?<=\S)[ \t]{2,}/g, " ");
   // Long runs of table padding or underscores carry no information.
   out = out.replace(/([-_=*])\1{6,}/g, (_, char) => char.repeat(3));
   return out.trim() + "\n";
@@ -65,7 +66,11 @@ function compactMarkdown(text) {
 const approxTokens = (text) => Math.max(1, Math.round(text.length / 4));
 
 function yamlQuote(value) {
-  return '"' + value.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+  return (
+    '"' +
+    value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r/g, "\\r").replace(/\n/g, "\\n") +
+    '"'
+  );
 }
 
 function frontMatter(result) {
@@ -234,7 +239,8 @@ function rowsToMarkdownTable(rows) {
   const trimmed = rows.filter((row) => row.some((cell) => String(cell).trim() !== ""));
   if (trimmed.length === 0) return "";
 
-  const width = Math.max(...trimmed.map((row) => row.length));
+  // reduce, not Math.max(...spread): spreading a very large sheet overflows the call stack.
+  const width = trimmed.reduce((max, row) => Math.max(max, row.length), 0);
   // Columns that are empty in every row only add separator noise.
   const keep = [];
   for (let column = 0; column < width; column += 1) {

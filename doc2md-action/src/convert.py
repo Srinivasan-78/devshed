@@ -180,7 +180,8 @@ def compact_markdown(text: str) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
-    text = re.sub(r"[ \t]{2,}", " ", text)
+    # Leading indentation is kept: it carries nested-list and code-block structure.
+    text = re.sub(r"(?<=\S)[ \t]{2,}", " ", text)
     # Long runs of table padding or underscores carry no information.
     text = re.sub(r"([-_=*])\1{6,}", r"\1\1\1", text)
     return text.strip() + "\n"
@@ -361,7 +362,7 @@ def convert_file(path: Path, cfg: Config, result: Result) -> str:
 
 def output_path_for(source: Path, cfg: Config, used: set[Path]) -> Path:
     try:
-        relative = source.relative_to(Path.cwd())
+        relative = source.relative_to(Path.cwd().resolve())
     except ValueError:
         relative = Path(source.name)
     base = cfg.output_dir / relative.with_suffix(".md")

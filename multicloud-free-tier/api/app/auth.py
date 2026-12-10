@@ -33,6 +33,8 @@ def login():
     if want_register:
         if len(raw_password) < 8:
             return render_template("login.html", error="password must be at least 8 characters"), 400
+        if len(password) > 72:  # bcrypt 5 raises ValueError past 72 bytes
+            return render_template("login.html", error="password must be at most 72 bytes"), 400
         if db.query_one("SELECT 1 FROM users WHERE email = %(e)s", {"e": email}):
             return render_template("login.html", error="email already registered"), 400
         pw_hash = bcrypt.hashpw(password, bcrypt.gensalt()).decode()
@@ -50,7 +52,7 @@ def login():
     user = db.query_one(
         "SELECT id, hashed_password FROM users WHERE email = %(e)s", {"e": email}
     )
-    if not user or not bcrypt.checkpw(password, user["hashed_password"].encode()):
+    if not user or len(password) > 72 or not bcrypt.checkpw(password, user["hashed_password"].encode()):
         return render_template("login.html", error="invalid credentials"), 401
     session.clear()
     session["user_id"] = str(user["id"])

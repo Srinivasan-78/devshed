@@ -346,9 +346,10 @@ Variables are **not** secrets — anyone can read them. That's fine; they're jus
 
 ## Skipping the AI entirely
 
-Don't like what the AI wrote? Want to write it yourself? Paste this into `manual_script` and
-the Reader and Writer robots are skipped completely — no research, no API key needed for the
-script step:
+Don't like what the AI wrote? Want to write it yourself? Paste JSON shaped like this into
+`manual_script` and the Reader and Writer robots are skipped completely — no research, no API
+key needed for the script step. (The example is cut to two chunks for space; a real script
+needs at least 6.)
 
 ```json
 {
@@ -391,7 +392,7 @@ Actions tab tells you exactly which robot stopped and why.
 ```
 .
 ├── .github/workflows/
-│   └── generate-video.yaml   The button. Wires the four robots together.
+│   └── generate-study-video.yml  The button (at the monorepo root). Wires the four robots together.
 ├── scripts/
 │   ├── research.py           Robot 1 — Wikipedia → research.txt
 │   ├── script_gen.py         Robot 2 — research.txt → script.json

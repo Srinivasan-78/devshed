@@ -9,6 +9,10 @@ source "$REPO_DIR/scripts/lib.sh"
 
 load_env "$REPO_DIR/config/server.env"
 : "${MC_RESTART:=true}"
+# Same defaults as provision.sh, whose own are not exported to this script.
+: "${MC_TYPE:=paper}"
+: "${MC_VERSION:=latest}"
+: "${MC_MEMORY:=4G}"
 
 need curl; need jq
 

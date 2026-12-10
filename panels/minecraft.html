@@ -92,7 +92,10 @@
     const tablist = document.querySelector('[role="tablist"]');
     const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
 
+    let currentFile = null;
+
     async function loadConfig(filename) {
+      currentFile = filename;
       tabs.forEach(t => {
         const selected = t.dataset.file === filename;
         t.setAttribute("aria-selected", String(selected));
@@ -104,11 +107,13 @@
         const res = await fetch(`../minecraft-server-gitops/config/${filename}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const text = await res.text();
+        if (filename !== currentFile) return;
         propsEl.textContent = text;
         if (text.includes("00000000-0000-0000-0000-000000000000")) {
           uuidWarn.style.display = "block";
         }
       } catch (err) {
+        if (filename !== currentFile) return;
         propsEl.textContent = `Unable to load config/${filename} (${err.message}).`;
       }
     }
