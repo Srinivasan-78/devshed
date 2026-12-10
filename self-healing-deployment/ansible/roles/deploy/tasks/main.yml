@@ -1,8 +1,4 @@
 ---
-- name: Record deploy start
-  set_fact:
-    deploy_started_at: "{{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }}"
-
 - name: Build image for target version
   command:
     argv: [docker, build, -t, "{{ image_name }}:{{ target_version }}", "{{ playbook_dir }}/../app"]
@@ -44,6 +40,32 @@
       command:
         argv: [docker, rename, "{{ app_name }}-active", "{{ app_name }}-previous"]
       changed_when: true
+  rescue:
+    # Nothing new was started yet: bring the old version back, record it, abort.
+    - name: Restart the old active container
+      command:
+        argv: [docker, start, "{{ app_name }}-active"]
+      failed_when: false
+      changed_when: true
+
+    - name: Append failure event to deployment log
+      command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/../scripts/log_event.py"
+          - --status
+          - failed
+          - --version
+          - "{{ target_version }}"
+          - --log-path
+          - "{{ deployment_log_path }}"
+          - --reason
+          - demote_failed
+      changed_when: false
+
+    - name: Abort deployment
+      fail:
+        msg: "Could not demote {{ app_name }}-active to -previous; {{ target_version }} was not deployed."
 
 - name: Start new version on active port
   command:

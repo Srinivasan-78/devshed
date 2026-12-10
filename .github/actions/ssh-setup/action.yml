@@ -1,0 +1,84 @@
+name: SSH setup
+description: Write the deploy key and known_hosts, then sync minecraft-server-gitops/ to the Minecraft host.
+
+inputs:
+  host:
+    description: Public IP or DNS name of the host
+    required: true
+  user:
+    description: SSH user on the host
+    required: true
+  key:
+    description: Private SSH key for that user
+    required: true
+  port:
+    description: SSH port
+    required: false
+    default: "22"
+  known_hosts:
+    description: >-
+      Contents of a known_hosts entry for the host. Leave empty to trust the key
+      presented on first connection (trust-on-first-use).
+    required: false
+    default: ""
+  remote_dir:
+    description: Directory on the host (relative to the SSH user's home) the project is synced to
+    required: false
+    default: minecraft-deploy
+
+outputs:
+  ssh:
+    description: Ready-to-use ssh command prefix
+    value: ${{ steps.config.outputs.ssh }}
+  remote_dir:
+    description: Directory the project was synced to
+    value: ${{ inputs.remote_dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Configure SSH
+      id: config
+      shell: bash
+      env:
+        SSH_KEY: ${{ inputs.key }}
+        KNOWN_HOSTS: ${{ inputs.known_hosts }}
+        HOST: ${{ inputs.host }}
+        PORT: ${{ inputs.port }}
+        REMOTE_DIR: ${{ inputs.remote_dir }}
+      run: |
+        set -euo pipefail
+        [ -n "$HOST" ] || { echo "SSH_HOST is not set" >&2; exit 1; }
+        [ -n "$SSH_KEY" ] || { echo "SSH_PRIVATE_KEY is not set" >&2; exit 1; }
+        # Both end up inside remote command lines; allow only plain values.
+        case "$PORT" in ''|*[!0-9]*) echo "invalid SSH port: $PORT" >&2; exit 1 ;; esac
+        case "$REMOTE_DIR" in ''|*[!A-Za-z0-9._/-]*) echo "invalid remote_dir: $REMOTE_DIR" >&2; exit 1 ;; esac
+
+        mkdir -p ~/.ssh
+        chmod 700 ~/.ssh
+        printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+        chmod 600 ~/.ssh/deploy_key
+
+        if [ -n "$KNOWN_HOSTS" ]; then
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+        else
+          echo "::warning::SSH_KNOWN_HOSTS is not set; trusting the host key on first use."
+          ssh-keyscan -T 10 -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+        fi
+        chmod 600 ~/.ssh/known_hosts
+
+        echo "ssh=ssh -i $HOME/.ssh/deploy_key -p $PORT -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=3" >> "$GITHUB_OUTPUT"
+
+    - name: Sync minecraft-server-gitops/ to the host
+      shell: bash
+      env:
+        TARGET: ${{ inputs.user }}@${{ inputs.host }}
+        PORT: ${{ inputs.port }}
+        REMOTE_DIR: ${{ inputs.remote_dir }}
+      run: |
+        set -euo pipefail
+        # Only this subtree goes to the host, so remote paths stay
+        # $REMOTE_DIR/scripts/*.sh and nothing else from the monorepo is copied.
+        rsync -az --delete --exclude '.git' \
+          -e "ssh -i $HOME/.ssh/deploy_key -p $PORT -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=3" \
+          ./minecraft-server-gitops/ "$TARGET:$REMOTE_DIR/"

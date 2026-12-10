@@ -10,4 +10,3 @@
 # Referenced via Jinja2 in tasks, e.g.: "{{ vault_notify_webhook_url }}"
 
 vault_notify_webhook_url: "https://example-webhook.invalid/notify"
-vault_registry_password: "CHANGE_ME"

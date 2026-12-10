@@ -92,7 +92,7 @@ const extension = (path) => (basename(path).split(".").length > 1 ? basename(pat
 // OCR worker pool
 // ---------------------------------------------------------------------------
 
-const ocrPool = { lang: "", workers: [], idle: [], queue: [] };
+const ocrPool = { lang: "", workers: [], idle: [], queue: [], pending: 0 };
 
 async function resetOcrPool(lang) {
   if (ocrPool.lang === lang) return;
@@ -105,12 +105,24 @@ async function resetOcrPool(lang) {
 
 async function acquireOcrWorker() {
   if (ocrPool.idle.length > 0) return ocrPool.idle.pop();
-  if (ocrPool.workers.length < OCR_WORKERS) {
-    const worker = await Tesseract.createWorker(ocrPool.lang.split("+"));
-    ocrPool.workers.push(worker);
-    return worker;
+  // Count creations in flight too, or concurrent callers all pass this check.
+  if (ocrPool.workers.length + ocrPool.pending < OCR_WORKERS) {
+    ocrPool.pending += 1;
+    try {
+      const worker = await Tesseract.createWorker(ocrPool.lang.split("+"));
+      ocrPool.workers.push(worker);
+      return worker;
+    } catch (error) {
+      // Hand the freed slot to a queued caller so it retries instead of hanging.
+      const waiting = ocrPool.queue.shift();
+      if (waiting) waiting(null);
+      throw error;
+    } finally {
+      ocrPool.pending -= 1;
+    }
   }
-  return new Promise((resolve) => ocrPool.queue.push(resolve));
+  const worker = await new Promise((resolve) => ocrPool.queue.push(resolve));
+  return worker || acquireOcrWorker();
 }
 
 function releaseOcrWorker(worker) {
@@ -140,6 +152,7 @@ async function convertPdf(file, cfg, result) {
 
   const zoom = cfg.ocrDpi / 72;
   const pages = [];
+  let ocrBroken = false;
 
   try {
     for (let index = 1; index <= doc.numPages; index += 1) {
@@ -151,7 +164,7 @@ async function convertPdf(file, cfg, result) {
         const needsOcr =
           cfg.ocr === "always" || (cfg.ocr === "auto" && text.length < cfg.minCharsPerPage);
 
-        if (needsOcr) {
+        if (needsOcr && !ocrBroken) {
           const canvas = await renderPage(page, zoom);
           try {
             const ocrText = await ocrImage(canvas);
@@ -160,6 +173,10 @@ async function convertPdf(file, cfg, result) {
               text = ocrText;
               result.ocrUsed = true;
             }
+          } catch (error) {
+            // Like the Action without tesseract: warn and keep the text layer.
+            ocrBroken = true;
+            result.warnings.push(`OCR unavailable (${error.message}), OCR skipped`);
           } finally {
             canvas.width = 0;
             canvas.height = 0;
@@ -202,7 +219,6 @@ async function renderPage(page, zoom) {
 }
 
 async function convertImage(file, cfg, result) {
-  result.pages = 1;
   const text = await ocrImage(file);
   result.ocrUsed = Boolean(text);
   return text;
@@ -217,7 +233,8 @@ async function convertSheet(file, cfg, result) {
 async function convertCsv(file, cfg, result) {
   const text = await file.text();
   const separator = file.name.toLowerCase().endsWith(".tsv") ? "\t" : ",";
-  const book = XLSX.read(text, { type: "string", raw: false, FS: separator });
+  // raw: true keeps every cell a string (no "00123" -> 123 or date coercion), like pandas dtype=str.
+  const book = XLSX.read(text, { type: "string", raw: true, FS: separator });
   return sheetsToMarkdown(book, result, file.name.replace(/\.[^.]+$/, ""));
 }
 
@@ -248,7 +265,7 @@ function rowsToMarkdownTable(rows) {
   }
 
   const cell = (row, column) =>
-    String(row[column] ?? "").replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\n/g, " ").trim();
+    String(row[column] ?? "").replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r\n|\r|\n/g, " ").trim();
 
   const [head, ...body] = trimmed;
   return [
@@ -380,21 +397,28 @@ async function expandInputs(files) {
     }
     // One level only: a zip inside a zip is left alone rather than recursed into.
     const stem = basename(path).replace(/\.zip$/i, "");
-    const zip = await JSZip.loadAsync(file);
-    let totalBytes = 0;
-    for (const [entryPath, entry] of Object.entries(zip.files)) {
-      if (entry.dir || SKIP_ENTRY.test(entryPath)) continue;
-      const safeRel = sanitizeZipPath(entryPath);
-      if (!safeRel) continue;
-      const blob = await entry.async("blob");
-      totalBytes += blob.size;
-      if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
-        throw new Error(`zip archive ${basename(path)} exceeds ${MAX_ZIP_UNCOMPRESSED_BYTES / (1024 * 1024)} MB uncompressed limit`);
+    const start = inputs.length;
+    try {
+      const zip = await JSZip.loadAsync(file);
+      let totalBytes = 0;
+      for (const [entryPath, entry] of Object.entries(zip.files)) {
+        if (entry.dir || SKIP_ENTRY.test(entryPath)) continue;
+        const safeRel = sanitizeZipPath(entryPath);
+        if (!safeRel) continue;
+        const blob = await entry.async("blob");
+        totalBytes += blob.size;
+        if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+          throw new Error(`zip archive ${basename(path)} exceeds ${MAX_ZIP_UNCOMPRESSED_BYTES / (1024 * 1024)} MB uncompressed limit`);
+        }
+        inputs.push({
+          file: new File([blob], basename(safeRel)),
+          path: `${stem}/${safeRel}`,
+        });
       }
-      inputs.push({
-        file: new File([blob], basename(safeRel)),
-        path: `${stem}/${safeRel}`,
-      });
+    } catch (error) {
+      // A corrupt or oversized archive fails as one row; the rest of the batch still runs.
+      inputs.length = start;
+      inputs.push({ file, path, error });
     }
   }
   return inputs;
@@ -442,7 +466,10 @@ async function runPool(items, limit, worker) {
 }
 
 async function run(files) {
-  if (state.busy) return;
+  if (state.busy) {
+    setStatus(`still converting: ${files.length} new file(s) ignored, add them again when this batch finishes`);
+    return;
+  }
   state.busy = true;
   setBusy(true);
 
@@ -484,13 +511,14 @@ async function run(files) {
   const tick = () => setStatus(`converting ${done} of ${inputs.length}…`);
   tick();
 
-  await runPool(inputs, CONCURRENCY, async ({ file, path }, index) => {
+  await runPool(inputs, CONCURRENCY, async ({ file, path, error: inputError }, index) => {
     const result = slots[index];
     result.status = "converting";
     render();
 
     let markdown = "";
     try {
+      if (inputError) throw inputError;
       markdown = await convertFile(file, path, cfg, result);
     } catch (error) {
       result.status = "failed";
@@ -539,7 +567,20 @@ function manifest() {
   const written = state.results.filter((r) => r.markdownChars);
   return JSON.stringify(
     {
-      files: state.results.map(({ blob, ...rest }) => rest),
+      // Same snake_case keys as the Action's manifest.json.
+      files: state.results.map((r) => ({
+        source: r.source,
+        output: r.output,
+        status: r.status,
+        kind: r.kind,
+        ocr_used: r.ocrUsed,
+        pages: r.pages,
+        source_bytes: r.sourceBytes,
+        markdown_chars: r.markdownChars,
+        approx_tokens: r.approxTokens,
+        error: r.error,
+        warnings: r.warnings,
+      })),
       totals: {
         converted: state.results.filter((r) => r.status === "converted").length,
         failed: state.results.filter((r) => r.status === "failed").length,
@@ -599,7 +640,10 @@ function draw() {
       cellNode(result.pages || "-"),
       cellNode(result.ocrUsed ? "yes" : "no"),
       cellNode(result.approxTokens || "-"),
-      cellNode(result.error || result.status, result.status)
+      cellNode(
+        result.error || [result.status, ...result.warnings].join(" — "),
+        result.status
+      )
     );
 
     const action = document.createElement("td");

@@ -37,7 +37,7 @@
     <div class="ds-hero">
       <p class="ds-eyebrow">04 // Flask + Ansible + Terraform</p>
       <h1 class="ds-title">Multi-Cloud Free Tier</h1>
-      <p class="ds-lede">Provision and auto-destroy free-tier compute instances across AWS, GCP, Azure, and Oracle Cloud with server-enforced guardrails.</p>
+      <p class="ds-lede">Provision and auto-destroy free-tier compute instances on AWS and GCP with server-enforced guardrails. Azure and Oracle Cloud are on the allowlist but are Terraform stubs, so the API rejects them for now.</p>
     </div>
 
     <section class="ds-card">
@@ -83,8 +83,10 @@ docker compose up --build
       try {
         await navigator.clipboard.writeText(text);
         copyBtn.textContent = "Copied!";
-        setTimeout(() => (copyBtn.textContent = "Copy Commands"), 1500);
-      } catch (e) {}
+      } catch (e) {
+        copyBtn.textContent = "Copy failed - select the text";
+      }
+      setTimeout(() => (copyBtn.textContent = "Copy Commands"), 1500);
     });
   </script>
 </body>

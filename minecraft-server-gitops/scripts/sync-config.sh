@@ -40,9 +40,7 @@ if [ "$changed" = false ]; then
 fi
 
 if [ "$MC_RESTART" = true ] && service_active; then
-  # Player lists reload live; server.properties needs a restart.
-  mc_console "whitelist reload"
-  mc_console "reload permissions"
-  log "Restarting $MC_SERVICE to apply server.properties"
+  # A restart applies every file at once, server.properties included.
+  log "Restarting $MC_SERVICE to apply the new config"
   systemctl restart "$MC_SERVICE"
 fi

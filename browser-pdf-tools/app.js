@@ -17,7 +17,6 @@ function getBackendUrl() {
     return "";
   }
 }
-const BACKEND_URL = getBackendUrl();
 
 const themeBtn = document.getElementById('theme-toggle');
 if (themeBtn) {
@@ -41,8 +40,10 @@ const TOOLS = [
 ];
 
 let state = {};
+let thumbsRenderId = 0; // bumped to cancel a renderThumbs() that is still running
 
 function resetState(){
+  thumbsRenderId++;
   if (state && state.lastBlobUrl) {
     URL.revokeObjectURL(state.lastBlobUrl);
   }
@@ -68,7 +69,7 @@ function buildHome(){
   TOOLS.forEach(t=>{
     const card = document.createElement('button');
     card.type = 'button';
-    const needsBackend = (t.id === 'edit' && !BACKEND_URL);
+    const needsBackend = (t.id === 'edit' && !getBackendUrl());
     card.className = 'tool-card';
     card.innerHTML = `<div class="tag">${t.num}</div><div class="name">${t.name}</div><div class="desc">${needsBackend ? 'Requires the main.py backend — set its URL after choosing a file' : t.desc}</div>`;
     card.addEventListener('click', ()=> openTool(t.id));
@@ -86,7 +87,7 @@ if (document.readyState === 'loading') {
   buildHome();
 }
 
-$('backBtn').addEventListener('click', ()=>{ resetState(); $('pageTitle').textContent='Browser PDF Tools'; showScreen('screen-home'); });
+$('backBtn').addEventListener('click', ()=>{ resetState(); $('pageTitle').textContent='Browser PDF Tools'; buildHome(); showScreen('screen-home'); });
 
 function openTool(id){
   resetState();
@@ -234,6 +235,7 @@ function buildFileList(){
 
 // --- thumbnail grid for single-file tools ---
 async function renderThumbs(){
+  const renderId = ++thumbsRenderId;
   const wrap = $('thumbs');
   wrap.innerHTML = '';
   const bytes = await state.pdfDoc.save();
@@ -247,6 +249,7 @@ async function renderThumbs(){
     const canvas = document.createElement('canvas');
     canvas.width = viewport.width; canvas.height = viewport.height;
     await pjsPage.render({canvasContext:canvas.getContext('2d'), viewport}).promise;
+    if (renderId !== thumbsRenderId) { pjsDoc.destroy(); return; }
 
     const card = document.createElement('div');
     card.className = 'thumb';
@@ -351,10 +354,10 @@ async function openEditTextEditor(pos){
   let inspectResult;
   try{
     const res = await fetch(`${backendUrl}/api/inspect`, { method:'POST', body: form });
-    if (!res.ok) throw new Error(`backend returned ${res.status}`);
+    if (!res.ok){ const body = await res.json().catch(()=>({})); throw new Error(typeof body.detail === 'string' ? body.detail : `backend returned ${res.status}`); }
     inspectResult = await res.json();
   } catch(err){
-    $('workspaceStatus').textContent = 'Could not reach backend: ' + err.message;
+    $('workspaceStatus').textContent = 'Backend error: ' + err.message;
     return;
   }
   $('workspaceStatus').textContent = '';
@@ -557,7 +560,7 @@ async function doEditText(){
   form.append('file', state.files[0]);
   form.append('edits', JSON.stringify(flatEdits));
   const res = await fetch(`${getBackendUrl()}/api/apply-edits`, { method:'POST', body: form });
-  if (!res.ok) throw new Error(`backend returned ${res.status}`);
+  if (!res.ok){ const body = await res.json().catch(()=>({})); throw new Error(typeof body.detail === 'string' ? body.detail : `backend returned ${res.status}`); }
   const blob = await res.blob();
   return new Uint8Array(await blob.arrayBuffer());
 }
@@ -577,4 +580,4 @@ function showResult(bytes, filename, mime){
   showScreen('screen-result');
 }
 
-$('startOverBtn').addEventListener('click', ()=>{ resetState(); $('pageTitle').textContent='Browser PDF Tools'; showScreen('screen-home'); });
+$('startOverBtn').addEventListener('click', ()=>{ resetState(); $('pageTitle').textContent='Browser PDF Tools'; buildHome(); showScreen('screen-home'); });

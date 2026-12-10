@@ -34,6 +34,19 @@ load_env() {
   done < "$file"
 }
 
+# write_server_env <version>: (re)write the unit's EnvironmentFile from MC_*.
+write_server_env() {
+  local java_args="${MC_JAVA_ARGS//\\/\\\\}"
+  java_args="${java_args//\"/\\\"}"
+  cat > "$MC_ROOT/server.env" <<EOF
+MC_TYPE=$MC_TYPE
+MC_VERSION=$1
+MC_MEMORY=$MC_MEMORY
+MC_JAVA_ARGS="$java_args"
+EOF
+  chown "$MC_USER:$MC_USER" "$MC_ROOT/server.env"
+}
+
 # resolve_jar_url <vanilla|paper> <version|latest>
 # Prints "<resolved_version> <url>".
 resolve_jar_url() {
@@ -56,19 +69,24 @@ resolve_jar_url() {
       url="$(curl -fsSL "$meta_url" | jq -r '.downloads.server.url')"
       ;;
     paper)
+      local candidates
       if [ "$version" = latest ]; then
         # .versions is {"1.21": ["1.21.11", "1.21.11-rc3", ...], ...}, newest
         # first; skip pre-releases and release candidates.
-        resolved="$(curl -fsSL https://fill.papermc.io/v3/projects/paper \
-          | jq -r '[.versions[][] | select(test("-") | not)] | first')" \
+        candidates="$(curl -fsSL https://fill.papermc.io/v3/projects/paper \
+          | jq -r '.versions[][] | select(test("-") | not)')" \
           || die "could not fetch Paper version list"
       else
-        resolved="$version"
+        candidates="$version"
       fi
-      url="$(curl -fsSL "https://fill.papermc.io/v3/projects/paper/versions/${resolved}/builds" \
-        | jq -r '([.[] | select(.channel == "STABLE")] | first // .[0])
-                 | .downloads["server:default"].url')" \
-        || die "no Paper build for $resolved"
+      # Builds come newest first. A brand-new version can have only ALPHA/BETA
+      # builds, so `latest` walks back to the newest version with a STABLE one.
+      for resolved in $candidates; do
+        url="$(curl -fsSL "https://fill.papermc.io/v3/projects/paper/versions/${resolved}/builds?channel=STABLE" \
+          | jq -r 'first | .downloads["server:default"].url')" \
+          || die "no Paper build for $resolved"
+        [ "$url" = null ] || break
+      done
       ;;
     *)
       die "unsupported server type: $type (expected vanilla or paper)"

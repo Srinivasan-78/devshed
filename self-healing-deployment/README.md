@@ -50,7 +50,7 @@ at step 2.
 | `ansible/` | Ansible playbook + two roles | Alternative mover. Orchestrates container transitions via Ansible. |
 | `scripts/log_event.py` | A Python script | The diary. Appends one line per deployment to a JSON file. |
 | `dashboard/index.html` | A single HTML page | Draws the diary as a colour-coded timeline. |
-| `.github/workflows/` | GitHub Actions workflows | The button. Runs everything in the cloud, then publishes the dashboard. |
+| `.github/workflows/self-healing-deploy.yml` (monorepo root) | A GitHub Actions workflow | The button. Runs the Ansible deploy in the cloud and uploads that run's log as an artifact. |
 
 Nothing needs to be installed locally. It all runs inside GitHub Actions.
 
@@ -60,7 +60,7 @@ Nothing needs to be installed locally. It all runs inside GitHub Actions.
 
 ```mermaid
 flowchart TD
-    A[Push to main, or click Run workflow] --> B[GitHub Actions starts a fresh machine]
+    A[Push to main under self-healing-deployment/,<br/>or click Run workflow] --> B[GitHub Actions starts a fresh machine]
     B --> C[Ansible: build a Docker image of the new version]
     C -->|build failed| Z1[Nothing was touched.<br/>Old version still serving.<br/>Log failed, fail the run]
     C -->|build OK| D[Stop the current version<br/>and rename it previous]
@@ -73,7 +73,7 @@ flowchart TD
     I -->|No| K[Nothing to restore.<br/>Service is down.<br/>Log failed]
     J --> L[Send webhook notification<br/>Fail the pipeline run]
     K --> L
-    G --> M[Dashboard workflow publishes the timeline]
+    G --> M[Run's deployments.json uploaded as an artifact]
     L --> M
     Z1 --> M
 ```
@@ -200,9 +200,9 @@ Everything happens in GitHub Actions. No local Docker or Ansible needed.
 
 | I want to… | Do this |
 |---|---|
-| Deploy normally | Push to `main`. The version tag becomes the commit SHA. |
+| Deploy normally | Push a change under `self-healing-deployment/` to `main`. The version tag becomes the commit SHA. |
 | **Watch a rollback happen** | Actions tab → *Self-Healing Deploy* → **Run workflow** → set `force_fail` to `true`. |
-| See the history | The dashboard publishes to GitHub Pages after each run. One-time setup: Settings → Pages → Source: *GitHub Actions*. |
+| See a run's history | Download the run's `deployment-log-<run id>` artifact and load it with the dashboard's file picker. |
 
 `force_fail=true` sets an environment variable on the deployed container that
 makes `/health` return HTTP 500 on purpose. That is the chaos test: it proves
@@ -266,9 +266,8 @@ healthcheck/validate.py       The health gate (HTTP + body + latency + retries)
 scripts/log_event.py          Appends one event to the deployment log
 deployment_log/deployments.json  The log itself
 dashboard/index.html          The timeline
-.github/workflows/
-  deploy.yml                  Runs the pipeline
-  dashboard.yml               Publishes the dashboard to GitHub Pages
+../.github/workflows/
+  self-healing-deploy.yml     Runs the pipeline (lives at the monorepo root)
 ```
 
 ---
@@ -287,9 +286,10 @@ dashboard/index.html          The timeline
   registry (GHCR) and pulled by tag, instead of relying on a locally renamed
   container.
 - **The deployment log is not committed back to the repo.** Each run writes it
-  on the runner and uploads it as an artifact; the dashboard workflow pulls
-  that artifact from the run that triggered it. So the published timeline
-  reflects the latest run, while the file in git stays as seeded sample data.
+  on the runner and uploads it as an artifact. The dashboard on GitHub Pages
+  (published by the monorepo's `pages.yml`) shows the committed
+  `deployment_log/deployments.json`, which is seeded sample data — load a
+  run's artifact with the file picker to see that run's timeline.
 - **The notification webhook is a placeholder.** `vault_notify_webhook_url`
   points at a non-existent endpoint and a 404 is treated as acceptable. Wire in
   a real Slack/Teams incoming webhook URL to make it live.

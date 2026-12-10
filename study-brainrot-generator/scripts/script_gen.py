@@ -67,7 +67,7 @@ def call_gemini(prompt, api_key):
     from google import genai
     from google.genai import types, errors
 
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=120_000))  # ms
     candidates = rank_gemini_models(client)
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_PROMPT,

@@ -86,7 +86,7 @@
               - --reason
               - >-
                 {{ failure_reason if (rollback_restored | bool) or (rollback_unnecessary | bool)
-                   else failure_reason ~ '; no last-known-good to restore' }}
+                   else failure_reason ~ '; no last-known-good restored' }}
           changed_when: false
 
         - name: Notify webhook of rollback (Teams/Slack-style)
@@ -105,4 +105,4 @@
               {{ 'rolled back to last-known-good.' if (rollback_restored | bool)
                  else ('nothing was replaced, the previous version is still serving.'
                        if (rollback_unnecessary | bool)
-                       else 'NO last-known-good container was available to restore — service is down.') }}
+                       else 'NO last-known-good container could be restored — service is down.') }}

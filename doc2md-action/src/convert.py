@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from collections import Counter
 from dataclasses import dataclass, field, asdict
 from glob import glob
@@ -121,9 +122,10 @@ def split_patterns(raw: str) -> list[str]:
     return [piece.strip() for piece in pieces if piece.strip()]
 
 
-def discover(patterns: list[str], output_dir: Path) -> list[Path]:
+def discover(patterns: list[str], output_dir: Path, merge_into: str = "") -> list[Path]:
     # Anything already written by a previous run must not be converted again.
     generated = output_dir.resolve()
+    merged = Path(merge_into).resolve() if merge_into else None
     seen: dict[Path, None] = {}
     for raw in patterns:
         for pattern in expand_braces(raw):
@@ -134,7 +136,7 @@ def discover(patterns: list[str], output_dir: Path) -> list[Path]:
                 if EXCLUDED_DIRS.intersection(path.parts):
                     continue
                 resolved = path.resolve()
-                if resolved == generated or generated in resolved.parents:
+                if resolved == generated or generated in resolved.parents or resolved == merged:
                     continue
                 seen.setdefault(resolved, None)
     return sorted(seen)
@@ -210,12 +212,18 @@ def tesseract_available() -> bool:
 
 def ocr_image_bytes(data: bytes, cfg: Config) -> str:
     import pytesseract
-    from PIL import Image
+    from PIL import Image, ImageSequence
 
+    texts: list[str] = []
     with Image.open(io.BytesIO(data)) as image:
-        if image.mode not in {"L", "RGB"}:
-            image = image.convert("RGB")
-        return pytesseract.image_to_string(image, lang=cfg.ocr_lang).strip()
+        # Multi-page TIFFs and animated GIFs carry text on every frame, not just the first.
+        for frame in ImageSequence.Iterator(image):
+            if frame.mode not in {"L", "RGB"}:
+                frame = frame.convert("RGB")
+            text = pytesseract.image_to_string(frame, lang=cfg.ocr_lang).strip()
+            if text and text not in texts:
+                texts.append(text)
+    return "\n\n".join(texts)
 
 
 # ---------------------------------------------------------------------------
@@ -292,9 +300,17 @@ def convert_sheet(path: Path, cfg: Config, result: Result) -> str:
         frame = frame.dropna(how="all").dropna(axis=1, how="all").fillna("")
         if frame.empty:
             continue
+        # tabulate does not escape cells, so a "|" or newline would break the table.
+        frame = frame.map(md_cell)
+        frame.columns = [md_cell(str(column)) for column in frame.columns]
         result.pages += 1
         blocks.append(f"## {name}\n\n{frame.to_markdown(index=False)}")
     return "\n\n".join(blocks)
+
+
+def md_cell(value: str) -> str:
+    """Escape one table cell the same way the browser converter does."""
+    return re.sub(r"\r\n|\r|\n", " ", value.replace("\\", "\\\\").replace("|", "\\|")).strip()
 
 
 def convert_with_markitdown(path: Path) -> str:
@@ -404,7 +420,7 @@ def load_config() -> Config:
     patterns = split_patterns(raw_patterns)
     ocr = env("INPUT_OCR", "auto").lower()
     if ocr not in {"auto", "always", "off"}:
-        print(f"::warning::unknown ocr mode '{ocr}', falling back to auto")
+        print(f"::warning::unknown ocr mode '{escape_data(ocr)}', falling back to auto")
         ocr = "auto"
     max_mb = env_int("INPUT_MAX_FILE_MB", 100)
     return Config(
@@ -421,13 +437,25 @@ def load_config() -> Config:
     )
 
 
+def escape_data(value: object) -> str:
+    """Escape a workflow-command message so newlines cannot cut it short."""
+    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def escape_property(value: object) -> str:
+    """Escape a workflow-command property such as file=..."""
+    return escape_data(value).replace(":", "%3A").replace(",", "%2C")
+
+
 def write_outputs(values: dict[str, object]) -> None:
     target = os.environ.get("GITHUB_OUTPUT")
     if not target:
         return
     with open(target, "a", encoding="utf-8") as handle:
         for key, value in values.items():
-            handle.write(f"{key}={value}\n")
+            # Heredoc syntax keeps a value containing a newline from forging other outputs.
+            delimiter = f"ghadelimiter_{uuid.uuid4()}"
+            handle.write(f"{key}<<{delimiter}\n{value}\n{delimiter}\n")
 
 
 def write_summary(results: list[Result], total_tokens: int, saved_pct: float) -> None:
@@ -457,9 +485,9 @@ def write_summary(results: list[Result], total_tokens: int, saved_pct: float) ->
 
 def main() -> int:
     cfg = load_config()
-    sources = discover(cfg.patterns, cfg.output_dir)
+    sources = discover(cfg.patterns, cfg.output_dir, cfg.merge_into)
     if not sources:
-        print(f"::warning::no input files matched {cfg.patterns}")
+        print(f"::warning::no input files matched {escape_data(cfg.patterns)}")
 
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
     results: list[Result] = []
@@ -469,21 +497,22 @@ def main() -> int:
     for source in sources:
         display = os.path.relpath(source, Path.cwd())
         result = Result(source=display, source_bytes=source.stat().st_size)
+        file_prop = escape_property(display)
 
         if cfg.max_file_bytes and result.source_bytes > cfg.max_file_bytes:
             result.status = "skipped"
             result.error = f"larger than {cfg.max_file_bytes // (1024 * 1024)} MB"
-            print(f"::warning file={display}::skipped, {result.error}")
+            print(f"::warning file={file_prop}::skipped, {result.error}")
             results.append(result)
             continue
 
-        print(f"converting {display}")
+        print(f"converting {escape_data(display)}")
         try:
             markdown = convert_file(source, cfg, result)
         except Exception as exc:  # noqa: BLE001 - one bad file must not stop the run
             result.status = "failed"
             result.error = f"{type(exc).__name__}: {exc}"
-            print(f"::error file={display}::{result.error}")
+            print(f"::error file={file_prop}::{escape_data(result.error)}")
             results.append(result)
             continue
 
@@ -492,7 +521,7 @@ def main() -> int:
         if not markdown.strip():
             result.status = "empty"
             result.error = "no text extracted"
-            print(f"::warning file={display}::no text extracted")
+            print(f"::warning file={file_prop}::no text extracted")
 
         document = f"{front_matter(source, result)}# {source.name}\n\n{markdown}"
         destination = output_path_for(source, cfg, used_paths)
@@ -503,7 +532,7 @@ def main() -> int:
         result.markdown_chars = len(document)
         result.approx_tokens = approx_tokens(document)
         for warning in result.warnings:
-            print(f"::warning file={display}::{warning}")
+            print(f"::warning file={file_prop}::{escape_data(warning)}")
         results.append(result)
         merged_sections.append(document)
 

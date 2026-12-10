@@ -28,6 +28,10 @@ variable "instance_type" {
 variable "region" {
   type    = string
   default = "us-east-1"
+  validation {
+    condition     = var.region == "us-east-1"
+    error_message = "Only us-east-1 is permitted (free-tier allowlist)."
+  }
 }
 
 variable "aws_access_key_id" {

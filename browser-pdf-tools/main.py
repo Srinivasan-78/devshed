@@ -18,21 +18,39 @@ Run:
 import io
 import json
 import os
+import re
 
 import pymupdf
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 app = FastAPI(title="PDF Tools backend")
 
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
+# Whole request = the PDF plus the multipart framing and the edits field.
+MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 2 * 1024 * 1024
+MAX_EDITS = 500
+MAX_NEW_TEXT_CHARS = 1000
 _raw_origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000")
 ALLOWED_ORIGINS = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+SUBSET_PREFIX = re.compile(r"^[A-Z]{6}\+")
+
+
+# Registered before CORS so CORS wraps it and the browser can read the 413.
+@app.middleware("http")
+async def reject_oversized_requests(request: Request, call_next):
+    length = request.headers.get("content-length", "")
+    if length.isdigit() and int(length) > MAX_REQUEST_BYTES:
+        return JSONResponse(status_code=413, content={"detail": f"upload exceeds {MAX_UPLOAD_BYTES} byte limit"})
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
+    # Local development pages (any port) work without configuration.
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
@@ -70,9 +88,9 @@ def pick_fallback_font(flags: int) -> str:
     return FALLBACK_FONTS.get((bold, italic, serif, mono), "Helvetica")
 
 
-async def read_upload_bounded(file: UploadFile) -> bytes:
+def read_upload_bounded(file: UploadFile) -> bytes:
     """Read an uploaded file while enforcing MAX_UPLOAD_BYTES."""
-    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    data = file.file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(
             status_code=413,
@@ -88,7 +106,7 @@ def open_pdf(data: bytes):
     try:
         return pymupdf.open(stream=data, filetype="pdf")
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"could not open this file as a PDF: {exc}") from exc
+        raise HTTPException(status_code=400, detail="could not open this file as a PDF") from exc
 
 
 def parse_edits(edits: str):
@@ -96,10 +114,12 @@ def parse_edits(edits: str):
     try:
         edit_list = json.loads(edits)
     except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=400, detail=f"edits is not valid JSON: {exc}") from exc
+        raise HTTPException(status_code=400, detail="edits is not valid JSON") from exc
 
     if not isinstance(edit_list, list):
         raise HTTPException(status_code=400, detail="edits must be a JSON array")
+    if len(edit_list) > MAX_EDITS:
+        raise HTTPException(status_code=400, detail=f"too many edits (max {MAX_EDITS})")
 
     for i, e in enumerate(edit_list):
         if not isinstance(e, dict):
@@ -113,6 +133,8 @@ def parse_edits(edits: str):
             raise HTTPException(status_code=400, detail=f"edits[{i}].bbox must be four numbers")
         if not isinstance(e.get("newText"), str):
             raise HTTPException(status_code=400, detail=f"edits[{i}].newText must be a string")
+        if len(e["newText"]) > MAX_NEW_TEXT_CHARS:
+            raise HTTPException(status_code=400, detail=f"edits[{i}].newText exceeds {MAX_NEW_TEXT_CHARS} characters")
         if "size" in e:
             size = e["size"]
             if not isinstance(size, (int, float)) or isinstance(size, bool) or not (0 < size <= 1000):
@@ -141,8 +163,8 @@ def health():
 
 
 @app.post("/api/inspect")
-async def inspect(file: UploadFile = File(...), page: int = Form(...)):
-    data = await read_upload_bounded(file)
+def inspect(file: UploadFile = File(...), page: int = Form(...)):
+    data = read_upload_bounded(file)
     doc = open_pdf(data)
     try:
         if not 0 <= page < doc.page_count:
@@ -151,6 +173,9 @@ async def inspect(file: UploadFile = File(...), page: int = Form(...)):
                 detail=f"page {page} out of range: this document has {doc.page_count} pages",
             )
         pg = doc[page]
+        if pg.rotation:
+            # Span bboxes are in unrotated coordinates; the browser overlay assumes they are not.
+            raise HTTPException(status_code=400, detail="Edit Text does not support rotated pages yet")
         rect = pg.rect
         raw = pg.get_text("dict")
 
@@ -185,8 +210,8 @@ async def inspect(file: UploadFile = File(...), page: int = Form(...)):
 
 
 @app.post("/api/apply-edits")
-async def apply_edits(file: UploadFile = File(...), edits: str = Form(...)):
-    data = await read_upload_bounded(file)
+def apply_edits(file: UploadFile = File(...), edits: str = Form(...)):
+    data = read_upload_bounded(file)
     edit_list = parse_edits(edits)
     doc = open_pdf(data)
     try:
@@ -204,7 +229,8 @@ async def apply_edits(file: UploadFile = File(...), edits: str = Form(...)):
             pg = doc[page_num]
 
             font_cache = {}
-            page_fonts = {f[3]: f[0] for f in pg.get_fonts(full=False)}  # basefont -> xref
+            # basefont -> xref; span["font"] omits the "ABCDEF+" subset tag that basefont carries
+            page_fonts = {SUBSET_PREFIX.sub("", f[3]): f[0] for f in pg.get_fonts(full=False)}
 
             for e in page_edits:
                 rect = pymupdf.Rect(e["bbox"])
@@ -217,18 +243,26 @@ async def apply_edits(file: UploadFile = File(...), edits: str = Form(...)):
 
             for e in page_edits:
                 basefont = e.get("font", "")
-                fontname = font_cache.get(basefont)
+                cached = font_cache.get(basefont)
 
-                if not fontname and basefont in page_fonts:
+                if not cached and basefont in page_fonts:
                     try:
                         xref = page_fonts[basefont]
                         extracted = doc.extract_font(xref)
                         fontbuffer = extracted[3]
                         if fontbuffer:
-                            alias = f"F_{xref}"
-                            pg.insert_font(fontname=alias, fontbuffer=fontbuffer)
-                            font_cache[basefont] = alias
-                            fontname = alias
+                            cached = font_cache[basefont] = [f"F_{xref}", pymupdf.Font(fontbuffer=fontbuffer), fontbuffer]
+                    except Exception:
+                        cached = None
+
+                # A subset font may lack glyphs for the new text; reuse it only if it has them all.
+                fontname = None
+                if cached and all(cached[1].has_glyph(ord(c)) for c in e["newText"]):
+                    try:
+                        if cached[2] is not None:
+                            pg.insert_font(fontname=cached[0], fontbuffer=cached[2])
+                            cached[2] = None  # inserted once per page
+                        fontname = cached[0]
                     except Exception:
                         fontname = None
 
@@ -249,7 +283,7 @@ async def apply_edits(file: UploadFile = File(...), edits: str = Form(...)):
                     except Exception as exc:
                         raise HTTPException(
                             status_code=400,
-                            detail=f"could not render replacement text on page {page_num}: {exc}",
+                            detail=f"could not render replacement text on page {page_num}",
                         ) from exc
 
         out = io.BytesIO()

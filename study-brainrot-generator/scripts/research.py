@@ -10,7 +10,7 @@ MAX_RESEARCH_CHARS = 15000  # bound LLM input size
 
 SESSION = requests.Session()
 SESSION.headers.update(
-    {"User-Agent": "StudyBrainrotGenerator/1.0 (personal study project; https://github.com)"}
+    {"User-Agent": "StudyBrainrotGenerator/1.0 (personal study project; https://github.com/Srinivasan-78/devshed)"}
 )
 
 

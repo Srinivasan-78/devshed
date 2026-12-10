@@ -23,10 +23,11 @@ production billing/brokerage product.** See [Known limitations](#known-limitatio
 7. [A resource's life story](#a-resources-life-story-state-machine)
 8. [The self-cleaning robot](#the-self-cleaning-robot-auto-destroy)
 9. [Where your secret keys live](#where-your-secret-keys-live)
-10. [Running it](#running-it)
-11. [API reference](#api-reference)
-12. [Repo layout](#repo-layout)
-13. [Known limitations](#known-limitations--what-this-is-not)
+10. [Tenant isolation](#tenant-isolation-nobody-touches-anybody-elses-stuff)
+11. [Running it](#running-it)
+12. [API reference](#api-reference)
+13. [Repo layout](#repo-layout)
+14. [Known limitations](#known-limitations--what-this-is-not)
 
 ---
 
@@ -174,7 +175,7 @@ flowchart TD
     Pick --> Play["ansible-playbook provision.yml"]
     Play --> Prov["db.py set-status provisioning"]
     Prov --> Cred["🔓 db.py get-job → crypto.py decrypt<br/>(Fernet)"]
-    Cred --> WS["📁 workspace /terraform/tenants/{user}/aws<br/>symlink module .tf files"]
+    Cred --> WS["📁 workspace /terraform/tenants/{user}/aws/{resource}<br/>symlink module .tf files"]
     WS --> Vars["📝 terraform.tfvars.json = locked spec + your keys"]
     Vars --> TF["🏗️ terraform init (retry 5×/2s)<br/>terraform apply -auto-approve<br/>terraform output -json"]
     TF -->|rescue| Err["db.py set-status error<br/>(message saved, shown in UI)"]
@@ -314,19 +315,19 @@ production.
 
 Terraform remembers what it built in a *state file*. If two users shared one
 state file, one person's "destroy" could delete another person's server. So
-every user gets their own folder:
+every resource gets its own folder:
 
 ```
 /terraform/
 ├── modules/                       ← the blueprints (shared, read-only)
 │   ├── aws/main.tf
 │   └── gcp/main.tf
-└── tenants/                       ← one private sandbox per user+provider
-    ├── 1f2e…/aws/
+└── tenants/                       ← one private sandbox per resource
+    ├── 1f2e…/aws/7c3d…/
     │   ├── main.tf                ← symlink to modules/aws/main.tf
-    │   ├── terraform.tfvars.json  ← your locked spec + your keys
+    │   ├── terraform.tfvars.json  ← your locked spec + your keys (only during a run)
     │   └── terraform.tfstate      ← what YOU built
-    └── 9a8b…/gcp/
+    └── 9a8b…/gcp/4e5f…/
         └── …
 ```
 
@@ -359,6 +360,11 @@ Put the first value in `api/.env` as `SECRET_KEY` and the second as `FERNET_KEY`
 ```bash
 docker compose up --build
 ```
+
+On Linux, the containers run as UID 1000 (`appuser`) and write tenant
+workspaces into the bind-mounted `./terraform`, so that directory must be
+writable by UID 1000 (e.g. `sudo chown -R 1000 terraform`). Docker Desktop on
+macOS/Windows handles this for you.
 
 Four containers: `postgres`, `web`, `worker`, `sweeper`. The `web` container
 applies `api/db/schema.sql` (idempotent) on start — there is no separate migrate
@@ -453,7 +459,7 @@ api/
   Dockerfile             python:3.12-slim + terraform + ansible + psql
 terraform/
   modules/               aws, gcp (done); azure, oracle are stubs — UNCHANGED
-  tenants/               per-user state, created at runtime
+  tenants/               per-resource state, created at runtime
 docker-compose.yml       postgres, web, worker, sweeper
 ```
 
@@ -466,8 +472,8 @@ docker-compose.yml       postgres, web, worker, sweeper
   infrastructure, and compliance review. This repo demonstrates the
   provisioning/orchestration layer only, using each user's own free-tier
   credentials.
-- **Terraform state has no locking configured.** Each tenant/provider pair runs
-  in its own directory, and the worker processes one job at a time, so
+- **Terraform state has no locking configured.** Each resource runs in its own
+  directory, and the worker processes one job at a time, so
   concurrent-apply risk is low for this demo — but a real deployment should use
   S3+DynamoDB or GCS native locking instead of local state files.
 - **Cost dashboard is illustrative.** Hardcoded pricing snapshot

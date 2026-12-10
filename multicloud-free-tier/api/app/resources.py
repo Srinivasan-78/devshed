@@ -128,24 +128,18 @@ def create_resource(user):
         flash(str(exc), "error")
         return redirect(url_for("resources.dashboard"))
 
-    live = db.query_one(
-        "SELECT count(*) AS n FROM resources "
-        "WHERE user_id = %(uid)s AND provider = %(p)s AND status = ANY(%(states)s)",
-        {"uid": user["id"], "p": provider, "states": list(_CAP_STATES)},
-    )["n"]
-    if live >= MAX_RESOURCES_PER_PROVIDER:
-        flash(
-            f"resource cap reached for {provider} (max {MAX_RESOURCES_PER_PROVIDER})",
-            "error",
-        )
-        return redirect(url_for("resources.dashboard"))
-
-    db.execute(
+    # One transaction: the advisory lock serialises concurrent requests for the
+    # same user+provider, and the INSERT (a separate statement, so a fresh
+    # snapshot) only happens while the user is under the cap.
+    inserted = db.execute(
         """
+        SELECT pg_advisory_xact_lock(hashtext(%(uid)s::text), hashtext(%(p)s));
         INSERT INTO resources
             (user_id, provider, resource_type, status, terraform_workspace, spec)
-        VALUES
-            (%(uid)s, %(p)s, %(rt)s, 'pending', %(ws)s, %(spec)s::jsonb)
+        SELECT %(uid)s::uuid, %(p)s, %(rt)s, 'pending', %(ws)s, %(spec)s::jsonb
+        WHERE (SELECT count(*) FROM resources
+               WHERE user_id = %(uid)s AND provider = %(p)s
+                 AND status = ANY(%(states)s)) < %(cap)s
         """,
         {
             "uid": user["id"],
@@ -153,8 +147,16 @@ def create_resource(user):
             "rt": resource_type,
             "ws": f'{user["id"]}/{provider}',
             "spec": json.dumps(spec),
+            "states": list(_CAP_STATES),
+            "cap": MAX_RESOURCES_PER_PROVIDER,
         },
     )
+    if not inserted:
+        flash(
+            f"resource cap reached for {provider} (max {MAX_RESOURCES_PER_PROVIDER})",
+            "error",
+        )
+        return redirect(url_for("resources.dashboard"))
     flash(f"queued {provider} {resource_type} — provisioning shortly", "ok")
     return redirect(url_for("resources.dashboard"))
 
@@ -170,7 +172,7 @@ def destroy_resource(user, resource_id):
         abort(404)
     if row["status"] in ("active", "error") and db.execute(
         "UPDATE resources SET status = 'destroying', claimed_at = NULL, "
-        "updated_at = now() WHERE id = %(id)s AND status IN ('active', 'error')",
+        "error_message = NULL, updated_at = now() WHERE id = %(id)s AND status IN ('active', 'error')",
         {"id": str(resource_id)},
     ):
         flash("teardown queued", "ok")
