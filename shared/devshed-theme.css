@@ -1,41 +1,59 @@
 /* ==========================================================================
    DevShed Unified Design System
    Shared across index.html, all 3 browser tools, and all 3 workbenches.
+   Palette, type and controls follow srinidevops.com (srinivasan-78.github.io
+   app/globals.css): graphite and off-white grounds, red as a mark (never as
+   small text on dark: it is 3.2:1 there), Mona Sans, the S78 mark in
+   Titillium Web 900, pill buttons. Fonts are self-hosted: no Google request.
    ========================================================================== */
 
-@import url("https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap");
+@font-face {
+  font-family: "Mona Sans";
+  src: url("./fonts/MonaSans-VF.woff2") format("woff2");
+  font-weight: 200 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Titillium Web";
+  src: url("./fonts/TitilliumWeb-Black-latin.woff2") format("woff2");
+  font-weight: 900;
+  font-display: swap;
+}
 
 :root {
   color-scheme: light dark;
 
-  --font-sans: "Inter Tight", "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --font-sans: "Mona Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: "Titillium Web", "Mona Sans", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Menlo, Consolas, monospace;
 
-  --c-ground-light: #ffffff;
-  --c-panel-light: #fbfbfa;
-  --c-panel-2-light: #f2f2f0;
-  --c-rule-light: #e4e4e1;
-  --c-rule-strong-light: #bfbfbb;
-  --c-body-light: #141413;
-  --c-mute-light: #585856;
-  --c-signal-light: #866900;
-  --c-signal-ink-light: #ffffff;
-  --c-signal-wash-light: #faf6e8;
+  /* Light: off-white ground; lines and muted text are graphite at 14% / 45% / 72% */
+  --c-ground-light: #f5f5f4;
+  --c-panel-light: #fcfcfc;
+  --c-panel-2-light: #ecebe9;
+  --c-rule-light: #d5d5d4;
+  --c-rule-strong-light: #8e8e8d;
+  --c-body-light: #0f0f10;
+  --c-mute-light: #4f4f4f;
+  --c-signal-light: #c8102e;
+  --c-signal-ink-light: #f5f5f4;
+  --c-signal-wash-light: #f9e3e5;
   --c-probe-light: #3f6b2f;
   --c-probe-wash-light: #edf5eb;
   --c-alarm-light: #93312b;
   --c-alarm-wash-light: #faecea;
 
-  --c-ground-dark: #0b0b0b;
-  --c-panel-dark: #131313;
-  --c-panel-2-dark: #1b1b1b;
-  --c-rule-dark: #272726;
-  --c-rule-strong-dark: #3d3d3b;
-  --c-body-dark: #d8d8d4;
-  --c-mute-dark: #8f8f8a;
-  --c-signal-dark: #f5c518;
-  --c-signal-ink-dark: #0b0b0b;
-  --c-signal-wash-dark: #19150a;
+  /* Dark: graphite ground, the portfolio's default */
+  --c-ground-dark: #0f0f10;
+  --c-panel-dark: #1b1a18;
+  --c-panel-2-dark: #23221f;
+  --c-rule-dark: #2f2f2f;
+  --c-rule-strong-dark: #777776;
+  --c-body-dark: #f5f5f4;
+  --c-mute-dark: #b5b5b4;
+  --c-signal-dark: #c8102e;
+  --c-signal-ink-dark: #f5f5f4;
+  --c-signal-wash-dark: #2a1214;
   --c-probe-dark: #8cc98a;
   --c-probe-wash-dark: #132313;
   --c-alarm-dark: #e0756c;
@@ -56,10 +74,11 @@
   --c-alarm: var(--c-alarm-light);
   --c-alarm-wash: var(--c-alarm-wash-light);
 
-  --ds-radius: 6px;
-  --ds-radius-sm: 4px;
+  --ds-radius: 16px;
+  --ds-radius-sm: 8px;
+  --ds-pill: 999px;
   --ds-max: 1080px;
-  --ease-cx: cubic-bezier(0.2, 0.6, 0.2, 1);
+  --ease-cx: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -149,12 +168,13 @@ body {
   background: var(--c-ground);
   color: var(--c-body);
   font-family: var(--font-sans);
-  font-size: 15px;
-  line-height: 1.55;
+  font-size: 16px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
 
 ::selection { background: var(--c-signal); color: var(--c-signal-ink); }
+code, kbd, samp, pre { font-family: var(--font-mono); }
 :focus-visible { outline: 2px solid var(--c-signal); outline-offset: 2px; border-radius: 2px; }
 
 /* Shared page container & editorial header for every DevShed tool */
@@ -172,29 +192,37 @@ body {
 }
 
 .ds-eyebrow {
-  margin: 0 0 0.45rem;
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.5rem;
+  font-size: 0.75rem;
   font-weight: 500;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--c-signal);
+  color: var(--c-mute);
+}
+.ds-eyebrow::before {
+  content: "";
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: var(--ds-pill);
+  background: var(--c-signal);
 }
 
 .ds-title {
   margin: 0;
-  font-size: clamp(1.45rem, 2.6vw, 1.9rem);
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1.15;
+  font-size: clamp(1.75rem, 1.56rem + 0.76vw, 2.25rem);
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.12;
   color: var(--c-body);
 }
 
 .ds-lede {
-  margin: 0.5rem 0 0;
+  margin: 0.75rem 0 0;
   color: var(--c-mute);
-  max-width: 66ch;
-  font-size: 0.94rem;
+  max-width: 62ch;
+  font-size: 1rem;
 }
 
 .ds-card {
@@ -207,9 +235,9 @@ body {
 
 .ds-card h2, .ds-card h3 {
   margin: 0 0 0.75rem;
-  font-size: 1rem;
+  font-size: 1.125rem;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
 
 .ds-pre {
@@ -236,35 +264,37 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.4rem;
-  padding: 0.5rem 0.95rem;
-  border-radius: var(--ds-radius-sm);
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0 1.25rem;
+  border-radius: var(--ds-pill);
   border: 1px solid var(--c-rule-strong);
-  background: var(--c-panel);
+  background: transparent;
   color: var(--c-body);
-  font-family: var(--font-mono);
-  font-size: 0.78rem;
-  font-weight: 500;
-  letter-spacing: 0.02em;
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
-  transition: border-color 140ms var(--ease-cx), background 140ms var(--ease-cx);
+  touch-action: manipulation;
+  transition: scale 150ms var(--ease-cx), border-color 150ms var(--ease-cx), background 150ms var(--ease-cx);
 }
 
 .ds-btn:hover { border-color: var(--c-body); background: var(--c-panel-2); }
+.ds-btn:active:not(:disabled) { scale: 0.97; }
 .ds-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .ds-btn-primary {
   background: var(--c-signal);
   border-color: var(--c-signal);
   color: var(--c-signal-ink);
-  font-weight: 600;
 }
 
 .ds-btn-primary:hover {
-  opacity: 0.9;
-  background: var(--c-signal);
-  border-color: var(--c-signal);
+  background: color-mix(in srgb, var(--c-signal) 88%, white);
+  border-color: transparent;
 }
 
 .ds-input, .ds-select {
@@ -281,8 +311,8 @@ body {
 .ds-label {
   display: block;
   margin-bottom: 0.35rem;
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
+  font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--c-mute);
@@ -310,8 +340,8 @@ body {
 }
 
 .table-wrapper thead th {
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
+  font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--c-mute);
@@ -329,8 +359,7 @@ body {
   padding: 0.65rem 1.5rem;
   border-bottom: 1px solid var(--c-rule);
   background: var(--c-panel);
-  font-family: var(--font-mono);
-  font-size: 0.78rem;
+  font-size: 0.875rem;
 }
 
 .ds-standalone-bar a {
@@ -338,7 +367,38 @@ body {
   text-decoration: none;
 }
 
-.ds-standalone-bar a:hover { color: var(--c-signal); }
+.ds-standalone-bar a:hover { color: var(--c-body); }
+
+/* The S78 home mark, as on srinidevops.com */
+.ds-mark {
+  display: inline-grid;
+  place-items: center;
+  min-width: 2.75rem;
+  height: 2.75rem;
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-size: 1.25rem;
+  letter-spacing: -0.02em;
+  color: var(--c-body);
+  text-decoration: none;
+}
+
+.ds-site-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  justify-content: space-between;
+  padding: 1.25rem 1.5rem;
+  border-top: 1px solid var(--c-rule);
+  color: var(--c-mute);
+  font-size: 0.875rem;
+}
+.ds-site-foot a { color: inherit; text-underline-offset: 0.2em; }
+.ds-site-foot a:hover { color: var(--c-body); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
 
 html.in-shell .ds-standalone-only { display: none !important; }
 

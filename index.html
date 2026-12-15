@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
-  <script>try{document.querySelector('meta[name="color-scheme"]').content=localStorage.getItem("devshed-color-scheme")??"light dark";}catch(e){}</script>
+  <script>try{document.querySelector('meta[name="color-scheme"]').content=localStorage.getItem("devshed-color-scheme")??"dark";}catch(e){}</script>
   <title>DevShed — 6-in-1 Developer &amp; Ops Workbench</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%A7%B0%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" href="./shared/favicon.png" type="image/png" />
   <link rel="stylesheet" href="./shared/devshed-theme.css" />
   <script src="./shared/devshed-theme.js"></script>
   <style>
@@ -30,21 +30,27 @@
 
     .brand {
       display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-shrink: 0;
+    }
+    .brand .ds-mark { margin-left: -0.5rem; }
+    .brand-name {
+      display: flex;
       flex-direction: column;
       gap: 0.1rem;
-      flex-shrink: 0;
+      padding-left: 0.75rem;
+      border-left: 1px solid var(--c-rule);
     }
     .brand h1 {
       margin: 0;
-      font-size: 1.08rem;
-      font-weight: 700;
-      letter-spacing: -0.02em;
+      font-size: 1.125rem;
+      font-weight: 650;
+      letter-spacing: -0.015em;
     }
     .brand span {
-      font-family: var(--font-mono);
-      font-size: 0.68rem;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
+      font-size: 0.75rem;
+      font-weight: 500;
       color: var(--c-mute);
     }
 
@@ -75,19 +81,18 @@
       border: 0;
       background: transparent;
       color: var(--c-mute);
-      padding: 0.48rem 0.72rem;
+      min-height: 2.75rem;
+      padding: 0 0.75rem;
       cursor: pointer;
-      font-family: var(--font-mono);
-      font-size: 0.74rem;
+      font-family: var(--font-sans);
+      font-size: 0.875rem;
       font-weight: 500;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
       white-space: nowrap;
       transition: color 140ms var(--ease-cx);
     }
     .tab:hover { color: var(--c-body); }
     .tab.active {
-      color: var(--c-signal);
+      color: var(--c-body);
     }
     .tab.active::after {
       content: "";
@@ -99,19 +104,20 @@
     .theme-btn {
       flex-shrink: 0;
       border: 1px solid var(--c-rule-strong);
-      background: var(--c-ground);
+      background: transparent;
       color: var(--c-body);
-      padding: 0.38rem 0.7rem;
-      border-radius: var(--ds-radius-sm);
+      min-height: 2.75rem;
+      padding: 0 1rem;
+      border-radius: var(--ds-pill);
       cursor: pointer;
-      font-family: var(--font-mono);
-      font-size: 0.72rem;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
+      font-family: var(--font-sans);
+      font-size: 0.875rem;
+      font-weight: 550;
     }
     .theme-btn:hover { border-color: var(--c-body); }
 
-    main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+    main { flex: 1 0 auto; display: flex; flex-direction: column; }
+    body:has(#workspace.open) main { flex: 1 1 0; min-height: 0; }
 
     .launcher-grid {
       display: grid;
@@ -123,7 +129,7 @@
       background: var(--c-panel);
       border: 1px solid var(--c-rule);
       border-radius: var(--ds-radius);
-      padding: 1.3rem 1.35rem;
+      padding: 1.5rem;
       display: flex;
       flex-direction: column;
       gap: 0.6rem;
@@ -135,14 +141,14 @@
     }
     .launcher-card h3 {
       margin: 0;
-      font-size: 1.08rem;
-      font-weight: 700;
+      font-size: 1.25rem;
+      font-weight: 650;
       letter-spacing: -0.015em;
     }
     .launcher-card p.desc {
       margin: 0;
       color: var(--c-mute);
-      font-size: 0.9rem;
+      font-size: 0.9375rem;
       line-height: 1.5;
       flex: 1;
     }
@@ -154,6 +160,7 @@
       min-height: 0;
     }
     #workspace.open { display: flex; }
+    body:has(#workspace.open) #site-foot { display: none; }
 
     .workspace-bar {
       padding: 0.45rem 1.5rem;
@@ -166,13 +173,11 @@
       flex-shrink: 0;
     }
     .workspace-bar span {
-      font-family: var(--font-mono);
-      font-size: 0.75rem;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
+      font-size: 0.875rem;
+      font-weight: 500;
       color: var(--c-mute);
     }
-    .workspace-bar .ds-btn { padding: 0.32rem 0.7rem; font-size: 0.72rem; }
+    .workspace-bar .ds-btn { min-height: 2.25rem; padding: 0 0.9rem; }
 
     iframe {
       flex: 1;
@@ -184,7 +189,7 @@
 
     @media (max-width: 720px) {
       .shell-header { flex-wrap: wrap; padding: 0.65rem 1rem; }
-      .nav-controls { width: 100%; justify-content: space-between; }
+      .nav-controls { flex-basis: 100%; justify-content: space-between; }
       .workspace-bar { padding: 0.45rem 1rem; }
     }
   </style>
@@ -192,8 +197,11 @@
 <body>
   <header class="shell-header">
     <div class="brand">
-      <h1>DevShed</h1>
-      <span>6 utilities · devshed</span>
+      <a class="ds-mark" href="https://srinidevops.com/" aria-label="S78: srinidevops.com, home">S78</a>
+      <div class="brand-name">
+        <h1>DevShed</h1>
+        <span>6 utilities · devshed</span>
+      </div>
     </div>
     <div class="nav-controls">
       <nav class="tabs" aria-label="DevShed tool navigation">
@@ -291,6 +299,11 @@
       <iframe id="tool-frame" title="Active DevShed Tool"></iframe>
     </section>
   </main>
+
+  <footer class="ds-site-foot" id="site-foot">
+    <span>DevShed is part of <a href="https://srinidevops.com/">srinidevops.com</a></span>
+    <span><a href="https://srinidevops.com/garage/">All projects</a> · <a href="https://github.com/Srinivasan-78/devshed">Source</a></span>
+  </footer>
 
   <script>
     const TOOLS = {

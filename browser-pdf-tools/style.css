@@ -35,12 +35,10 @@
 }
 
 .tool-card .tag {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 0.72rem;
   font-weight: 500;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--c-signal);
+  color: var(--c-body);
 }
 .tool-card .name { font-weight: 700; font-size: 1.04rem; letter-spacing: -0.015em; color: var(--c-body); }
 .desc, .tool-card .desc { color: var(--c-mute); font-size: 0.88rem; line-height: 1.45; }
@@ -82,15 +80,16 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0.45rem 0.85rem;
-  border-radius: var(--ds-radius-sm);
+  min-height: 2.75rem;
+  padding: 0 1.25rem;
+  border-radius: var(--ds-pill);
   border: 1px solid var(--c-rule-strong);
   background: var(--c-signal);
   border-color: var(--c-signal);
   color: var(--c-signal-ink);
-  font-family: var(--font-mono);
-  font-size: 0.78rem;
-  font-weight: 600;
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  font-weight: 550;
   cursor: pointer;
 }
 .btn:hover { opacity: 0.9; }

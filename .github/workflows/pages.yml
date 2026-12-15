@@ -19,17 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Stage unified Pages artifact
-        run: |
-          mkdir -p _site/shared _site/panels _site/browser-pdf-tools _site/doc2md-action/site _site/self-healing-deployment/dashboard _site/self-healing-deployment/deployment_log _site/minecraft-server-gitops/config
-          touch _site/.nojekyll
-          cp index.html _site/
-          cp -r shared/* _site/shared/
-          cp -r panels/* _site/panels/
-          cp browser-pdf-tools/index.html browser-pdf-tools/app.js browser-pdf-tools/style.css _site/browser-pdf-tools/
-          cp -r doc2md-action/site/* _site/doc2md-action/site/
-          cp -r self-healing-deployment/dashboard/* _site/self-healing-deployment/dashboard/
-          cp -r self-healing-deployment/deployment_log/* _site/self-healing-deployment/deployment_log/
-          cp -r minecraft-server-gitops/config/* _site/minecraft-server-gitops/config/
+        run: sh scripts/build-site.sh _site
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5
         with:
           path: _site
