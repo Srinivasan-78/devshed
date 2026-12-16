@@ -3,6 +3,13 @@
 # path is the same on devshed.pages.dev and on srinidevops.com/devshed/.
 set -eu
 out="${1:?usage: build-site.sh <out-dir>}"
+case "$out" in
+  /*) ;;
+  *) out="$(pwd)/$out" ;;
+esac
+REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$REPO_DIR"
+rm -rf "$out"
 mkdir -p "$out/shared" "$out/panels" "$out/browser-pdf-tools" "$out/doc2md-action/site" \
   "$out/self-healing-deployment/dashboard" "$out/self-healing-deployment/deployment_log" \
   "$out/minecraft-server-gitops/config"

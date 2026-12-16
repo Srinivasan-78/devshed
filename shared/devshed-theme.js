@@ -3,6 +3,7 @@
   "use strict";
 
   const STORAGE_KEY = "devshed-color-scheme";
+  const ALLOWED_SCHEMES = ["light", "dark", "light dark"];
 
   function getMeta() {
     return document.querySelector('meta[name="color-scheme"]');
@@ -20,20 +21,29 @@
     return systemPrefersDark();
   }
 
+  function syncToggleLabel(isDark) {
+    const toggle = document.getElementById("theme-toggle");
+    if (toggle) {
+      toggle.setAttribute("aria-label", isDark ? "Switch to light theme" : "Switch to dark theme");
+    }
+  }
+
   function applyContent(content) {
     const meta = getMeta();
     if (meta) meta.content = content;
     const isDark = content === "dark" || (content === "light dark" && systemPrefersDark());
     document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
+    syncToggleLabel(isDark);
     const frame = document.getElementById("tool-frame");
     if (frame && frame.contentWindow) {
-      frame.contentWindow.postMessage({ type: "devshed-color-scheme", content }, "*");
+      frame.contentWindow.postMessage({ type: "devshed-color-scheme", content }, window.location.origin);
     }
   }
 
   function readStored() {
     try {
-      return localStorage.getItem(STORAGE_KEY) || "dark";
+      const val = localStorage.getItem(STORAGE_KEY);
+      return ALLOWED_SCHEMES.includes(val) ? val : "dark";
     } catch (e) {
       return "dark";
     }
@@ -49,21 +59,31 @@
     applyContent(next);
   }
 
-  if (window.self !== window.top) {
+  try {
+    if (window.self !== window.top) {
+      document.documentElement.classList.add("in-shell");
+    }
+  } catch (e) {
     document.documentElement.classList.add("in-shell");
   }
 
   applyContent(readStored());
 
+  document.addEventListener("DOMContentLoaded", () => {
+    syncToggleLabel(isRenderedDark());
+  });
+
   window.addEventListener("storage", (e) => {
-    if (e.key === STORAGE_KEY) applyContent(e.newValue || "dark");
+    if (e.key === STORAGE_KEY) {
+      const val = ALLOWED_SCHEMES.includes(e.newValue) ? e.newValue : "dark";
+      applyContent(val);
+    }
   });
 
   window.addEventListener("message", (e) => {
     if (e.origin !== window.location.origin) return;
     if (e.data && e.data.type === "devshed-color-scheme") {
-      const allowed = ["light", "dark", "light dark"];
-      const content = allowed.includes(e.data.content) ? e.data.content : "light dark";
+      const content = ALLOWED_SCHEMES.includes(e.data.content) ? e.data.content : "light dark";
       applyContent(content);
     }
   });

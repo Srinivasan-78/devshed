@@ -22,6 +22,7 @@
     .ftab {
       position: relative;
       flex: none;
+      min-height: 2.75rem;
       border: 0;
       background: transparent;
       color: var(--c-mute);
@@ -49,9 +50,9 @@
     <a href="../#minecraft">&larr; Back to DevShed</a>
     <div style="display:flex;align-items:center;gap:0.75rem">
       <span>06 // MINECRAFT SERVER GITOPS</span>
-      <button id="theme-toggle" class="ds-btn" type="button" aria-label="Toggle color theme" style="padding:0.25rem 0.6rem;font-size:0.72rem">
-        <span class="theme-opt-light">&#9632; Dark</span>
-        <span class="theme-opt-dark">&#9633; Light</span>
+      <button id="theme-toggle" class="ds-btn" type="button" style="padding:0.25rem 0.6rem">
+        <span class="theme-opt-light"><span aria-hidden="true">&#9632;</span> Dark</span>
+        <span class="theme-opt-dark"><span aria-hidden="true">&#9633;</span> Light</span>
       </button>
     </div>
   </div>
@@ -66,14 +67,14 @@
     <section class="ds-card">
       <h2>Live Config Inspector</h2>
       <div class="file-tabs" role="tablist" aria-label="Minecraft configuration files">
-        <button type="button" role="tab" class="ftab" data-file="server.properties" aria-selected="true" tabindex="0">server.properties</button>
-        <button type="button" role="tab" class="ftab" data-file="server.env" aria-selected="false" tabindex="-1">server.env</button>
-        <button type="button" role="tab" class="ftab" data-file="ops.json" aria-selected="false" tabindex="-1">ops.json</button>
-        <button type="button" role="tab" class="ftab" data-file="whitelist.json" aria-selected="false" tabindex="-1">whitelist.json</button>
-        <button type="button" role="tab" class="ftab" data-file="banned-players.json" aria-selected="false" tabindex="-1">banned-players.json</button>
+        <button type="button" role="tab" id="tab-server-properties" aria-controls="config-panel" class="ftab" data-file="server.properties" aria-selected="true" tabindex="0">server.properties</button>
+        <button type="button" role="tab" id="tab-server-env" aria-controls="config-panel" class="ftab" data-file="server.env" aria-selected="false" tabindex="-1">server.env</button>
+        <button type="button" role="tab" id="tab-ops-json" aria-controls="config-panel" class="ftab" data-file="ops.json" aria-selected="false" tabindex="-1">ops.json</button>
+        <button type="button" role="tab" id="tab-whitelist-json" aria-controls="config-panel" class="ftab" data-file="whitelist.json" aria-selected="false" tabindex="-1">whitelist.json</button>
+        <button type="button" role="tab" id="tab-banned-players-json" aria-controls="config-panel" class="ftab" data-file="banned-players.json" aria-selected="false" tabindex="-1">banned-players.json</button>
       </div>
-      <div role="tabpanel" id="config-panel" aria-label="Selected configuration file" tabindex="0">
-        <p id="uuid-warn" style="display:none;margin:0 0 0.6rem;color:var(--c-alarm);font-family:var(--font-mono);font-size:0.8rem">⚠ Placeholder UUID 00000000-0000-0000-0000-000000000000 detected — sync-config.sh will block deploy until replaced.</p>
+      <div role="tabpanel" id="config-panel" aria-labelledby="tab-server-properties" tabindex="0">
+        <p id="uuid-warn" role="status" aria-live="polite" style="display:none;margin:0 0 0.6rem;color:var(--c-alarm);font-family:var(--font-mono);font-size:0.8rem">⚠ Placeholder UUID 00000000-0000-0000-0000-000000000000 detected — sync-config.sh will block deploy until replaced.</p>
         <pre id="props" class="ds-pre">Loading server.properties...</pre>
       </div>
       <div class="ds-actions">
@@ -89,6 +90,7 @@
     });
     const propsEl = document.getElementById("props");
     const uuidWarn = document.getElementById("uuid-warn");
+    const configPanel = document.getElementById("config-panel");
     const tablist = document.querySelector('[role="tablist"]');
     const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
 
@@ -100,6 +102,9 @@
         const selected = t.dataset.file === filename;
         t.setAttribute("aria-selected", String(selected));
         t.tabIndex = selected ? 0 : -1;
+        if (selected && configPanel) {
+          configPanel.setAttribute("aria-labelledby", t.id);
+        }
       });
       propsEl.textContent = `Loading ${filename}...`;
       uuidWarn.style.display = "none";

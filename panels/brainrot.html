@@ -21,6 +21,7 @@
       display: flex;
       align-items: center;
       gap: 0.5rem;
+      min-height: 2.75rem;
       font-size: 0.9rem;
       color: var(--c-body);
       margin-bottom: 0.9rem;
@@ -33,9 +34,9 @@
     <a href="../#brainrot">&larr; Back to DevShed</a>
     <div style="display:flex;align-items:center;gap:0.75rem">
       <span>05 // STUDY BRAINROT GENERATOR</span>
-      <button id="theme-toggle" class="ds-btn" type="button" aria-label="Toggle color theme" style="padding:0.25rem 0.6rem;font-size:0.72rem">
-        <span class="theme-opt-light">&#9632; Dark</span>
-        <span class="theme-opt-dark">&#9633; Light</span>
+      <button id="theme-toggle" class="ds-btn" type="button" style="padding:0.25rem 0.6rem">
+        <span class="theme-opt-light"><span aria-hidden="true">&#9632;</span> Dark</span>
+        <span class="theme-opt-dark"><span aria-hidden="true">&#9633;</span> Light</span>
       </button>
     </div>
   </div>
@@ -111,6 +112,7 @@
           lines.push("python scripts/script_gen.py --check");
         } else {
           lines.push("python scripts/research.py");
+          lines.push('if (-not $env:GEMINI_API_KEY) { throw "Set GEMINI_API_KEY first" }');
           lines.push("python scripts/script_gen.py");
         }
         lines.push("python scripts/voice_gen.py");
@@ -139,8 +141,10 @@
       try {
         await navigator.clipboard.writeText(cmd.textContent);
         copyBtn.textContent = "Copied!";
-        setTimeout(() => (copyBtn.textContent = "Copy Commands"), 1500);
-      } catch (e) {}
+      } catch (e) {
+        copyBtn.textContent = "Copy failed - select the text";
+      }
+      setTimeout(() => (copyBtn.textContent = "Copy Commands"), 1500);
     });
   </script>
 </body>

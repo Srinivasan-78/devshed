@@ -225,9 +225,9 @@
         <button type="button" class="tab" data-tool="brainrot">05 Video</button>
         <button type="button" class="tab" data-tool="minecraft">06 MC GitOps</button>
       </nav>
-      <button id="theme-toggle" class="theme-btn" type="button" aria-label="Toggle color theme">
-        <span class="theme-opt-light">&#9632; Dark</span>
-        <span class="theme-opt-dark">&#9633; Light</span>
+      <button id="theme-toggle" class="theme-btn" type="button">
+        <span class="theme-opt-light"><span aria-hidden="true">&#9632;</span> Dark</span>
+        <span class="theme-opt-dark"><span aria-hidden="true">&#9633;</span> Light</span>
       </button>
     </div>
   </header>
@@ -303,9 +303,9 @@
       </div>
     </section>
 
-    <section id="workspace" aria-live="polite">
+    <section id="workspace">
       <div class="workspace-bar">
-        <span id="active-label">Running tool</span>
+        <span id="active-label" aria-live="polite">Running tool</span>
         <a id="fullscreen-link" class="ds-btn" href="./" target="_blank" rel="noopener">Open Fullscreen ↗</a>
       </div>
       <iframe id="tool-frame" title="Active DevShed Tool"></iframe>
@@ -340,7 +340,7 @@
 
     frame.addEventListener("load", () => {
       if (frame.contentWindow && window.DevShedTheme) {
-        frame.contentWindow.postMessage({ type: "devshed-color-scheme", content: window.DevShedTheme.readStored() }, "*");
+        frame.contentWindow.postMessage({ type: "devshed-color-scheme", content: window.DevShedTheme.readStored() }, window.location.origin);
       }
     });
 
