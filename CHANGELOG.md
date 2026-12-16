@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/Srinivasan-78/devshed/compare/v0.4.0...v0.5.0) (2026-12-16)
+
+
+### Features
+
+* **site:** share image, description and canonical link for the launcher ([#42](https://github.com/Srinivasan-78/devshed/issues/42)) ([e15ab26](https://github.com/Srinivasan-78/devshed/commit/e15ab2612d97bda0cc516a6f0a9599fde8466519))
+
 ## [0.4.0](https://github.com/Srinivasan-78/devshed/compare/v0.3.0...v0.4.0) (2026-12-16)
 
 
