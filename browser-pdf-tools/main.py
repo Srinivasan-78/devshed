@@ -17,11 +17,13 @@ Run:
 
 import io
 import json
+import math
 import os
 import re
+from typing import Annotated
 
 import pymupdf
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -32,25 +34,64 @@ MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
 MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 2 * 1024 * 1024
 MAX_EDITS = 500
 MAX_NEW_TEXT_CHARS = 1000
-_raw_origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000")
+_env_origins = os.getenv("ALLOWED_ORIGINS")
+_raw_origins = _env_origins if _env_origins is not None else "http://localhost:8000,http://127.0.0.1:8000"
 ALLOWED_ORIGINS = [o.strip() for o in _raw_origins.split(",") if o.strip()]
 SUBSET_PREFIX = re.compile(r"^[A-Z]{6}\+")
 
 
 # Registered before CORS so CORS wraps it and the browser can read the 413.
-@app.middleware("http")
-async def reject_oversized_requests(request: Request, call_next):
-    length = request.headers.get("content-length", "")
-    if length.isdigit() and int(length) > MAX_REQUEST_BYTES:
-        return JSONResponse(status_code=413, content={"detail": f"upload exceeds {MAX_UPLOAD_BYTES} byte limit"})
-    return await call_next(request)
+class RejectOversizedRequestsMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers", []))
+        raw_len = headers.get(b"content-length", b"").decode("latin1")
+        if raw_len.isdigit() and int(raw_len) > MAX_REQUEST_BYTES:
+            resp = JSONResponse(
+                status_code=413,
+                content={"detail": f"upload exceeds {MAX_UPLOAD_BYTES} byte limit"},
+            )
+            await resp(scope, receive, send)
+            return
+
+        total = 0
+
+        async def bounded_receive():
+            nonlocal total
+            message = await receive()
+            if message["type"] == "http.request":
+                total += len(message.get("body", b""))
+                if total > MAX_REQUEST_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"upload exceeds {MAX_UPLOAD_BYTES} byte limit",
+                    )
+            return message
+
+        try:
+            await self.app(scope, bounded_receive, send)
+        except HTTPException as exc:
+            if exc.status_code == 413:
+                resp = JSONResponse(status_code=413, content={"detail": exc.detail})
+                await resp(scope, receive, send)
+                return
+            raise
+
+
+app.add_middleware(RejectOversizedRequestsMiddleware)
 
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    # Local development pages (any port) work without configuration.
-    allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
+    # Local development pages (any port) work without explicit ALLOWED_ORIGINS configuration.
+    allow_origin_regex=None if _env_origins is not None else r"http://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
@@ -89,14 +130,22 @@ def pick_fallback_font(flags: int) -> str:
 
 
 def read_upload_bounded(file: UploadFile) -> bytes:
-    """Read an uploaded file while enforcing MAX_UPLOAD_BYTES."""
-    data = file.file.read(MAX_UPLOAD_BYTES + 1)
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"uploaded file exceeds {MAX_UPLOAD_BYTES} byte limit",
-        )
-    return data
+    """Read an uploaded file in chunks while enforcing MAX_UPLOAD_BYTES."""
+    chunks = []
+    total = 0
+    chunk_size = 64 * 1024
+    while True:
+        chunk = file.file.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"uploaded file exceeds {MAX_UPLOAD_BYTES} byte limit",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def open_pdf(data: bytes):
@@ -129,8 +178,11 @@ def parse_edits(edits: str):
         bbox = e.get("bbox")
         if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
             raise HTTPException(status_code=400, detail=f"edits[{i}].bbox must be four numbers")
-        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in bbox):
-            raise HTTPException(status_code=400, detail=f"edits[{i}].bbox must be four numbers")
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in bbox):
+            raise HTTPException(status_code=400, detail=f"edits[{i}].bbox must be four finite numbers")
+        x0, y0, x1, y1 = bbox
+        if not (x0 < x1 and y0 < y1):
+            raise HTTPException(status_code=400, detail=f"edits[{i}].bbox must have x0 < x1 and y0 < y1")
         if not isinstance(e.get("newText"), str):
             raise HTTPException(status_code=400, detail=f"edits[{i}].newText must be a string")
         if len(e["newText"]) > MAX_NEW_TEXT_CHARS:
@@ -163,7 +215,7 @@ def health():
 
 
 @app.post("/api/inspect")
-def inspect(file: UploadFile = File(...), page: int = Form(...)):
+def inspect(file: Annotated[UploadFile, File()], page: Annotated[int, Form()]):
     data = read_upload_bounded(file)
     doc = open_pdf(data)
     try:
@@ -210,7 +262,7 @@ def inspect(file: UploadFile = File(...), page: int = Form(...)):
 
 
 @app.post("/api/apply-edits")
-def apply_edits(file: UploadFile = File(...), edits: str = Form(...)):
+def apply_edits(file: Annotated[UploadFile, File()], edits: Annotated[str, Form()]):
     data = read_upload_bounded(file)
     edit_list = parse_edits(edits)
     doc = open_pdf(data)
@@ -227,6 +279,8 @@ def apply_edits(file: UploadFile = File(...), edits: str = Form(...)):
 
         for page_num, page_edits in by_page.items():
             pg = doc[page_num]
+            if pg.rotation:
+                raise HTTPException(status_code=400, detail="Edit Text does not support rotated pages yet")
 
             font_cache = {}
             # basefont -> xref; span["font"] omits the "ABCDEF+" subset tag that basefont carries
@@ -252,7 +306,7 @@ def apply_edits(file: UploadFile = File(...), edits: str = Form(...)):
                         fontbuffer = extracted[3]
                         if fontbuffer:
                             cached = font_cache[basefont] = [f"F_{xref}", pymupdf.Font(fontbuffer=fontbuffer), fontbuffer]
-                    except Exception:
+                    except Exception:  # noqa: BLE001
                         cached = None
 
                 # A subset font may lack glyphs for the new text; reuse it only if it has them all.
@@ -263,20 +317,20 @@ def apply_edits(file: UploadFile = File(...), edits: str = Form(...)):
                             pg.insert_font(fontname=cached[0], fontbuffer=cached[2])
                             cached[2] = None  # inserted once per page
                         fontname = cached[0]
-                    except Exception:
+                    except Exception:  # noqa: BLE001
                         fontname = None
 
                 if not fontname:
                     fontname = pick_fallback_font(e.get("flags", 0))
 
                 color = tuple(c / 255 for c in e.get("color", [0, 0, 0]))
-                x0, y0, x1, y1 = e["bbox"]
+                x0, _y0, _x1, y1 = e["bbox"]
                 size = e.get("size", 12)
                 baseline_y = y1 - size * 0.2
 
                 try:
                     pg.insert_text((x0, baseline_y), e["newText"], fontsize=size, fontname=fontname, color=color)
-                except Exception:
+                except Exception:  # noqa: BLE001
                     fallback = pick_fallback_font(e.get("flags", 0))
                     try:
                         pg.insert_text((x0, baseline_y), e["newText"], fontsize=size, fontname=fallback, color=color)
