@@ -51,15 +51,66 @@ function stripRepeatedLines(pages) {
   );
 }
 
-function compactMarkdown(text) {
-  let out = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  out = out.replace(/[ \t]+\n/g, "\n");
+function compactProse(text) {
+  let out = text.replace(/[ \t]+\n/g, "\n");
   out = out.replace(/\n{3,}/g, "\n\n");
   // Leading indentation is kept: it carries nested-list and code-block structure.
   out = out.replace(/(?<=\S)[ \t]{2,}/g, " ");
   // Long runs of table padding or underscores carry no information.
   out = out.replace(/([-_=*])\1{6,}/g, (_, char) => char.repeat(3));
-  return out.trim() + "\n";
+  return out;
+}
+
+function compactMarkdown(text) {
+  const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const out = [];
+  const proseLines = [];
+  let fenceChar = "";
+  let fenceLen = 0;
+  let hadFenceBefore = false;
+
+  const flushProse = (fenceAfter) => {
+    if (proseLines.length === 0) return;
+    let chunk = proseLines.join("\n");
+    proseLines.length = 0;
+    if (hadFenceBefore) chunk = "\n" + chunk;
+    if (fenceAfter) chunk = chunk + "\n";
+    let compacted = compactProse(chunk);
+    if (hadFenceBefore && compacted.startsWith("\n")) compacted = compacted.slice(1);
+    if (fenceAfter && compacted.endsWith("\n")) compacted = compacted.slice(0, -1);
+    out.push(compacted);
+  };
+
+  for (const line of normalized.split("\n")) {
+    if (!fenceChar) {
+      const match = line.match(/^[ ]{0,3}(`{3,}|~{3,})/);
+      if (match) {
+        const fence = match[1];
+        if (fence[0] !== "`" || !line.slice(match[0].length).includes("`")) {
+          flushProse(true);
+          fenceChar = fence[0];
+          fenceLen = fence.length;
+          out.push(line);
+          continue;
+        }
+      }
+      proseLines.push(line);
+    } else {
+      out.push(line);
+      const closeMatch = line.match(/^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (closeMatch) {
+        const closeFence = closeMatch[1];
+        if (closeFence[0] === fenceChar && closeFence.length >= fenceLen) {
+          fenceChar = "";
+          fenceLen = 0;
+          hadFenceBefore = true;
+        }
+      }
+    }
+  }
+
+  flushProse(false);
+  return out.join("\n").trim() + "\n";
 }
 
 // Rough token estimate: about four characters per token for English prose.
@@ -235,10 +286,11 @@ async function convertCsv(file, cfg, result) {
   const separator = file.name.toLowerCase().endsWith(".tsv") ? "\t" : ",";
   // raw: true keeps every cell a string (no "00123" -> 123 or date coercion), like pandas dtype=str.
   const book = XLSX.read(text, { type: "string", raw: true, FS: separator });
-  return sheetsToMarkdown(book, result, file.name.replace(/\.[^.]+$/, ""));
+  const fallbackName = file.name.replace(/\.[^.]+$/, "");
+  return sheetsToMarkdown(book, result, fallbackName, true);
 }
 
-function sheetsToMarkdown(book, result, fallbackName = "Sheet1") {
+function sheetsToMarkdown(book, result, fallbackName = "Sheet1", useFallbackHeading = false) {
   const blocks = [];
   for (const name of book.SheetNames.length ? book.SheetNames : [fallbackName]) {
     const sheet = book.Sheets[name];
@@ -247,7 +299,8 @@ function sheetsToMarkdown(book, result, fallbackName = "Sheet1") {
     const table = rowsToMarkdownTable(rows);
     if (!table) continue;
     result.pages += 1;
-    blocks.push(`## ${name}\n\n${table}`);
+    const heading = useFallbackHeading ? fallbackName : name;
+    blocks.push(`## ${heading}\n\n${table}`);
   }
   return blocks.join("\n\n");
 }
@@ -405,6 +458,10 @@ async function expandInputs(files) {
         if (entry.dir || SKIP_ENTRY.test(entryPath)) continue;
         const safeRel = sanitizeZipPath(entryPath);
         if (!safeRel) continue;
+        const declaredSize = entry._data?.uncompressedSize;
+        if (typeof declaredSize === "number" && totalBytes + declaredSize > MAX_ZIP_UNCOMPRESSED_BYTES) {
+          throw new Error(`zip archive ${basename(path)} exceeds ${MAX_ZIP_UNCOMPRESSED_BYTES / (1024 * 1024)} MB uncompressed limit`);
+        }
         const blob = await entry.async("blob");
         totalBytes += blob.size;
         if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
@@ -628,39 +685,58 @@ function render() {
   });
 }
 
+function createRow(result) {
+  const row = document.createElement("tr");
+  row.append(
+    cellNode(result.source),
+    cellNode("-"),
+    cellNode("-"),
+    cellNode("no"),
+    cellNode("-"),
+    cellNode(result.status, result.status),
+    document.createElement("td")
+  );
+  return row;
+}
+
+function updateRow(row, result) {
+  const cells = row.children;
+  cells[1].textContent = result.kind || "-";
+  cells[2].textContent = result.pages || "-";
+  cells[3].textContent = result.ocrUsed ? "yes" : "no";
+  cells[4].textContent = result.approxTokens || "-";
+
+  const statusText = result.error || [result.status, ...result.warnings].join(" — ");
+  cells[5].textContent = statusText;
+  cells[5].className = result.status;
+
+  const action = cells[6];
+  if (result.blob && action.childElementCount === 0) {
+    action.append(
+      actionButton("Copy", async (button) => {
+        await copyText(await result.blob.text(), button);
+      }),
+      actionButton("Download", () => saveBlob(basename(result.output), result.blob)),
+      actionButton("View", async () => {
+        preview.textContent = await result.blob.text();
+        preview.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      })
+    );
+  }
+}
+
 function draw() {
   resultsSection.hidden = state.results.length === 0;
-  tableBody.replaceChildren();
-
-  for (const result of state.results) {
-    const row = document.createElement("tr");
-    row.append(
-      cellNode(result.source),
-      cellNode(result.kind || "-"),
-      cellNode(result.pages || "-"),
-      cellNode(result.ocrUsed ? "yes" : "no"),
-      cellNode(result.approxTokens || "-"),
-      cellNode(
-        result.error || [result.status, ...result.warnings].join(" — "),
-        result.status
-      )
-    );
-
-    const action = document.createElement("td");
-    if (result.blob) {
-      action.append(
-        actionButton("Copy", async (button) => {
-          await copyText(await result.blob.text(), button);
-        }),
-        actionButton("Download", () => saveBlob(basename(result.output), result.blob)),
-        actionButton("View", async () => {
-          preview.textContent = await result.blob.text();
-          preview.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        })
-      );
+  if (state.results.length === 0) {
+    tableBody.replaceChildren();
+  } else {
+    for (const result of state.results) {
+      if (!result._row) {
+        result._row = createRow(result);
+        tableBody.append(result._row);
+      }
+      updateRow(result._row, result);
     }
-    row.append(action);
-    tableBody.append(row);
   }
 
   const { converted, tokens, savedPct } = totals();
@@ -695,8 +771,10 @@ async function mergedMarkdown() {
   return parts.join("\n\n---\n\n");
 }
 
+const copyTimers = new WeakMap();
+
 async function copyText(text, button) {
-  const label = button ? button.textContent : "";
+  const label = button ? (button.dataset.copyLabel ??= button.textContent) : "";
   try {
     await writeClipboard(text);
     if (button) flash(button, "Copied");
@@ -705,7 +783,16 @@ async function copyText(text, button) {
     if (button) flash(button, "Press Ctrl+C");
     setStatus(`could not copy automatically: ${error.message}. Please copy from the preview box.`);
   } finally {
-    if (button) setTimeout(() => (button.textContent = label), 1500);
+    if (button) {
+      clearTimeout(copyTimers.get(button));
+      copyTimers.set(
+        button,
+        setTimeout(() => {
+          button.textContent = label;
+          copyTimers.delete(button);
+        }, 1500)
+      );
+    }
   }
 }
 
@@ -742,16 +829,26 @@ function saveBlob(name, blob) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-document.getElementById("download-zip").addEventListener("click", async () => {
-  const zip = new JSZip();
-  for (const result of state.results) {
-    if (result.blob) zip.file(result.output, result.blob);
-  }
-  zip.file("manifest.json", manifest());
+document.getElementById("download-zip").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
   setStatus("building zip…");
-  const archive = await zip.generateAsync({ type: "blob", compression: "DEFLATE" });
-  setStatus("");
-  saveBlob("markdown.zip", archive);
+  let failed = false;
+  try {
+    const zip = new JSZip();
+    for (const result of state.results) {
+      if (result.blob) zip.file(result.output, result.blob);
+    }
+    zip.file("manifest.json", manifest());
+    const archive = await zip.generateAsync({ type: "blob", compression: "DEFLATE" });
+    saveBlob("markdown.zip", archive);
+  } catch (error) {
+    failed = true;
+    setStatus(`could not build zip: ${error.message}`);
+  } finally {
+    button.disabled = false;
+    if (!failed) setStatus("");
+  }
 });
 
 document.getElementById("download-merged").addEventListener("click", async () => {
@@ -808,11 +905,14 @@ drop.addEventListener("drop", async (event) => {
 
 // A dropped folder arrives as a directory entry, so walk it to reach the files.
 async function filesFromDataTransfer(transfer) {
-  const entries = Array.from(transfer.items)
-    .map((item) => (item.webkitGetAsEntry ? item.webkitGetAsEntry() : null))
-    .filter(Boolean);
+  if (!transfer) return [];
+  const entries = transfer.items
+    ? Array.from(transfer.items)
+        .map((item) => (item.webkitGetAsEntry ? item.webkitGetAsEntry() : null))
+        .filter(Boolean)
+    : [];
 
-  if (entries.length === 0) return Array.from(transfer.files);
+  if (entries.length === 0) return Array.from(transfer.files || []);
 
   const files = [];
   const walk = async (entry, prefix) => {

@@ -17,7 +17,7 @@ import sys
 import tempfile
 import uuid
 from collections import Counter
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from glob import glob
 from pathlib import Path
 
@@ -91,7 +91,10 @@ class Result:
 # Input discovery
 # ---------------------------------------------------------------------------
 
-def expand_braces(pattern: str) -> list[str]:
+MAX_BRACE_EXPANSIONS = 256
+
+
+def expand_braces(pattern: str, max_expansions: int = MAX_BRACE_EXPANSIONS) -> list[str]:
     """Expand shell style {a,b} alternatives, which glob() does not support."""
     match = re.search(r"\{([^{}]*)\}", pattern)
     if not match:
@@ -99,8 +102,11 @@ def expand_braces(pattern: str) -> list[str]:
     head, tail = pattern[: match.start()], pattern[match.end() :]
     expanded: list[str] = []
     for option in match.group(1).split(","):
-        expanded.extend(expand_braces(f"{head}{option}{tail}"))
-    return expanded
+        remaining = max_expansions - len(expanded)
+        if remaining <= 0:
+            break
+        expanded.extend(expand_braces(f"{head}{option}{tail}", remaining))
+    return expanded[:max_expansions]
 
 
 def split_patterns(raw: str) -> list[str]:
@@ -136,6 +142,8 @@ def discover(patterns: list[str], output_dir: Path, merge_into: str = "") -> lis
                 if EXCLUDED_DIRS.intersection(path.parts):
                     continue
                 resolved = path.resolve()
+                if EXCLUDED_DIRS.intersection(resolved.parts):
+                    continue
                 if resolved == generated or generated in resolved.parents or resolved == merged:
                     continue
                 seen.setdefault(resolved, None)
@@ -177,16 +185,65 @@ def strip_repeated_lines(pages: list[str]) -> list[str]:
     return cleaned
 
 
-def compact_markdown(text: str) -> str:
-    """Squeeze whitespace so the same content costs fewer tokens."""
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+def _compact_prose(text: str) -> str:
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     # Leading indentation is kept: it carries nested-list and code-block structure.
     text = re.sub(r"(?<=\S)[ \t]{2,}", " ", text)
     # Long runs of table padding or underscores carry no information.
     text = re.sub(r"([-_=*])\1{6,}", r"\1\1\1", text)
-    return text.strip() + "\n"
+    return text
+
+
+def compact_markdown(text: str) -> str:
+    """Squeeze whitespace outside fenced code blocks so the same content costs fewer tokens."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    out: list[str] = []
+    prose_lines: list[str] = []
+    fence_char = ""
+    fence_len = 0
+    had_fence_before = False
+
+    def flush_prose(*, fence_after: bool) -> None:
+        if not prose_lines:
+            return
+        chunk = "\n".join(prose_lines)
+        prose_lines.clear()
+        if had_fence_before:
+            chunk = "\n" + chunk
+        if fence_after:
+            chunk = chunk + "\n"
+        compacted = _compact_prose(chunk)
+        if had_fence_before and compacted.startswith("\n"):
+            compacted = compacted[1:]
+        if fence_after and compacted.endswith("\n"):
+            compacted = compacted[:-1]
+        out.append(compacted)
+
+    for line in text.split("\n"):
+        if not fence_char:
+            match = re.match(r"^[ ]{0,3}(`{3,}|~{3,})", line)
+            if match:
+                fence = match.group(1)
+                if fence[0] != "`" or "`" not in line[match.end() :]:
+                    flush_prose(fence_after=True)
+                    fence_char = fence[0]
+                    fence_len = len(fence)
+                    out.append(line)
+                    continue
+            prose_lines.append(line)
+        else:
+            out.append(line)
+            close_match = re.match(r"^[ ]{0,3}(`{3,}|~{3,})[ \t]*$", line)
+            if close_match:
+                close_fence = close_match.group(1)
+                if close_fence[0] == fence_char and len(close_fence) >= fence_len:
+                    fence_char = ""
+                    fence_len = 0
+                    had_fence_before = True
+
+    flush_prose(fence_after=False)
+    return "\n".join(out).strip() + "\n"
 
 
 def approx_tokens(text: str) -> int:
@@ -240,7 +297,8 @@ def convert_pdf(path: Path, cfg: Config, result: Result) -> str:
     try:
         result.pages = doc.page_count
         pages: list[str] = []
-        zoom = max(cfg.ocr_dpi, 72) / 72.0
+        dpi = min(max(cfg.ocr_dpi, 72), 600)
+        zoom = dpi / 72.0
 
         for page in doc:
             text = page.get_text("text").strip()
@@ -248,12 +306,17 @@ def convert_pdf(path: Path, cfg: Config, result: Result) -> str:
                 cfg.ocr == "auto" and len(text) < cfg.min_chars_per_page
             )
             if needs_ocr and tesseract_available():
-                pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
-                ocr_text = ocr_image_bytes(pixmap.tobytes("png"), cfg)
-                # Keep whichever extraction actually produced more content.
-                if len(ocr_text) > len(text):
-                    text = ocr_text
-                    result.ocr_used = True
+                try:
+                    pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+                    ocr_text = ocr_image_bytes(pixmap.tobytes("png"), cfg)
+                    # Keep whichever extraction actually produced more content.
+                    if len(ocr_text) > len(text):
+                        text = ocr_text
+                        result.ocr_used = True
+                except Exception as exc:  # noqa: BLE001 - keep text layer if OCR fails on a page
+                    warning = f"OCR failed on page {page.number + 1}: {type(exc).__name__}: {exc}"
+                    if warning not in result.warnings:
+                        result.warnings.append(warning)
             elif needs_ocr:
                 warning = "tesseract not installed, OCR skipped"
                 if warning not in result.warnings:
@@ -291,17 +354,24 @@ def convert_sheet(path: Path, cfg: Config, result: Result) -> str:
     suffix = path.suffix.lower()
     if suffix in {".csv", ".tsv"}:
         separator = "\t" if suffix == ".tsv" else ","
-        sheets = {path.stem: pd.read_csv(path, sep=separator, dtype=str)}
+        sheets = {
+            path.stem: pd.read_csv(path, sep=separator, dtype=str, keep_default_na=False)
+        }
     else:
-        sheets = pd.read_excel(path, sheet_name=None, dtype=str)
+        sheets = pd.read_excel(path, sheet_name=None, dtype=str, keep_default_na=False)
 
     blocks: list[str] = []
     for name, frame in sheets.items():
-        frame = frame.dropna(how="all").dropna(axis=1, how="all").fillna("")
+        # tabulate does not escape cells, so a "|" or newline would break the table.
+        frame = frame.fillna("").map(md_cell)
+        non_empty_rows = frame.apply(lambda row: any(cell != "" for cell in row), axis=1)
+        frame = frame.loc[non_empty_rows]
+        non_empty_cols = [
+            col for col in frame.columns if any(cell != "" for cell in frame[col])
+        ]
+        frame = frame[non_empty_cols]
         if frame.empty:
             continue
-        # tabulate does not escape cells, so a "|" or newline would break the table.
-        frame = frame.map(md_cell)
         frame.columns = [md_cell(str(column)) for column in frame.columns]
         result.pages += 1
         blocks.append(f"## {name}\n\n{frame.to_markdown(index=False)}")
@@ -326,15 +396,17 @@ def convert_legacy_office(path: Path, cfg: Config, result: Result) -> str:
 
     target_ext = LEGACY_OFFICE[path.suffix.lower()]
     with tempfile.TemporaryDirectory() as tmp:
+        profile_uri = (Path(tmp) / "profile").as_uri()
         subprocess.run(
             [
                 "soffice",
                 "--headless",
+                f"-env:UserInstallation={profile_uri}",
                 "--convert-to",
                 target_ext.lstrip("."),
                 "--outdir",
                 tmp,
-                str(path),
+                str(path.resolve()),
             ],
             check=True,
             capture_output=True,
@@ -466,15 +538,22 @@ def write_summary(results: list[Result], total_tokens: int, saved_pct: float) ->
     lines = [
         "## Docs to Markdown",
         "",
-        f"Converted **{len(converted)}** of **{len(results)}** files, "
-        f"about **{total_tokens:,}** tokens of Markdown "
-        f"({saved_pct:.1f}% smaller than the raw inputs).",
+        (
+            f"Converted **{len(converted)}** of **{len(results)}** files, "
+            f"about **{total_tokens:,}** tokens of Markdown "
+            f"({saved_pct:.1f}% smaller than the raw inputs)."
+        ),
         "",
         "| Source | Kind | Pages | OCR | Tokens | Status |",
         "| --- | --- | ---: | :-: | ---: | --- |",
     ]
     for r in results:
-        safe_src = r.source.replace("|", "\\|").replace("`", "\\`")
+        safe_src = (
+            r.source.replace("|", "\\|")
+            .replace("`", "\\`")
+            .replace("\r", " ")
+            .replace("\n", " ")
+        )
         lines.append(
             f"| `{safe_src}` | {r.kind or '-'} | {r.pages or '-'} | "
             f"{'yes' if r.ocr_used else 'no'} | {r.approx_tokens or '-'} | {r.status} |"
@@ -492,6 +571,8 @@ def main() -> int:
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
     results: list[Result] = []
     used_paths: set[Path] = set()
+    if cfg.merge_into:
+        used_paths.add(Path(cfg.merge_into))
     merged_sections: list[str] = []
 
     for source in sources:
@@ -534,10 +615,11 @@ def main() -> int:
         for warning in result.warnings:
             print(f"::warning file={file_prop}::{escape_data(warning)}")
         results.append(result)
-        merged_sections.append(document)
+        if result.status == "converted":
+            merged_sections.append(document)
 
     manifest_path = cfg.output_dir / "manifest.json"
-    total_tokens = sum(r.approx_tokens for r in results)
+    total_tokens = sum(r.approx_tokens for r in results if r.status == "converted")
     # Skipped and failed inputs produced no Markdown, so counting their bytes
     # here would report a reduction the action did not actually achieve.
     written = [r for r in results if r.markdown_chars]
