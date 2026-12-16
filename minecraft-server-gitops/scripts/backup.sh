@@ -14,7 +14,7 @@ archive="$MC_BACKUP_DIR/world-$stamp.tar.gz"
 install -d -o "$MC_USER" -g "$MC_USER" -m 750 "$MC_BACKUP_DIR"
 
 # The dimension folders are named after level-name, which is configurable.
-level="$(grep -m1 '^level-name=' "$MC_ROOT/server.properties" 2>/dev/null | cut -d= -f2- || true)"
+level="$(grep -m1 '^level-name=' "$MC_ROOT/server.properties" 2>/dev/null | cut -d= -f2- | tr -d '\r' || true)"
 level="${level:-world}"
 
 worlds=()
@@ -30,17 +30,22 @@ if [ ${#worlds[@]} -eq 0 ]; then
 fi
 
 running=false
+tmp_archive=""
 
-# Always resume saves, even if tar fails. Installed before save-off so an error
-# in between can never leave the running server with saving disabled.
+# Always resume saves and remove any partial temp archive on exit. Installed
+# before save-off so an error in between can never leave saves disabled.
 resume() {
   if [ "$running" = true ]; then
     running=false
     log "Resuming world saves"
-    mc_console "save-on" || true
+    (mc_console "save-on") || log "warning: could not resume saves"
   fi
 }
-trap resume EXIT
+cleanup() {
+  resume
+  [ -n "$tmp_archive" ] && rm -f "$tmp_archive"
+}
+trap cleanup EXIT
 
 if service_active; then
   running=true
@@ -50,9 +55,12 @@ if service_active; then
   sleep 10
 fi
 
+tmp_archive="$(mktemp "$MC_BACKUP_DIR/.world-$stamp.tar.gz.XXXXXX")"
 log "Archiving world data to $archive"
-tar -czf "$archive" -C "$MC_ROOT" "${worlds[@]}"
-chown "$MC_USER:$MC_USER" "$archive"
+tar -czf "$tmp_archive" -C "$MC_ROOT" "${worlds[@]}"
+chown "$MC_USER:$MC_USER" "$tmp_archive"
+mv "$tmp_archive" "$archive"
+tmp_archive=""
 
 resume
 trap - EXIT

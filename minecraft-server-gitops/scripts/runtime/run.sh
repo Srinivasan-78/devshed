@@ -23,6 +23,9 @@ terminate() {
     timeout 2 bash -c "printf 'stop\n' > console.in" 2>/dev/null || kill -TERM "$server" 2>/dev/null || true
   fi
   wait "$server"
+  local rc=$?
+  kill "$holder" 2>/dev/null || true
+  exit "$rc"
 }
 trap terminate TERM INT
 
