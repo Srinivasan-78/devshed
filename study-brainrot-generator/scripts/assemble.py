@@ -4,13 +4,13 @@
 Emits one MP4 per ~MAX_VIDEO_SECONDS of content so a long script becomes several
 short-form videos rather than one over-long one.
 """
-import os
-import re
-import sys
-import json
 import glob
+import json
+import os
 import random
+import re
 import subprocess
+import sys
 
 BACKGROUND_DIR = "assets"
 BUILD_DIR = "build"
@@ -25,6 +25,7 @@ PRESET = "veryfast"
 # Short-form target. A chunk is never split across videos.
 # `or` not a default arg: an unset GitHub Actions variable expands to an empty string.
 MAX_VIDEO_SECONDS = float(os.environ.get("MAX_VIDEO_SECONDS") or 55)
+FFMPEG_TIMEOUT = int(os.environ.get("FFMPEG_TIMEOUT") or 300)
 
 # Silence padded around each chunk so segments don't cut abruptly.
 LEAD_IN = 0.25
@@ -46,8 +47,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
 
-def run(cmd):
-    result = subprocess.run(cmd, capture_output=True, text=True)
+def run(cmd, timeout=FFMPEG_TIMEOUT):
+    try:
+        result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f"ERROR: command timed out after {timeout}s: {' '.join(cmd)}", file=sys.stderr)
+        sys.exit(1)
     if result.returncode != 0:
         print(f"ERROR: command failed: {' '.join(cmd)}\n{result.stderr}", file=sys.stderr)
         sys.exit(1)
@@ -59,9 +64,19 @@ def get_duration(path):
         [
             "ffprobe", "-v", "error", "-show_entries", "format=duration",
             "-of", "default=noprint_wrappers=1:nokey=1", path,
-        ]
+        ],
+        timeout=30,
     )
-    return float(out.strip())
+    raw = out.strip()
+    try:
+        duration = float(raw)
+    except ValueError:
+        print(f"ERROR: ffprobe returned invalid duration {raw!r} for {path}", file=sys.stderr)
+        sys.exit(1)
+    if duration <= 0:
+        print(f"ERROR: ffprobe returned non-positive duration {duration} for {path}", file=sys.stderr)
+        sys.exit(1)
+    return duration
 
 
 def background_groups():
@@ -108,7 +123,7 @@ def pick_series():
 
 
 def ass_timestamp(seconds):
-    cs = int(round(seconds * 100))
+    cs = round(seconds * 100)
     h, cs = divmod(cs, 360000)
     m, cs = divmod(cs, 6000)
     s, cs = divmod(cs, 100)
@@ -142,8 +157,8 @@ def build_ass(boundaries, path, offset=0.0):
         parts = []
         cursor = group[0]["offset_s"]
         for j, w in enumerate(group):
-            gap = max(int(round((w["offset_s"] - cursor) * 100)), 0)
-            k = max(int(round(w["duration_s"] * 100)), 1)
+            gap = max(round((w["offset_s"] - cursor) * 100), 0)
+            k = max(round(w["duration_s"] * 100), 1)
             text = ass_escape(w["text"])
             if j == 0:
                 parts.append(f"{{\\k{k}}}{text}")
@@ -158,10 +173,18 @@ def build_ass(boundaries, path, offset=0.0):
         f.write("\n".join(lines) + "\n")
 
 
+def ffmpeg_filter_escape(path):
+    """Escape a filesystem path for use inside an FFmpeg filter option."""
+    s = path.replace("\\", "/")
+    for ch in (":", "'", "[", "]", ",", ";"):
+        s = s.replace(ch, f"\\{ch}")
+    return s
+
+
 def write_concat_list(paths, list_path):
     with open(list_path, "w", encoding="utf-8") as f:
         for p in paths:
-            escaped = os.path.abspath(p).replace("'", r"'\''")
+            escaped = os.path.abspath(p).replace("\\", "/").replace("'", r"'\''")
             f.write(f"file '{escaped}'\n")
     return list_path
 
@@ -205,7 +228,7 @@ def make_segment(index, audio_path, boundaries_path, bg_list, out_path, trim=0.0
     ass_path = f"{SEGMENTS_DIR}/chunk_{index:02d}.ass"
     build_ass(boundaries, ass_path, offset=LEAD_IN)
 
-    ass_filter = ass_path.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+    ass_filter = ffmpeg_filter_escape(ass_path)
     vf = (
         f"trim=start={trim:.3f},setpts=PTS-STARTPTS,"
         "scale=1080:1920:force_original_aspect_ratio=increase,"
@@ -263,6 +286,9 @@ def main():
     with open(f"{BUILD_DIR}/script.json", encoding="utf-8") as f:
         data = json.load(f)
     n_chunks = len(data["chunks"])
+    if n_chunks == 0:
+        print("ERROR: script.json contains zero chunks", file=sys.stderr)
+        sys.exit(1)
 
     playlist = pick_series()
     os.makedirs(SEGMENTS_DIR, exist_ok=True)
@@ -282,6 +308,9 @@ def main():
         out_path = f"{SEGMENTS_DIR}/chunk_{i:02d}.mp4"
         if not os.path.exists(audio_path):
             print(f"ERROR: missing audio file {audio_path}", file=sys.stderr)
+            sys.exit(1)
+        if not os.path.exists(boundaries_path):
+            print(f"ERROR: missing boundaries file {boundaries_path}", file=sys.stderr)
             sys.exit(1)
 
         bg_list, trim = rotated_list(

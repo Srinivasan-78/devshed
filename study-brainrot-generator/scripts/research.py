@@ -3,10 +3,13 @@
 import os
 import sys
 import time
+
 import requests
 
 WIKI_API_URL = "https://en.wikipedia.org/w/api.php"
 MAX_RESEARCH_CHARS = 15000  # bound LLM input size
+MAX_RETRIES = 3
+RETRY_BASE_DELAY = 1.0
 
 SESSION = requests.Session()
 SESSION.headers.update(
@@ -16,16 +19,31 @@ SESSION.headers.update(
 
 def wiki_get(params):
     """GET the API and surface an API-level error as a RequestException."""
-    r = SESSION.get(WIKI_API_URL, params={**params, "format": "json"}, timeout=15)
-    r.raise_for_status()
-    try:
-        payload = r.json()
-    except ValueError as e:
-        raise requests.RequestException(f"non-JSON response: {e}") from e
-    if "error" in payload:
-        info = payload["error"].get("info", payload["error"])
-        raise requests.RequestException(f"Wikipedia API error: {info}")
-    return payload
+    last_err = None
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            r = SESSION.get(WIKI_API_URL, params={**params, "format": "json"}, timeout=15)
+            r.raise_for_status()
+        except (requests.Timeout, requests.ConnectionError) as e:
+            last_err = e
+        except requests.HTTPError as e:
+            status = getattr(e.response, "status_code", None)
+            if status != 429 and not (status is not None and 500 <= status < 600):
+                raise
+            last_err = e
+        else:
+            try:
+                payload = r.json()
+            except ValueError as e:
+                raise requests.RequestException(f"non-JSON response: {e}") from e
+            if "error" in payload:
+                info = payload["error"].get("info", payload["error"])
+                raise requests.RequestException(f"Wikipedia API error: {info}")
+            return payload
+
+        if attempt < MAX_RETRIES:
+            time.sleep(RETRY_BASE_DELAY * (2 ** (attempt - 1)))
+    raise last_err
 
 
 def wiki_search(topic, limit=3):
@@ -77,7 +95,8 @@ def pack(chunks, budget):
     lead article is long, so each source gets an equal share and whatever the
     short ones don't use is handed back to the long ones.
     """
-    if not chunks:
+    budget = max(budget, 0)
+    if not chunks or budget <= 0:
         return []
     remaining = budget
     packed = [None] * len(chunks)
@@ -90,7 +109,8 @@ def pack(chunks, budget):
 
 
 def main():
-    topic = os.environ.get("TOPIC") or (sys.argv[1] if len(sys.argv) > 1 else None)
+    raw_topic = os.environ.get("TOPIC") or (sys.argv[1] if len(sys.argv) > 1 else "")
+    topic = raw_topic.strip()
     if not topic:
         print("ERROR: no topic provided (set TOPIC env var or pass as arg)", file=sys.stderr)
         sys.exit(1)

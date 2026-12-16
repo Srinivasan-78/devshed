@@ -316,7 +316,7 @@ Change the target with the `MAX_VIDEO_SECONDS` repo variable.
 | Input | Required | Default | What it does |
 | --- | --- | --- | --- |
 | `topic` | ✅ | — | What to teach. Anything Wikipedia knows about. |
-| `background_group` | ❌ | `part` | Which clip series to use, by filename prefix. |
+| `background_group` | ❌ | `part` (workflow) / random (CLI) | Which clip series to use, by filename prefix (`part`, `partty`, `1`, `2`, `5`, `6`). |
 | `manual_script` | ❌ | empty | Paste your own script JSON and skip research + AI completely. |
 
 ### Repo variables (set once, in Settings → Variables)
@@ -400,7 +400,10 @@ Actions tab tells you exactly which robot stopped and why.
 │   └── assemble.py           Robot 4 — everything → output_*.mp4
 ├── assets/                   Your background clips (part_*, partty_*, 1, 2, 5, 6)
 ├── docs/                     The diagrams in this README
-├── requirements.txt          4 Python packages
+├── tests/
+│   └── test_smoke.py         Unit and smoke tests (no network/FFmpeg/API keys)
+├── requirements.txt          4 runtime Python packages
+├── requirements-dev.txt      Dev/test dependencies (pytest, ruff)
 └── build/                    Created during a run, thrown away after. Not in git.
 ```
 

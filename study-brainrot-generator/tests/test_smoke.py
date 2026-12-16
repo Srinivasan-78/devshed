@@ -1,14 +1,22 @@
-"""Smoke tests for the pipeline scripts.
+"""Smoke and unit tests for the pipeline scripts.
 
-Import every stage, then exercise the pure helpers (no network, no ffmpeg,
-no LLM keys): source packing, fenced-JSON stripping, script validation and
-the ASS caption formatters.
+Import every stage, then exercise the pure helpers and mocked API calls
+(no network, no ffmpeg, no LLM keys): source packing, Wikipedia retries,
+fenced-JSON stripping, LLM fallback/retries, TTS boundary estimation,
+and ASS/video assembly helpers.
 """
 import importlib
+import json
 import pathlib
 import sys
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
+import httpx
 import pytest
+import requests
+from google.genai import errors as genai_errors
+from openai import APIConnectionError, APIStatusError, APITimeoutError
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -26,14 +34,55 @@ def test_pack_stays_within_budget_and_keeps_every_source():
     assert sum(len(p) for p in packed) <= 60
 
 
-def test_pack_empty_input():
+def test_pack_empty_and_non_positive_budget():
     research = importlib.import_module("research")
     assert research.pack([], 100) == []
+    assert research.pack(["hello"], 0) == []
+    assert research.pack(["hello"], -50) == []
+
+
+def test_wiki_get_retries_on_429_5xx_and_timeout(monkeypatch):
+    research = importlib.import_module("research")
+    monkeypatch.setattr(research.time, "sleep", lambda _s: None)
+
+    resp_429 = MagicMock(status_code=429)
+    resp_429.raise_for_status.side_effect = requests.HTTPError(response=resp_429)
+
+    resp_ok = MagicMock(status_code=200)
+    resp_ok.raise_for_status.return_value = None
+    resp_ok.json.return_value = {"query": {"search": []}}
+
+    calls = [requests.Timeout("slow"), resp_429, resp_ok]
+
+    def fake_get(_url, **_kwargs):
+        item = calls.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(research.SESSION, "get", fake_get)
+    assert research.wiki_get({"action": "query"}) == {"query": {"search": []}}
+    assert calls == []
+
+
+def test_wiki_get_fails_fast_on_404(monkeypatch):
+    research = importlib.import_module("research")
+    sleep_calls = []
+    monkeypatch.setattr(research.time, "sleep", sleep_calls.append)
+
+    resp_404 = MagicMock(status_code=404)
+    resp_404.raise_for_status.side_effect = requests.HTTPError(response=resp_404)
+    monkeypatch.setattr(research.SESSION, "get", lambda *_a, **_kw: resp_404)
+
+    with pytest.raises(requests.HTTPError):
+        research.wiki_get({"action": "query"})
+    assert sleep_calls == []
 
 
 def test_strip_fences():
     script_gen = importlib.import_module("script_gen")
     assert script_gen.strip_fences('```json\n{"a": 1}\n```') == '{"a": 1}'
+    assert script_gen.strip_fences('```{"a": 1}```') == '{"a": 1}'
     assert script_gen.strip_fences("no fences here") == "no fences here"
 
 
@@ -60,6 +109,88 @@ def test_validate_rejects_bad_scripts(bad):
         script_gen.validate(bad)
 
 
+def test_call_gemini_retries_server_error_and_succeeds(monkeypatch):
+    script_gen = importlib.import_module("script_gen")
+    monkeypatch.setattr(script_gen.time, "sleep", lambda _s: None)
+    monkeypatch.setenv("GEMINI_MODEL", "")
+
+    calls = [
+        genai_errors.ServerError(503, {"error": {"message": "overloaded"}}, None),
+        SimpleNamespace(text='```{"chunks": []}```'),
+    ]
+
+    class FakeModels:
+        def generate_content(self, **_kwargs):
+            item = calls.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            self.models = FakeModels()
+
+    import google.genai as genai_pkg
+
+    monkeypatch.setattr(genai_pkg, "Client", FakeClient)
+    assert script_gen.call_gemini("prompt", "key") == '{"chunks": []}'
+
+
+def test_call_deepseek_handles_none_and_retries_transient_errors(monkeypatch):
+    script_gen = importlib.import_module("script_gen")
+    monkeypatch.setattr(script_gen.time, "sleep", lambda _s: None)
+
+    req = httpx.Request("POST", "https://api.deepseek.com/chat/completions")
+    empty_resp = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None))])
+    ok_resp = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))])
+
+    calls = [APITimeoutError(request=req), ok_resp]
+
+    class FakeCompletions:
+        def create(self, **_kwargs):
+            item = calls.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    class FakeOpenAI:
+        def __init__(self, **_kwargs):
+            self.chat = SimpleNamespace(completions=FakeCompletions())
+
+    import openai as openai_pkg
+
+    monkeypatch.setattr(openai_pkg, "OpenAI", FakeOpenAI)
+    assert script_gen.call_deepseek("prompt", "key") == '{"ok": true}'
+
+    # None content should not crash strip_fences and should raise RuntimeError after retries
+    calls[:] = [empty_resp, empty_resp]
+    with pytest.raises(RuntimeError, match="empty response"):
+        script_gen.call_deepseek("prompt", "key")
+
+    # 5xx APIStatusError is retried; 402 raises credit RuntimeError immediately
+    resp_502 = httpx.Response(502, request=req)
+    calls[:] = [APIStatusError("bad gateway", response=resp_502, body=None), ok_resp]
+    assert script_gen.call_deepseek("prompt", "key") == '{"ok": true}'
+
+    resp_402 = httpx.Response(402, request=req)
+    calls[:] = [APIStatusError("no credit", response=resp_402, body=None)]
+    with pytest.raises(RuntimeError, match="402 Insufficient Balance"):
+        script_gen.call_deepseek("prompt", "key")
+
+    calls[:] = [APIConnectionError(request=req), ok_resp]
+    assert script_gen.call_deepseek("prompt", "key") == '{"ok": true}'
+
+
+def test_estimate_boundaries():
+    voice_gen = importlib.import_module("voice_gen")
+    assert voice_gen.estimate_boundaries("   ", 5.0) == []
+    bounds = voice_gen.estimate_boundaries("hi world", 3.0)
+    assert [b["text"] for b in bounds] == ["hi", "world"]
+    assert bounds[0]["offset_s"] == pytest.approx(0.0)
+    assert bounds[1]["offset_s"] == pytest.approx(bounds[0]["duration_s"])
+    assert sum(b["duration_s"] for b in bounds) == pytest.approx(3.0)
+
+
 def test_ass_timestamp():
     assemble = importlib.import_module("assemble")
     assert assemble.ass_timestamp(0) == "0:00:00.00"
@@ -69,3 +200,51 @@ def test_ass_timestamp():
 def test_ass_escape_strips_markup():
     assemble = importlib.import_module("assemble")
     assert assemble.ass_escape("a{b}" + chr(92) + "c\nd") == "abc d"
+
+
+def test_background_groups_and_rotated_list(tmp_path, monkeypatch):
+    assemble = importlib.import_module("assemble")
+    for name in ("part_02.mp4", "part_00.mp4", "part_01.mp4", "partty_00.mp4", "1.mp4"):
+        (tmp_path / name).write_bytes(b"")
+    monkeypatch.setattr(assemble, "BACKGROUND_DIR", str(tmp_path))
+
+    groups = assemble.background_groups()
+    assert [pathlib.Path(p).name for p in groups["part"]] == ["part_00.mp4", "part_01.mp4", "part_02.mp4"]
+    assert [pathlib.Path(p).name for p in groups["partty"]] == ["partty_00.mp4"]
+    assert [pathlib.Path(p).name for p in groups["1"]] == ["1.mp4"]
+
+    playlist = groups["part"]
+    durations = {playlist[0]: 10.0, playlist[1]: 12.0, playlist[2]: 8.0}
+    list_file = tmp_path / "bg.txt"
+    _, rem = assemble.rotated_list(playlist, durations, 15.0, str(list_file))
+    assert rem == pytest.approx(5.0)
+    lines = list_file.read_text(encoding="utf-8").splitlines()
+    assert lines[0].endswith("part_01.mp4'")
+    assert lines[1].endswith("part_02.mp4'")
+    assert lines[2].endswith("part_00.mp4'")
+
+
+def test_plan_videos_packs_without_splitting(monkeypatch):
+    assemble = importlib.import_module("assemble")
+    monkeypatch.setattr(assemble, "MAX_VIDEO_SECONDS", 10.0)
+    assert assemble.plan_videos([4.0, 5.0, 3.0, 8.0, 2.0]) == [[0, 1], [2], [3, 4]]
+
+
+def test_build_ass_writes_karaoke_dialogue(tmp_path):
+    assemble = importlib.import_module("assemble")
+    out = tmp_path / "sub.ass"
+    boundaries = [
+        {"text": "Hello", "offset_s": 0.0, "duration_s": 0.4},
+        {"text": "world!", "offset_s": 0.5, "duration_s": 0.5},
+    ]
+    assemble.build_ass(boundaries, str(out), offset=0.25)
+    content = out.read_text(encoding="utf-8")
+    assert "Dialogue: 0,0:00:00.25,0:00:01.25,Default,,0,0,0,," in content
+    assert r"{\k40}Hello{\k10} {\k50}world!" in content
+
+
+def test_ffmpeg_filter_escape():
+    assemble = importlib.import_module("assemble")
+    escaped = assemble.ffmpeg_filter_escape(r"C:\tmp\a'b[1],c;d.ass")
+    assert escaped == r"C\:/tmp/a\'b\[1\]\,c\;d.ass"
+    assert json.dumps({"ok": True})  # sanity keep json imported cleanly
