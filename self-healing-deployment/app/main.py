@@ -1,12 +1,26 @@
+import math
 import os
 import time
+
 from fastapi import FastAPI, Response
 
 app = FastAPI(title="demo-service")
 
+
+def _parse_startup_delay() -> float:
+    raw = (os.environ.get("STARTUP_DELAY") or "0").strip()
+    try:
+        delay = float(raw)
+    except ValueError:
+        return 0.0
+    if not math.isfinite(delay) or delay < 0:
+        return 0.0
+    return delay
+
+
 VERSION = os.environ.get("APP_VERSION", "unknown")
 FORCE_FAIL = os.environ.get("FORCE_FAIL", "false").lower() == "true"
-STARTUP_DELAY = float(os.environ.get("STARTUP_DELAY", "0"))
+STARTUP_DELAY = _parse_startup_delay()
 
 # Simulated slow start, before the uptime clock starts, so uptime_seconds
 # reports time since the service was actually ready to serve.

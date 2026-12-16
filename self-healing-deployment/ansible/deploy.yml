@@ -2,15 +2,13 @@
 - name: Self-healing deployment
   hosts: demo
   gather_facts: false
-  vars_files:
-    - group_vars/vault.yml
 
   tasks:
-    - import_role:
+    - ansible.builtin.import_role:
         name: deploy
 
     - name: Run health validation gate
-      command:
+      ansible.builtin.command:
         argv:
           - python3
           - "{{ playbook_dir }}/../healthcheck/validate.py"
@@ -32,7 +30,7 @@
       changed_when: false
 
     - name: Decide whether the deployment is healthy
-      set_fact:
+      ansible.builtin.set_fact:
         deployment_healthy: >-
           {{ (deploy_started_ok | bool)
              and (health_result.rc | default(1) == 0) }}
@@ -45,13 +43,14 @@
       when: deployment_healthy | bool
       block:
         - name: Remove now-unneeded previous container
-          command:
+          ansible.builtin.command:
             argv: [docker, rm, -f, "{{ app_name }}-previous"]
+          register: rm_previous_result
           failed_when: false
-          changed_when: true
+          changed_when: rm_previous_result.rc == 0
 
         - name: Append success event to deployment log
-          command:
+          ansible.builtin.command:
             argv:
               - python3
               - "{{ playbook_dir }}/../scripts/log_event.py"
@@ -66,14 +65,15 @@
     - name: Deployment unhealthy — trigger rollback
       when: not (deployment_healthy | bool)
       block:
-        - debug:
+        - name: Log rollback entry
+          ansible.builtin.debug:
             msg: "Deployment of {{ target_version }} failed ({{ failure_reason }}) — entering rollback path"
 
-        - import_role:
+        - ansible.builtin.import_role:
             name: rollback
 
         - name: Append rollback event to deployment log
-          command:
+          ansible.builtin.command:
             argv:
               - python3
               - "{{ playbook_dir }}/../scripts/log_event.py"
@@ -90,16 +90,20 @@
           changed_when: false
 
         - name: Notify webhook of rollback (Teams/Slack-style)
-          uri:
+          ansible.builtin.uri:
             url: "{{ vault_notify_webhook_url }}"
             method: POST
             body_format: json
             body:
               text: "Rollback triggered: {{ app_name }} {{ target_version }} failed ({{ failure_reason }})"
-            status_code: [200, 201, 202, 404]  # 404 expected — webhook URL is a placeholder in this demo
+            status_code: [200, 201, 202]
+            timeout: 10
+          when: vault_notify_webhook_url | default('') | length > 0
+          no_log: true
           failed_when: false
 
-        - fail:
+        - name: Fail playbook after rollback
+          ansible.builtin.fail:
             msg: >-
               Deployment of {{ target_version }} failed ({{ failure_reason }});
               {{ 'rolled back to last-known-good.' if (rollback_restored | bool)

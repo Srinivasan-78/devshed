@@ -1,6 +1,6 @@
 ---
 - name: Look up the last-known-good container
-  command:
+  ansible.builtin.command:
     argv: [docker, ps, -aq, --filter, "name=^{{ app_name }}-previous$"]
   register: previous_container
   failed_when: false
@@ -10,63 +10,76 @@
 # the old version is still serving on the active port and removing it here
 # would turn a failed build into an outage (even if a stale -previous exists).
 - name: Stop and remove the failed active container
-  command:
+  ansible.builtin.command:
     argv: [docker, rm, -f, "{{ app_name }}-active"]
-  when: deploy_touched_containers | default(true) | bool
+  register: rm_failed_active
+  when: deploy_touched_containers | default(false) | bool
   failed_when: false
-  changed_when: true
+  changed_when: rm_failed_active.rc == 0
 
 - name: Restore last-known-good version
   when:
     - previous_container.stdout | trim | length > 0
-    - deploy_touched_containers | default(true) | bool
+    - deploy_touched_containers | default(false) | bool
   block:
     - name: Rename previous container back to active
-      command:
+      ansible.builtin.command:
         argv: [docker, rename, "{{ app_name }}-previous", "{{ app_name }}-active"]
       register: rename_restored
       failed_when: false
       changed_when: rename_restored.rc == 0
 
     - name: Start restored container
-      command:
+      ansible.builtin.command:
         argv: [docker, start, "{{ app_name }}-active"]
       register: start_restored
       when: rename_restored.rc == 0
       failed_when: false
       changed_when: start_restored.rc == 0
 
-    - name: Confirm restored container is reachable
-      wait_for:
-        port: "{{ host_port_active }}"
-        host: localhost
-        delay: 1
-        timeout: 15
-      register: wait_restored
+    - name: Validate restored container health
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/../healthcheck/validate.py"
+          - --url
+          - "http://127.0.0.1:{{ host_port_active }}{{ health_endpoint }}"
+          - --retries
+          - "{{ health_retries }}"
+          - --delay
+          - "{{ health_delay_seconds }}"
+          - --timeout
+          - "{{ health_timeout_seconds }}"
+          - --backoff
+          - "{{ health_backoff }}"
+          - --max-response-ms
+          - "{{ health_max_response_ms }}"
+      register: validate_restored
       when: start_restored.rc | default(1) == 0
       failed_when: false
+      changed_when: false
 
 - name: Report that the previous version was left untouched
-  debug:
+  ansible.builtin.debug:
     msg: >-
       Nothing was deployed (image build failed), so no rollback was needed —
       the previously running {{ app_name }}-active container is still serving.
-  when: not (deploy_touched_containers | default(true) | bool)
+  when: not (deploy_touched_containers | default(false) | bool)
 
 - name: Warn when there is no last-known-good version to restore
-  debug:
+  ansible.builtin.debug:
     msg: >-
       No {{ app_name }}-previous container exists (first deploy, or the previous
       slot was never created) — nothing to roll back to; the service is down.
   when:
     - previous_container.stdout | trim | length == 0
-    - deploy_touched_containers | default(true) | bool
+    - deploy_touched_containers | default(false) | bool
 
 - name: Record rollback outcome
-  set_fact:
+  ansible.builtin.set_fact:
     rollback_restored: >-
       {{ (previous_container.stdout | trim | length > 0)
          and (start_restored.rc | default(1) == 0)
-         and (wait_restored.failed | default(true) == false) }}
+         and (validate_restored.rc | default(1) == 0) }}
     # Build failed before anything was replaced — the old version never stopped.
-    rollback_unnecessary: "{{ not (deploy_touched_containers | default(true) | bool) }}"
+    rollback_unnecessary: "{{ not (deploy_touched_containers | default(false) | bool) }}"
