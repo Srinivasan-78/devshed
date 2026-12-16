@@ -31,3 +31,25 @@ wrangler from a sparse checkout. It needs the repo secrets
 
 Preview locally: `sh scripts/build-site.sh /tmp/site/devshed && python -m http.server -d /tmp/site`, then open
 `http://localhost:8000/devshed/`.
+
+## Local Development & Contributing
+
+Install all Python tool dependencies and test/lint tools:
+
+```sh
+python -m pip install pytest httpx ruff \
+  -r browser-pdf-tools/requirements.txt \
+  -r doc2md-action/requirements.txt \
+  -r multicloud-free-tier/api/requirements.txt \
+  -r self-healing-deployment/app/requirements.txt \
+  -r study-brainrot-generator/requirements.txt
+```
+
+Run tests and linters locally:
+
+- Tests: `pytest -q`
+- Python lint: `ruff check .`
+- JS syntax: `node --check shared/devshed-theme.js browser-pdf-tools/app.js doc2md-action/site/app.js multicloud-free-tier/api/app/static/app.js`
+- Shell lint: `shellcheck -S warning scripts/*.sh minecraft-server-gitops/scripts/*.sh minecraft-server-gitops/scripts/runtime/*.sh multicloud-free-tier/api/bin/*.sh self-healing-deployment/scripts/*.sh`
+
+Please use Conventional Commits PR titles (under 72 chars) and see [CONTRIBUTING.md](.github/CONTRIBUTING.md) and [SECURITY.md](.github/SECURITY.md) before opening a PR.

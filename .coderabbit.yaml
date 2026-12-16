@@ -32,7 +32,7 @@ reviews:
     - label: documentation
       instructions: PR only changes Markdown or docs/.
     - label: github_actions
-      instructions: PR changes .github/workflows/** or doc2md-action/action.yml.
+      instructions: PR changes .github/workflows/**, .github/actions/**, or doc2md-action/action.yml.
     - label: terraform
       instructions: PR changes multicloud-free-tier/terraform/**.
   auto_review:

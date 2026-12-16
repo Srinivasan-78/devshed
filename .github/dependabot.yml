@@ -49,3 +49,7 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
+    groups:
+      terraform-dependencies:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
