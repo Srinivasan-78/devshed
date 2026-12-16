@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/Srinivasan-78/devshed/compare/v0.5.0...v0.5.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **study-video:** repair the Generate Study Video workflow ([#45](https://github.com/Srinivasan-78/devshed/issues/45)) ([807c95d](https://github.com/Srinivasan-78/devshed/commit/807c95d7e25ad0fb55c74c4e2cbc7a911df0f5d9))
+
 ## [0.5.0](https://github.com/Srinivasan-78/devshed/compare/v0.4.0...v0.5.0) (2026-12-16)
 
 
