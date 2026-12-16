@@ -2,6 +2,9 @@
 Replaces ``routers/auth.py``, which issued JWTs.
 """
 import re
+import threading
+import time
+from collections import defaultdict
 
 import bcrypt
 import psycopg2
@@ -12,6 +15,25 @@ from app import db
 bp = Blueprint("auth", __name__)
 # The domain part stops at the first inner dot, so matching stays linear on hostile input.
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s][^@\s.]*\.[^@\s]+$")
+
+_RATE_LIMIT_MAX = 10
+_RATE_LIMIT_WINDOW = 60.0
+_LOGIN_ATTEMPTS: dict[tuple[str, str], list[float]] = defaultdict(list)
+_RATE_LIMIT_LOCK = threading.Lock()
+
+
+def _is_rate_limited(ip: str, email: str) -> bool:
+    now = time.monotonic()
+    cutoff = now - _RATE_LIMIT_WINDOW
+    key = (ip, email)
+    with _RATE_LIMIT_LOCK:
+        recent = [ts for ts in _LOGIN_ATTEMPTS[key] if ts > cutoff]
+        if len(recent) >= _RATE_LIMIT_MAX:
+            _LOGIN_ATTEMPTS[key] = recent
+            return True
+        recent.append(now)
+        _LOGIN_ATTEMPTS[key] = recent
+        return False
 
 
 @bp.route("/login", methods=["GET", "POST"])
@@ -25,6 +47,10 @@ def login():
     raw_password = request.form.get("password") or ""
     password = raw_password.encode()
     want_register = request.form.get("action") == "register"
+    client_ip = request.remote_addr or "unknown"
+
+    if _is_rate_limited(client_ip, email):
+        return render_template("login.html", error="too many login attempts, please try again later"), 429
 
     if not email or not raw_password:
         return render_template("login.html", error="email and password required"), 400

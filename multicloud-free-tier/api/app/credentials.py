@@ -43,9 +43,19 @@ def store(user):
     if missing:
         flash(f"missing required credential keys for {provider}: {', '.join(missing)}", "error")
         return redirect(url_for("resources.dashboard"))
-    if provider == "gcp" and not isinstance(payload["gcp_service_account_json"], str):
-        flash("gcp_service_account_json must be the key file's JSON as a string", "error")
-        return redirect(url_for("resources.dashboard"))
+    if provider == "gcp":
+        if not isinstance(payload["gcp_service_account_json"], str):
+            flash("gcp_service_account_json must be the key file's JSON as a string", "error")
+            return redirect(url_for("resources.dashboard"))
+        try:
+            sa_obj = json.loads(payload["gcp_service_account_json"])
+        except ValueError:
+            sa_obj = None
+        if not isinstance(sa_obj, dict):
+            flash("gcp_service_account_json must contain a valid JSON object", "error")
+            return redirect(url_for("resources.dashboard"))
+
+    filtered_payload = {k: payload[k] for k in REQUIRED_CREDENTIAL_KEYS[provider]}
 
     db.execute(
         """
@@ -54,7 +64,7 @@ def store(user):
         ON CONFLICT (user_id, provider)
         DO UPDATE SET encrypted_payload = EXCLUDED.encrypted_payload
         """,
-        {"uid": user["id"], "provider": provider, "enc": encrypt(json.dumps(payload))},
+        {"uid": user["id"], "provider": provider, "enc": encrypt(json.dumps(filtered_payload))},
     )
     flash(f"stored credentials for {provider}", "ok")
     return redirect(url_for("resources.dashboard"))

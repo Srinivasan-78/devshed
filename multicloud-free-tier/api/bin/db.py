@@ -24,23 +24,23 @@ def _connect():
 
 
 def get_job(resource_id):
-    with _connect() as conn:
-        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(
-                """
-                SELECT r.user_id::text AS user_id,
-                       r.provider,
-                       r.resource_type,
-                       r.spec,
-                       c.encrypted_payload
-                FROM resources r
-                LEFT JOIN cloud_credentials c
-                    ON c.user_id = r.user_id AND c.provider = r.provider
-                WHERE r.id = %s
-                """,
-                (resource_id,),
-            )
-            row = cur.fetchone()
+    with _connect() as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            """
+            SELECT r.user_id::text AS user_id,
+                   r.provider,
+                   r.resource_type,
+                   r.spec,
+                   r.outputs,
+                   c.encrypted_payload
+            FROM resources r
+            LEFT JOIN cloud_credentials c
+                ON c.user_id = r.user_id AND c.provider = r.provider
+            WHERE r.id = %s
+            """,
+            (resource_id,),
+        )
+        row = cur.fetchone()
     if row is None:
         sys.exit(f"no resource {resource_id}")
     json.dump(row, sys.stdout)
@@ -48,32 +48,31 @@ def get_job(resource_id):
 
 def set_status(resource_id, status, *message_words):
     message = " ".join(message_words) or None
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "UPDATE resources SET status = %s, error_message = %s, "
-                "updated_at = now() WHERE id = %s",
-                (status, message, resource_id),
-            )
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE resources SET status = %s, error_message = %s, "
+            "claimed_at = NULL, updated_at = now() WHERE id = %s",
+            (status, message, resource_id),
+        )
 
 
 def set_active(resource_id, outputs_file, hours):
     with open(outputs_file, encoding="utf-8") as handle:
         outputs = handle.read()
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE resources
-                SET status = 'active',
-                    outputs = %s::jsonb,
-                    auto_destroy_at = now() + (%s || ' hours')::interval,
-                    error_message = NULL,
-                    updated_at = now()
-                WHERE id = %s
-                """,
-                (outputs, str(hours), resource_id),
-            )
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE resources
+            SET status = 'active',
+                outputs = %s::jsonb,
+                auto_destroy_at = now() + (%s || ' hours')::interval,
+                error_message = NULL,
+                claimed_at = NULL,
+                updated_at = now()
+            WHERE id = %s
+            """,
+            (outputs, str(hours), resource_id),
+        )
 
 
 _COMMANDS = {"get-job": get_job, "set-status": set_status, "set-active": set_active}
@@ -82,7 +81,14 @@ _COMMANDS = {"get-job": get_job, "set-status": set_status, "set-active": set_act
 def main(argv):
     if not argv or argv[0] not in _COMMANDS:
         sys.exit(f"usage: db.py {{{'|'.join(_COMMANDS)}}} ...")
-    _COMMANDS[argv[0]](*argv[1:])
+    cmd = argv[0]
+    if cmd == "get-job" and len(argv) != 2:
+        sys.exit("usage: db.py get-job <resource_id>")
+    if cmd == "set-status" and len(argv) < 3:
+        sys.exit("usage: db.py set-status <resource_id> <status> [message words...]")
+    if cmd == "set-active" and len(argv) != 4:
+        sys.exit("usage: db.py set-active <resource_id> <outputs_json_file> <hours>")
+    _COMMANDS[cmd](*argv[1:])
 
 
 if __name__ == "__main__":

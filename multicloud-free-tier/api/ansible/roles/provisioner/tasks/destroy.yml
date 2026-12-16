@@ -19,9 +19,18 @@
       ansible.builtin.set_fact:
         job: "{{ job_raw.stdout | from_json }}"
 
+    - name: Validate job identifiers and provider
+      ansible.builtin.assert:
+        that:
+          - resource_id is match('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$|^[a-zA-Z0-9_-]{1,64}$')
+          - job.user_id | string is match('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$|^[a-zA-Z0-9_-]{1,64}$')
+          - job.provider in ['aws', 'gcp', 'azure', 'oracle']
+        fail_msg: "invalid resource_id, user_id, or provider"
+
     - name: Resolve workspace path
       ansible.builtin.set_fact:
         workspace: "{{ terraform_root }}/tenants/{{ job.user_id }}/{{ job.provider }}/{{ resource_id }}"
+        using_legacy_workspace: false
 
     - name: Look for existing terraform state
       ansible.builtin.stat:
@@ -39,7 +48,16 @@
     - name: Use the pre-per-resource workspace
       ansible.builtin.set_fact:
         workspace: "{{ workspace | dirname }}"
+        using_legacy_workspace: true
       when: not tfstate.stat.exists and legacy_tfstate.stat.exists
+
+    - name: Fail if provisioned resource is missing terraform state
+      ansible.builtin.fail:
+        msg: "terraform.tfstate not found for provisioned resource {{ resource_id }}"
+      when:
+        - not tfstate.stat.exists
+        - not (legacy_tfstate.stat.exists | default(false))
+        - (job.outputs | default({}, true) | length) > 0
 
     - name: terraform destroy (only if something was provisioned)
       when: tfstate.stat.exists or (legacy_tfstate.stat.exists | default(false))
@@ -57,22 +75,83 @@
           changed_when: false
           no_log: true
 
-        - name: Re-render tfvars (spec + credentials)
+        - name: Build non-secret tfvars and provider environment
+          ansible.builtin.set_fact:
+            tfvars: >-
+              {{
+                ((cred_raw.stdout | from_json) | dict2items
+                  | rejectattr('key', 'in', ['aws_access_key_id', 'aws_secret_access_key', 'gcp_service_account_json'])
+                  | items2dict)
+                | combine(job.spec | dict2items | rejectattr('key', 'in', spec_display_keys) | items2dict)
+              }}
+            tf_env: >-
+              {{
+                ({} if (cred_raw.stdout | from_json).aws_access_key_id is not defined else {'AWS_ACCESS_KEY_ID': (cred_raw.stdout | from_json).aws_access_key_id})
+                | combine({} if (cred_raw.stdout | from_json).aws_secret_access_key is not defined else {'AWS_SECRET_ACCESS_KEY': (cred_raw.stdout | from_json).aws_secret_access_key})
+                | combine({} if (cred_raw.stdout | from_json).gcp_service_account_json is not defined else {'GOOGLE_CREDENTIALS': (cred_raw.stdout | from_json).gcp_service_account_json})
+              }}
+          no_log: true
+
+        - name: Re-render non-secret tfvars
           ansible.builtin.copy:
-            content: "{{ ((cred_raw.stdout | from_json) | combine(job.spec | dict2items | rejectattr('key', 'in', spec_display_keys) | items2dict)) | to_nice_json }}"
+            content: "{{ tfvars | to_nice_json }}"
             dest: "{{ workspace }}/terraform.tfvars.json"
             mode: "0600"
           no_log: true
 
-        - name: terraform destroy
+        - name: terraform init
           ansible.builtin.command:
-            cmd: terraform destroy -auto-approve -input=false -no-color
+            argv: [terraform, init, -input=false, -no-color]
             chdir: "{{ workspace }}"
+          environment: "{{ tf_env }}"
+          register: tf_init
+          changed_when: "'successfully initialized' in tf_init.stdout"
+          retries: 5
+          delay: 2
+          until: tf_init.rc == 0
+          no_log: true
+
+        - name: terraform destroy (per-resource workspace)
+          ansible.builtin.command:
+            argv:
+              - terraform
+              - destroy
+              - -auto-approve
+              - -input=false
+              - -no-color
+              - -lock-timeout=30s
+            chdir: "{{ workspace }}"
+          environment: "{{ tf_env }}"
           register: tf_destroy
           changed_when: "'Destroy complete' in tf_destroy.stdout"
           retries: 5
           delay: 2
           until: tf_destroy.rc == 0
+          no_log: true
+          when: not (using_legacy_workspace | default(false))
+
+        - name: terraform destroy (legacy shared workspace with flock)
+          ansible.builtin.command:
+            argv:
+              - flock
+              - -w
+              - "120"
+              - "{{ workspace }}/.destroy.lock"
+              - terraform
+              - destroy
+              - -auto-approve
+              - -input=false
+              - -no-color
+              - -lock-timeout=30s
+            chdir: "{{ workspace }}"
+          environment: "{{ tf_env }}"
+          register: tf_destroy_legacy
+          changed_when: "'Destroy complete' in tf_destroy_legacy.stdout"
+          retries: 5
+          delay: 2
+          until: tf_destroy_legacy.rc == 0
+          no_log: true
+          when: using_legacy_workspace | default(false)
 
     - name: Mark destroyed
       ansible.builtin.command:

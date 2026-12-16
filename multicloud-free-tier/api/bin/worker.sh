@@ -34,7 +34,11 @@ RETURNING id::text || ' ' || status;
 
 echo "[worker] started"
 while true; do
-  job="$(psql -XqtAc "$claim_sql" || true)"
+  if ! job="$(psql -XqtAc "$claim_sql")"; then
+    echo "[worker] ERROR: failed to claim job from postgres" >&2
+    sleep 3
+    continue
+  fi
   if [ -z "$job" ]; then
     sleep 3
     continue
@@ -53,7 +57,7 @@ while true; do
     echo "[worker] done $id"
   else
     echo "[worker] FAILED $id"
-    psql -Xq -v id="$id" <<'SQL' || true
+    if ! psql -Xq -v id="$id" <<'SQL'
 UPDATE resources
    SET status = 'error',
        error_message = COALESCE(error_message, 'worker: ansible-playbook run failed'),
@@ -61,5 +65,8 @@ UPDATE resources
        updated_at = now()
  WHERE id = :'id';
 SQL
+    then
+      echo "[worker] ERROR: failed to mark $id as error in postgres" >&2
+    fi
   fi
 done

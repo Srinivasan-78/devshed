@@ -1,4 +1,6 @@
 terraform {
+  required_version = ">= 1.5"
+
   required_providers {
     aws = {
       source  = "hashicorp/aws"
@@ -36,12 +38,30 @@ variable "region" {
 
 variable "aws_access_key_id" {
   type      = string
+  default   = null
   sensitive = true
 }
 
 variable "aws_secret_access_key" {
   type      = string
+  default   = null
   sensitive = true
+}
+
+variable "ssh_cidr" {
+  type        = string
+  default     = null
+  description = "Optional restricted CIDR block allowed to SSH (port 22). Leave null to disable SSH ingress."
+  validation {
+    condition     = var.ssh_cidr == null ? true : (can(cidrhost(var.ssh_cidr, 0)) && var.ssh_cidr != "0.0.0.0/0")
+    error_message = "ssh_cidr must be a valid IPv4 CIDR block and cannot be 0.0.0.0/0."
+  }
+}
+
+variable "subnet_id" {
+  type        = string
+  default     = null
+  description = "Optional VPC subnet ID for the EC2 instance."
 }
 
 data "aws_ami" "amazon_linux" {
@@ -50,37 +70,80 @@ data "aws_ami" "amazon_linux" {
 
   filter {
     name   = "name"
-    values = ["al2023-ami-*-x86_64"]
+    values = ["al2023-ami-2023.*-x86_64"]
+  }
+
+  filter {
+    name   = "architecture"
+    values = ["x86_64"]
+  }
+
+  filter {
+    name   = "virtualization-type"
+    values = ["hvm"]
+  }
+
+  filter {
+    name   = "root-device-type"
+    values = ["ebs"]
   }
 }
 
 resource "aws_security_group" "demo" {
   name_prefix = "mcp-demo-"
-  description = "Multi-cloud portfolio demo - SSH only"
+  description = "Multi-cloud portfolio demo - restricted ingress and egress"
 
-  ingress {
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"] # demo only — tighten for anything real
+  tags = {
+    Name    = "multicloud-portfolio-demo-sg"
+    Project = "multicloud-portfolio"
   }
 
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+  lifecycle {
+    create_before_destroy = true
   }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "ssh" {
+  count             = var.ssh_cidr != null ? 1 : 0
+  security_group_id = aws_security_group.demo.id
+  description       = "SSH access from restricted CIDR"
+  cidr_ipv4         = var.ssh_cidr
+  from_port         = 22
+  to_port           = 22
+  ip_protocol       = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "https" {
+  security_group_id = aws_security_group.demo.id
+  description       = "Outbound HTTPS for OS updates and API access"
+  cidr_ipv4         = "0.0.0.0/0"
+  from_port         = 443
+  to_port           = 443
+  ip_protocol       = "tcp"
 }
 
 resource "aws_instance" "demo" {
   ami                    = data.aws_ami.amazon_linux.id
   instance_type          = var.instance_type
+  subnet_id              = var.subnet_id
   vpc_security_group_ids = [aws_security_group.demo.id]
+
+  root_block_device {
+    encrypted = true
+  }
+
+  metadata_options {
+    http_tokens   = "required"
+    http_endpoint = "enabled"
+  }
 
   tags = {
     Name    = "multicloud-portfolio-demo"
     Project = "multicloud-portfolio"
+  }
+
+  lifecycle {
+    ignore_changes = [ami]
   }
 }
 
@@ -93,5 +156,5 @@ output "public_ip" {
 }
 
 output "status" {
-  value = "active"
+  value = aws_instance.demo.instance_state
 }

@@ -20,6 +20,14 @@
       ansible.builtin.set_fact:
         job: "{{ job_raw.stdout | from_json }}"
 
+    - name: Validate job identifiers and provider
+      ansible.builtin.assert:
+        that:
+          - resource_id is match('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$|^[a-zA-Z0-9_-]{1,64}$')
+          - job.user_id | string is match('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$|^[a-zA-Z0-9_-]{1,64}$')
+          - job.provider in ['aws', 'gcp', 'azure', 'oracle']
+        fail_msg: "invalid resource_id, user_id, or provider"
+
     - name: Credentials must exist for this provider
       ansible.builtin.assert:
         that: job.encrypted_payload | default('', true) | length > 0
@@ -33,10 +41,22 @@
       changed_when: false
       no_log: true
 
-    - name: Assemble workspace path + tfvars (locked spec + caller credentials)
+    - name: Assemble workspace path, non-secret tfvars, and provider env
       ansible.builtin.set_fact:
         workspace: "{{ terraform_root }}/tenants/{{ job.user_id }}/{{ job.provider }}/{{ resource_id }}"
-        tfvars: "{{ (cred_raw.stdout | from_json) | combine(job.spec | dict2items | rejectattr('key', 'in', spec_display_keys) | items2dict) }}"
+        tfvars: >-
+          {{
+            ((cred_raw.stdout | from_json) | dict2items
+              | rejectattr('key', 'in', ['aws_access_key_id', 'aws_secret_access_key', 'gcp_service_account_json'])
+              | items2dict)
+            | combine(job.spec | dict2items | rejectattr('key', 'in', spec_display_keys) | items2dict)
+          }}
+        tf_env: >-
+          {{
+            ({} if (cred_raw.stdout | from_json).aws_access_key_id is not defined else {'AWS_ACCESS_KEY_ID': (cred_raw.stdout | from_json).aws_access_key_id})
+            | combine({} if (cred_raw.stdout | from_json).aws_secret_access_key is not defined else {'AWS_SECRET_ACCESS_KEY': (cred_raw.stdout | from_json).aws_secret_access_key})
+            | combine({} if (cred_raw.stdout | from_json).gcp_service_account_json is not defined else {'GOOGLE_CREDENTIALS': (cred_raw.stdout | from_json).gcp_service_account_json})
+          }}
       no_log: true
 
     - name: Ensure tenant workspace exists
@@ -75,27 +95,39 @@
 
     - name: terraform init
       ansible.builtin.command:
-        cmd: terraform init -input=false -no-color
+        argv: [terraform, init, -input=false, -no-color]
         chdir: "{{ workspace }}"
+      environment: "{{ tf_env }}"
       register: tf_init
       changed_when: "'successfully initialized' in tf_init.stdout"
       retries: 5
       delay: 2
       until: tf_init.rc == 0
+      no_log: true
 
     - name: terraform apply
       ansible.builtin.command:
-        cmd: terraform apply -auto-approve -input=false -no-color
+        argv:
+          - terraform
+          - apply
+          - -auto-approve
+          - -input=false
+          - -no-color
+          - -lock-timeout=30s
         chdir: "{{ workspace }}"
+      environment: "{{ tf_env }}"
       register: tf_apply
       changed_when: "'Apply complete' in tf_apply.stdout"
+      no_log: true
 
     - name: terraform output -json
       ansible.builtin.command:
-        cmd: terraform output -json -no-color
+        argv: [terraform, output, -json, -no-color]
         chdir: "{{ workspace }}"
+      environment: "{{ tf_env }}"
       register: tf_out
       changed_when: false
+      no_log: true
 
     - name: Persist outputs for the DB writer
       ansible.builtin.copy:
@@ -121,14 +153,40 @@
               'provider': job.provider} | to_json }}
 
   rescue:
+    - name: Check if partial terraform state exists
+      ansible.builtin.stat:
+        path: "{{ workspace }}/terraform.tfstate"
+      register: partial_tfstate
+      when: workspace is defined
+
+    - name: Destroy partial infrastructure on provision failure
+      ansible.builtin.command:
+        argv:
+          - terraform
+          - destroy
+          - -auto-approve
+          - -input=false
+          - -no-color
+          - -lock-timeout=30s
+        chdir: "{{ workspace }}"
+      environment: "{{ tf_env | default({}) }}"
+      no_log: true
+      when:
+        - workspace is defined
+        - partial_tfstate.stat.exists | default(false)
+      ignore_errors: true
+
     - name: Handle provision failure
       ansible.builtin.include_tasks: rescue.yml
       vars:
         failure_action: provision
 
   always:
-    - name: Remove plaintext terraform.tfvars.json from workspace
+    - name: Remove temporary tfvars and output files from workspace
       ansible.builtin.file:
-        path: "{{ workspace }}/terraform.tfvars.json"
+        path: "{{ item }}"
         state: absent
+      loop:
+        - "{{ workspace }}/terraform.tfvars.json"
+        - "{{ workspace }}/.tfout.json"
       when: workspace is defined

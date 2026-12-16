@@ -25,10 +25,11 @@ def _cursor(commit):
             yield cur
         conn.commit() if commit else conn.rollback()
     except Exception:
-        conn.rollback()
+        if not conn.closed:
+            conn.rollback()
         raise
     finally:
-        _POOL.putconn(conn)
+        _POOL.putconn(conn, close=bool(conn.closed))
 
 
 def query_all(sql, params=None):

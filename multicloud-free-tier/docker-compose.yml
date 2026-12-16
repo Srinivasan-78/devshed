@@ -17,10 +17,11 @@ services:
     depends_on:
       - postgres
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./api:/app
-      - ./terraform:/terraform
+      - ./terraform/modules:/terraform/modules:ro
+      - tf_tenants:/terraform/tenants
 
   worker:
     build: ./api
@@ -32,7 +33,8 @@ services:
       - postgres
     volumes:
       - ./api:/app
-      - ./terraform:/terraform
+      - ./terraform/modules:/terraform/modules:ro
+      - tf_tenants:/terraform/tenants
 
   sweeper:
     build: ./api
@@ -44,7 +46,9 @@ services:
       - postgres
     volumes:
       - ./api:/app
-      - ./terraform:/terraform
+      - ./terraform/modules:/terraform/modules:ro
+      - tf_tenants:/terraform/tenants
 
 volumes:
   pgdata:
+  tf_tenants:
