@@ -1,4 +1,4 @@
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 ARG TERRAFORM_VERSION=1.9.0
 
