@@ -20,8 +20,9 @@ need curl; need jq
 # Assign first: `read ... <<<"$(...)"` reports read's status, so a failure inside
 # resolve_jar_url would be swallowed and we would carry on with empty values.
 jar_info="$(resolve_jar_url "$MC_TYPE" "$MC_VERSION")"
-read -r resolved url <<<"$jar_info"
-[ -n "$resolved" ] && [ -n "$url" ] || die "could not resolve $MC_TYPE $MC_VERSION"
+read -r resolved url algo checksum <<<"$jar_info"
+[ -n "$resolved" ] && [ -n "$url" ] && [ -n "$algo" ] && [ -n "$checksum" ] \
+  || die "could not resolve $MC_TYPE $MC_VERSION"
 target="$MC_ROOT/jars/${MC_TYPE}-${resolved}.jar"
 
 if [ -s "$target" ]; then
@@ -32,6 +33,21 @@ else
   trap 'rm -f "$tmp"' EXIT
   curl -fsSL -o "$tmp" "$url"
   [ -s "$tmp" ] || die "downloaded jar is empty"
+  case "$algo" in
+    sha1)
+      need sha1sum
+      printf '%s  %s\n' "$checksum" "$tmp" | sha1sum -c - >/dev/null \
+        || die "checksum mismatch for downloaded $MC_TYPE $resolved"
+      ;;
+    sha256)
+      need sha256sum
+      printf '%s  %s\n' "$checksum" "$tmp" | sha256sum -c - >/dev/null \
+        || die "checksum mismatch for downloaded $MC_TYPE $resolved"
+      ;;
+    *)
+      die "unsupported checksum algorithm: $algo"
+      ;;
+  esac
   mv "$tmp" "$target"
   trap - EXIT
 fi

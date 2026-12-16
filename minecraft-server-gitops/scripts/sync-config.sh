@@ -19,6 +19,7 @@ for f in ops.json whitelist.json banned-players.json; do
   src="$REPO_DIR/config/$f"
   [ -f "$src" ] || continue
   jq -e . "$src" >/dev/null || die "$f is not valid JSON"
+  jq -e 'type == "array"' "$src" >/dev/null || die "$f must be a JSON array"
   if jq -e 'any(.[]; .uuid == "00000000-0000-0000-0000-000000000000")' "$src" >/dev/null; then
     die "$f still contains the placeholder UUID; replace it with real player UUIDs or use an empty list []"
   fi

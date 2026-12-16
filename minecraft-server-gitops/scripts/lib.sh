@@ -26,8 +26,11 @@ load_env() {
     key="${line%%=*}"
     case "$key" in ''|[0-9]*|*[!A-Za-z0-9_]*) continue ;; esac
     value="${line#*=}"
-    # Strip one layer of surrounding quotes.
-    value="${value%\"}"; value="${value#\"}"
+    # Strip one layer of matching surrounding quotes.
+    case "$value" in
+      \"*\") value="${value#\"}"; value="${value%\"}" ;;
+      \'*\') value="${value#\'}"; value="${value%\'}" ;;
+    esac
     if [ -z "${!key:-}" ]; then
       export "$key=$value"
     fi
@@ -48,13 +51,13 @@ EOF
 }
 
 # resolve_jar_url <vanilla|paper> <version|latest>
-# Prints "<resolved_version> <url>".
+# Prints "<resolved_version> <url> <checksum_algo> <checksum>".
 resolve_jar_url() {
-  local type="$1" version="$2" url resolved
+  local type="$1" version="$2" url resolved algo checksum
 
   case "$type" in
     vanilla)
-      local manifest meta_url
+      local manifest meta_url version_json
       manifest="$(curl -fsSL https://launchermeta.mojang.com/mc/game/version_manifest_v2.json)" \
         || die "could not fetch Mojang version manifest"
       if [ "$version" = latest ]; then
@@ -66,7 +69,11 @@ resolve_jar_url() {
         '.versions[] | select(.id == $v) | .url')"
       [ -n "$meta_url" ] && [ "$meta_url" != null ] \
         || die "unknown Minecraft version: $resolved"
-      url="$(curl -fsSL "$meta_url" | jq -r '.downloads.server.url')"
+      version_json="$(curl -fsSL "$meta_url")" \
+        || die "could not fetch version metadata for $resolved"
+      url="$(printf '%s' "$version_json" | jq -r '.downloads.server.url // empty')"
+      checksum="$(printf '%s' "$version_json" | jq -r '.downloads.server.sha1 // empty')"
+      algo="sha1"
       ;;
     paper)
       local candidates
@@ -81,11 +88,18 @@ resolve_jar_url() {
       fi
       # Builds come newest first. A brand-new version can have only ALPHA/BETA
       # builds, so `latest` walks back to the newest version with a STABLE one.
+      url=""
+      checksum=""
+      algo="sha256"
       for resolved in $candidates; do
-        url="$(curl -fsSL "https://fill.papermc.io/v3/projects/paper/versions/${resolved}/builds?channel=STABLE" \
-          | jq -r 'first | .downloads["server:default"].url')" \
-          || die "no Paper build for $resolved"
-        [ "$url" = null ] || break
+        local build_json
+        if ! build_json="$(curl -fsSL "https://fill.papermc.io/v3/projects/paper/versions/${resolved}/builds?channel=STABLE")"; then
+          url=""
+          continue
+        fi
+        url="$(printf '%s' "$build_json" | jq -r 'first | .downloads["server:default"].url // empty')" || { url=""; continue; }
+        checksum="$(printf '%s' "$build_json" | jq -r 'first | .downloads["server:default"].checksums.sha256 // empty')" || { url=""; checksum=""; continue; }
+        [ -n "$url" ] && [ -n "$checksum" ] && break
       done
       ;;
     *)
@@ -94,7 +108,8 @@ resolve_jar_url() {
   esac
 
   [ -n "$url" ] && [ "$url" != null ] || die "could not resolve a jar URL for $type $version"
-  printf '%s %s\n' "$resolved" "$url"
+  [ -n "$checksum" ] && [ "$checksum" != null ] || die "could not resolve a checksum for $type $version"
+  printf '%s %s %s %s\n' "$resolved" "$url" "$algo" "$checksum"
 }
 
 # service_active -> 0 when the unit is running
