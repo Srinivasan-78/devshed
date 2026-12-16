@@ -59,7 +59,7 @@ def rank_gemini_models(client=None):
     override = os.environ.get("GEMINI_MODEL")
     if override:
         return [override]
-    return ["gemini-2.5-flash", "gemini-2.0-flash"]
+    return ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
 
 
@@ -113,7 +113,7 @@ def call_deepseek(prompt, api_key):
     for attempt in range(1, 3):
         try:
             resp = client.chat.completions.create(
-                model="deepseek-chat",
+                model="deepseek-flash",
                 messages=[
                     {"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": prompt},

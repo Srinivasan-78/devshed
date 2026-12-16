@@ -141,7 +141,7 @@ Output: `build/research.txt`.
 Sends the research text to an AI with strict orders: **12 chunks, 25–35 words each, punchy,
 chunk 1 must be a scroll-stopping hook, reply with JSON only.**
 
-The writer defaults to Google's fast, high-rate-limit models (`gemini-2.5-flash` and `gemini-2.0-flash`), or whatever specific model you pass in the `GEMINI_MODEL` environment variable.
+The writer defaults to Google's fast, high-rate-limit models (`gemini-3.8-flash` and `gemini-3.5-flash-lite`), or whatever specific model you pass in the `GEMINI_MODEL` environment variable.
 
 If a model says **429 (out of quota)** or **404 (doesn't exist)**, it tries the fallback model. If Gemini is unavailable, it falls back to **DeepSeek**.
 
