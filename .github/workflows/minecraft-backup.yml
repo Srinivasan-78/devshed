@@ -27,10 +27,10 @@ jobs:
     runs-on: ubuntu-latest
     environment: minecraft
     timeout-minutes: 15
-    env:
-      TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - id: ssh
         uses: ./.github/actions/ssh-setup
@@ -44,11 +44,11 @@ jobs:
       - name: Back up world
         id: backup
         env:
-          SSH: ${{ steps.ssh.outputs.ssh }}
+          TARGET: ${{ steps.ssh.outputs.target }}
           DIR: ${{ steps.ssh.outputs.remote_dir }}
         run: |
           set -euo pipefail
-          out="$($SSH "$TARGET" "sudo $DIR/scripts/backup.sh")"
+          out="$(ssh "$TARGET" "sudo $DIR/scripts/backup.sh")"
           echo "$out"
           archive="$(printf '%s\n' "$out" | sed -n 's/^ARCHIVE=//p' | tail -1)"
           # No archive is legitimate on a server whose world has not been
@@ -61,7 +61,7 @@ jobs:
       - name: Download archive
         if: ${{ inputs.download && steps.backup.outputs.archive != '' }}
         env:
-          SSH: ${{ steps.ssh.outputs.ssh }}
+          TARGET: ${{ steps.ssh.outputs.target }}
           ARCHIVE: ${{ steps.backup.outputs.archive }}
         run: |
           set -euo pipefail
@@ -71,7 +71,7 @@ jobs:
             || { echo "unexpected archive path: $ARCHIVE" >&2; exit 1; }
           mkdir -p upload
           # The archive is owned by the service user; read it as that user.
-          $SSH "$TARGET" "sudo -u minecraft /usr/bin/cat '$ARCHIVE'" > "upload/$(basename "$ARCHIVE")"
+          ssh "$TARGET" "sudo -u minecraft /usr/bin/cat '$ARCHIVE'" > "upload/$(basename "$ARCHIVE")"
 
       - name: Upload artifact
         if: ${{ inputs.download && steps.backup.outputs.archive != '' }}

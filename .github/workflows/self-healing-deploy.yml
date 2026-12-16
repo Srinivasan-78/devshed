@@ -22,6 +22,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -31,6 +35,8 @@ jobs:
         working-directory: self-healing-deployment/ansible
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
@@ -39,7 +45,7 @@ jobs:
 
       # The playbook only uses ansible.builtin modules; no collections needed.
       - name: Install Ansible
-        run: pip install ansible-core
+        run: pip install "ansible-core>=2.17,<2.19"
 
       # Inputs go through env, never straight into the script body, so a
       # crafted workflow_dispatch input cannot inject shell commands.

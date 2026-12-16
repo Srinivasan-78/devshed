@@ -36,6 +36,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - id: ssh
         uses: ./.github/actions/ssh-setup
@@ -48,8 +50,7 @@ jobs:
 
       - name: Provision
         env:
-          SSH: ${{ steps.ssh.outputs.ssh }}
-          TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
+          TARGET: ${{ steps.ssh.outputs.target }}
           DIR: ${{ steps.ssh.outputs.remote_dir }}
           MC_TYPE: ${{ inputs.server_type }}
           MC_VERSION: ${{ inputs.minecraft_version }}
@@ -64,16 +65,15 @@ jobs:
               *[!A-Za-z0-9._-]*) echo "invalid ${pair%%=*}: ${pair#*=}" >&2; exit 1 ;;
             esac
           done
-          $SSH "$TARGET" \
+          ssh "$TARGET" \
             "sudo MC_TYPE='$MC_TYPE' MC_VERSION='$MC_VERSION' MC_MEMORY='$MC_MEMORY' \
                $DIR/scripts/provision.sh"
 
       - name: Report status
         if: always()
         env:
-          SSH: ${{ steps.ssh.outputs.ssh }}
-          TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
+          TARGET: ${{ steps.ssh.outputs.target }}
           DIR: ${{ steps.ssh.outputs.remote_dir }}
         run: |
-          $SSH "$TARGET" "sudo $DIR/scripts/status.sh" \
+          ssh "$TARGET" "sudo $DIR/scripts/status.sh" \
             | tee -a "$GITHUB_STEP_SUMMARY"

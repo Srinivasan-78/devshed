@@ -20,11 +20,11 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      deployments: write
     steps:
       # Only the served folders: the repo is ~1 GB of study-video mp4s otherwise.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          persist-credentials: false
           sparse-checkout: |
             shared
             panels
@@ -43,4 +43,5 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx --yes wrangler@4.173.1 pages deploy dist --project-name devshed --branch "${{ github.ref_name }}" --commit-dirty=true
+          BRANCH: ${{ github.ref_name }}
+        run: npx --yes wrangler@4.173.1 pages deploy dist --project-name devshed --branch "$BRANCH" --commit-dirty=true
