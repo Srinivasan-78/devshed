@@ -1,6 +1,6 @@
 ---
 - name: Build image for target version
-  command:
+  ansible.builtin.command:
     argv: [docker, build, -t, "{{ image_name }}:{{ target_version }}", "{{ playbook_dir }}/../app"]
   register: build_result
   failed_when: false
@@ -9,14 +9,15 @@
 # Only touch existing containers once we know we have an image to deploy.
 # A failed build must leave the currently-serving version completely alone.
 - name: Remove stale "previous" slot left over from an earlier rollback
-  command:
+  ansible.builtin.command:
     argv: [docker, rm, -f, "{{ app_name }}-previous"]
+  register: rm_stale_previous
   when: build_result.rc == 0
   failed_when: false
-  changed_when: false
+  changed_when: rm_stale_previous.rc == 0
 
 - name: Look up the currently active container
-  command:
+  ansible.builtin.command:
     argv: [docker, ps, -aq, --filter, "name=^{{ app_name }}-active$"]
   register: active_container
   failed_when: false
@@ -31,25 +32,32 @@
     - active_container.stdout | trim | length > 0
   block:
     - name: Stop active container so it releases the active port
-      command:
+      ansible.builtin.command:
         argv: [docker, stop, "{{ app_name }}-active"]
-      failed_when: false
-      changed_when: true
+      register: stop_active
+      changed_when: stop_active.rc == 0
 
     - name: Rename active container to "previous"
-      command:
+      ansible.builtin.command:
         argv: [docker, rename, "{{ app_name }}-active", "{{ app_name }}-previous"]
-      changed_when: true
+      register: rename_active
+      changed_when: rename_active.rc == 0
   rescue:
     # Nothing new was started yet: bring the old version back, record it, abort.
     - name: Restart the old active container
-      command:
+      ansible.builtin.command:
         argv: [docker, start, "{{ app_name }}-active"]
+      register: restart_old_active
       failed_when: false
-      changed_when: true
+      changed_when: restart_old_active.rc == 0
+
+    - name: Warn if restarting the old active container failed
+      ansible.builtin.debug:
+        msg: "Failed to restart {{ app_name }}-active after demote error: {{ restart_old_active.stderr | default('unknown error') }}"
+      when: restart_old_active.rc | default(1) != 0
 
     - name: Append failure event to deployment log
-      command:
+      ansible.builtin.command:
         argv:
           - python3
           - "{{ playbook_dir }}/../scripts/log_event.py"
@@ -60,23 +68,31 @@
           - --log-path
           - "{{ deployment_log_path }}"
           - --reason
-          - demote_failed
+          - "{{ 'demote_failed' if (restart_old_active.rc | default(1) == 0) else 'demote_failed; old_container_restart_failed' }}"
       changed_when: false
 
     - name: Abort deployment
-      fail:
-        msg: "Could not demote {{ app_name }}-active to -previous; {{ target_version }} was not deployed."
+      ansible.builtin.fail:
+        msg: >-
+          Could not demote {{ app_name }}-active to -previous; {{ target_version }} was not deployed.
+          {{ 'Old active container restarted.' if (restart_old_active.rc | default(1) == 0) else 'WARNING: old active container failed to restart!' }}
 
 - name: Start new version on active port
-  command:
+  ansible.builtin.command:
     argv:
       - docker
       - run
       - -d
       - --name
       - "{{ app_name }}-active"
+      - --restart
+      - unless-stopped
+      - --memory
+      - "{{ container_memory_limit | default('256m') }}"
+      - --cpus
+      - "{{ container_cpu_limit | default('0.5') }}"
       - -p
-      - "{{ host_port_active }}:{{ container_port }}"
+      - "127.0.0.1:{{ host_port_active }}:{{ container_port }}"
       - -e
       - "APP_VERSION={{ target_version }}"
       - -e
@@ -88,7 +104,7 @@
   changed_when: start_new.rc == 0
 
 - name: Wait for container to accept connections
-  wait_for:
+  ansible.builtin.wait_for:
     port: "{{ host_port_active }}"
     host: localhost
     delay: 1
@@ -98,7 +114,7 @@
   failed_when: false
 
 - name: Record what this deploy actually did
-  set_fact:
+  ansible.builtin.set_fact:
     deploy_started_ok: >-
       {{ (build_result.rc == 0)
          and (start_new.rc | default(1) == 0)

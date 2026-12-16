@@ -10,8 +10,8 @@ import argparse
 import json
 import sys
 import time
-import urllib.request
 import urllib.error
+import urllib.request
 
 
 def check_once(url: str, timeout: float) -> dict:
@@ -19,16 +19,20 @@ def check_once(url: str, timeout: float) -> dict:
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             elapsed_ms = round((time.time() - start) * 1000, 1)
-            body = json.loads(resp.read().decode())
+            body = json.loads(resp.read().decode("utf-8"))
+            is_healthy = isinstance(body, dict) and body.get("status") == "healthy"
             return {
-                "ok": resp.status == 200 and body.get("status") == "healthy",
+                "ok": resp.status == 200 and is_healthy,
                 "http_status": resp.status,
                 "elapsed_ms": elapsed_ms,
                 "body": body,
             }
     except urllib.error.HTTPError as e:
-        return {"ok": False, "http_status": e.code, "elapsed_ms": None, "body": None, "error": str(e)}
-    except Exception as e:
+        code = e.code
+        err_msg = str(e)
+        e.close()
+        return {"ok": False, "http_status": code, "elapsed_ms": None, "body": None, "error": err_msg}
+    except (urllib.error.URLError, json.JSONDecodeError, OSError, TimeoutError, ValueError) as e:
         return {"ok": False, "http_status": None, "elapsed_ms": None, "body": None, "error": str(e)}
 
 
@@ -78,6 +82,19 @@ def main():
     )
     parser.add_argument("--max-delay", type=float, default=10.0, help="cap on the backoff delay")
     args = parser.parse_args()
+
+    if args.retries < 1:
+        parser.error("--retries must be >= 1")
+    if args.delay < 0:
+        parser.error("--delay must be >= 0")
+    if args.timeout <= 0:
+        parser.error("--timeout must be > 0")
+    if args.max_response_ms <= 0:
+        parser.error("--max-response-ms must be > 0")
+    if args.backoff < 1.0:
+        parser.error("--backoff must be >= 1.0")
+    if args.max_delay < 0:
+        parser.error("--max-delay must be >= 0")
 
     result = validate(
         args.url,

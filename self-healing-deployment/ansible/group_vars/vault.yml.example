@@ -1,0 +1,9 @@
+---
+# Copy this file to vault.yml and encrypt it with ansible-vault:
+#   cp ansible/group_vars/vault.yml.example ansible/group_vars/vault.yml
+#   ansible-vault encrypt ansible/group_vars/vault.yml
+#   ansible-playbook ansible/deploy.yml --ask-vault-pass
+#
+# Referenced via Jinja2 in tasks, e.g.: "{{ vault_notify_webhook_url }}"
+
+vault_notify_webhook_url: "https://example-webhook.invalid/notify"
