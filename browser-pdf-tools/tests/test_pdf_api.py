@@ -1,13 +1,27 @@
+import json
 import sys
 from pathlib import Path
 
+import pymupdf
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import main as pdf_main  # noqa: E402
-
+import main as pdf_main
 
 client = TestClient(pdf_main.app)
+
+
+def _make_pdf(text: str = "Hello DevShed", rotation: int = 0) -> bytes:
+    doc = pymupdf.open()
+    pg = doc.new_page()
+    pg.insert_text((72, 72), text, fontsize=14)
+    if rotation:
+        pg.set_rotation(rotation)
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    return pdf_bytes
 
 
 def test_health_endpoint():
@@ -28,8 +42,12 @@ def test_parse_edits_validation():
     parsed = pdf_main.parse_edits(valid)
     assert len(parsed) == 1
 
-    import pytest
-    from fastapi import HTTPException
+    too_many = json.dumps(
+        [{"page": 0, "bbox": [0, 0, 10, 10], "newText": "x"}] * (pdf_main.MAX_EDITS + 1)
+    )
+    too_long = json.dumps(
+        [{"page": 0, "bbox": [0, 0, 10, 10], "newText": "a" * (pdf_main.MAX_NEW_TEXT_CHARS + 1)}]
+    )
 
     for bad in [
         "not-json",
@@ -38,6 +56,13 @@ def test_parse_edits_validation():
         '[{"page": 0, "bbox": [0,0,1], "newText": "x"}]',
         '[{"page": 0, "bbox": [0,0,1,1], "newText": "x", "color": [300, 0, 0]}]',
         '[{"page": 0, "bbox": [0,0,1,1], "newText": "x", "size": -5}]',
+        '[{"page": 0, "bbox": [NaN, 0, 10, 10], "newText": "x"}]',
+        '[{"page": 0, "bbox": [0, Infinity, 10, 10], "newText": "x"}]',
+        '[{"page": 0, "bbox": [0, 0, -Infinity, 10], "newText": "x"}]',
+        '[{"page": 0, "bbox": [10, 0, 10, 10], "newText": "x"}]',
+        '[{"page": 0, "bbox": [0, 20, 10, 10], "newText": "x"}]',
+        too_many,
+        too_long,
     ]:
         with pytest.raises(HTTPException) as exc:
             pdf_main.parse_edits(bad)
@@ -45,13 +70,7 @@ def test_parse_edits_validation():
 
 
 def test_inspect_and_apply_edits_roundtrip():
-    import pymupdf
-
-    doc = pymupdf.open()
-    pg = doc.new_page()
-    pg.insert_text((72, 72), "Hello DevShed", fontsize=14)
-    pdf_bytes = doc.tobytes()
-    doc.close()
+    pdf_bytes = _make_pdf("Hello DevShed")
 
     res = client.post(
         "/api/inspect",
@@ -64,7 +83,6 @@ def test_inspect_and_apply_edits_roundtrip():
     span = body["spans"][0]
 
     edits = [{"page": 0, "bbox": span["bbox"], "newText": "Updated", "size": 14, "color": [0, 0, 0]}]
-    import json
 
     res2 = client.post(
         "/api/apply-edits",
@@ -79,3 +97,110 @@ def test_inspect_and_apply_edits_roundtrip():
     out.close()
     assert "Updated" in text
     assert "Hello" not in text
+
+
+def test_inspect_error_cases():
+    # Empty file
+    res_empty = client.post(
+        "/api/inspect",
+        files={"file": ("empty.pdf", b"", "application/pdf")},
+        data={"page": "0"},
+    )
+    assert res_empty.status_code == 400
+
+    # Corrupt PDF
+    res_corrupt = client.post(
+        "/api/inspect",
+        files={"file": ("corrupt.pdf", b"not a pdf", "application/pdf")},
+        data={"page": "0"},
+    )
+    assert res_corrupt.status_code == 400
+
+    # Out-of-range page
+    pdf_bytes = _make_pdf()
+    res_oor = client.post(
+        "/api/inspect",
+        files={"file": ("sample.pdf", pdf_bytes, "application/pdf")},
+        data={"page": "5"},
+    )
+    assert res_oor.status_code == 400
+
+    # Rotated page
+    rotated_bytes = _make_pdf(rotation=90)
+    res_rot = client.post(
+        "/api/inspect",
+        files={"file": ("rotated.pdf", rotated_bytes, "application/pdf")},
+        data={"page": "0"},
+    )
+    assert res_rot.status_code == 400
+    assert "rotated" in res_rot.json()["detail"].lower()
+
+
+def test_apply_edits_error_cases():
+    rotated_bytes = _make_pdf(rotation=90)
+    edits = [{"page": 0, "bbox": [10, 10, 100, 30], "newText": "Updated"}]
+    res_rot = client.post(
+        "/api/apply-edits",
+        files={"file": ("rotated.pdf", rotated_bytes, "application/pdf")},
+        data={"edits": json.dumps(edits)},
+    )
+    assert res_rot.status_code == 400
+    assert "rotated" in res_rot.json()["detail"].lower()
+
+    pdf_bytes = _make_pdf()
+    for bad_edits in [
+        [{"page": 0, "bbox": [0, 0, 10, 10], "newText": "x"}] * (pdf_main.MAX_EDITS + 1),
+        [{"page": 0, "bbox": [0, 0, 10, 10], "newText": "a" * (pdf_main.MAX_NEW_TEXT_CHARS + 1)}],
+        [{"page": 0, "bbox": [float("nan"), 0, 10, 10], "newText": "x"}],
+        [{"page": 0, "bbox": [0, 0, float("inf"), 10], "newText": "x"}],
+    ]:
+        # json.dumps with allow_nan=True emits NaN/Infinity which parse_edits must reject
+        res = client.post(
+            "/api/apply-edits",
+            files={"file": ("sample.pdf", pdf_bytes, "application/pdf")},
+            data={"edits": json.dumps(bad_edits, allow_nan=True)},
+        )
+        assert res.status_code == 400
+
+
+def test_max_upload_bytes_413(monkeypatch):
+    monkeypatch.setattr(pdf_main, "MAX_UPLOAD_BYTES", 100)
+    monkeypatch.setattr(pdf_main, "MAX_REQUEST_BYTES", 200)
+
+    # Oversized Content-Length rejected by middleware
+    res_cl = client.post(
+        "/api/inspect",
+        files={"file": ("big.pdf", b"x" * 300, "application/pdf")},
+        data={"page": "0"},
+    )
+    assert res_cl.status_code == 413
+
+    # Chunked / no Content-Length upload exceeding MAX_REQUEST_BYTES rejected by middleware
+    boundary = "----testboundary"
+    body_bytes = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="page"\r\n\r\n0\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="big.pdf"\r\n'
+        f"Content-Type: application/pdf\r\n\r\n"
+    ).encode() + (b"x" * 300) + f"\r\n--{boundary}--\r\n".encode()
+
+    def chunk_gen():
+        for i in range(0, len(body_bytes), 50):
+            yield body_bytes[i : i + 50]
+
+    res_chunked = client.post(
+        "/api/inspect",
+        content=chunk_gen(),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    assert res_chunked.status_code == 413
+
+    # Within MAX_REQUEST_BYTES but exceeding MAX_UPLOAD_BYTES rejected by read_upload_bounded
+    monkeypatch.setattr(pdf_main, "MAX_REQUEST_BYTES", 2048)
+    res_file = client.post(
+        "/api/inspect",
+        files={"file": ("big.pdf", b"x" * 150, "application/pdf")},
+        data={"page": "0"},
+    )
+    assert res_file.status_code == 413

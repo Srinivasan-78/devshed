@@ -114,6 +114,7 @@
 
 .thumb.dragging { opacity: 0.4; }
 .thumb.removed { opacity: 0.35; border-color: var(--c-alarm); }
+.thumb:focus-visible { outline: 2px solid var(--c-signal); outline-offset: 2px; }
 
 .thumb canvas {
   display: block;
@@ -171,6 +172,7 @@
   border-bottom: 1px dashed transparent;
 }
 #textLayer span:hover { border-bottom: 1px dashed var(--c-signal); }
+#textLayer span:focus-visible { outline: 2px solid var(--c-signal); outline-offset: 2px; border-bottom: 1px dashed var(--c-signal); }
 #textLayer span.edited { background: #fff; color: #000 !important; border-bottom: 1px solid var(--c-signal); }
 
 .hidden { display: none; }
@@ -188,3 +190,14 @@
   cursor: grab;
 }
 .file-list li.dragging { opacity: 0.4; }
+.file-list li .file-actions { display: flex; gap: 0.35rem; align-items: center; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-card,
+  #dropzone {
+    transition: none;
+  }
+  .tool-card:hover {
+    transform: none;
+  }
+}

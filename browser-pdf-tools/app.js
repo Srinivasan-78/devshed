@@ -12,10 +12,18 @@ initLibraries();
 const BACKEND_STORAGE_KEY = "devshed-pdf-backend-url";
 function getBackendUrl() {
   try {
-    return (localStorage.getItem(BACKEND_STORAGE_KEY) || "").replace(/\/+$/, "");
+    const raw = (localStorage.getItem(BACKEND_STORAGE_KEY) || "").trim();
+    if (!raw) return "";
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return "";
+    return parsed.origin + parsed.pathname.replace(/\/+$/, "");
   } catch (e) {
     return "";
   }
+}
+
+function getScrollBehavior() {
+  return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
 }
 
 const themeBtn = document.getElementById('theme-toggle');
@@ -41,9 +49,11 @@ const TOOLS = [
 
 let state = {};
 let thumbsRenderId = 0; // bumped to cancel a renderThumbs() that is still running
+let editRequestId = 0;  // bumped to ignore stale /api/inspect responses
 
 function resetState(){
   thumbsRenderId++;
+  editRequestId++;
   if (state && state.lastBlobUrl) {
     URL.revokeObjectURL(state.lastBlobUrl);
   }
@@ -53,12 +63,21 @@ resetState();
 
 function showScreen(id){
   document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));
-  $(id).classList.add('active');
+  const screen = $(id);
+  screen.classList.add('active');
   $('backBtn').classList.toggle('show', id!=='screen-home');
   if ($('pdfLede')) {
     $('pdfLede').textContent = (id !== 'screen-home' && state.tool)
       ? state.tool.desc
       : 'Merge, split, rotate, number, and rearrange PDFs entirely in your browser — files never leave your device.';
+  }
+  const focusTarget =
+    id === 'screen-upload' ? $('chooseFileBtn') :
+    id === 'screen-workspace' ? ($('workspaceToolbar').querySelector('button') || $('processBtn')) :
+    id === 'screen-result' ? $('downloadBtn') :
+    $('toolGrid').querySelector('.tool-card');
+  if (focusTarget && typeof focusTarget.focus === 'function') {
+    focusTarget.focus({ preventScroll: true });
   }
 }
 
@@ -110,12 +129,24 @@ dropzone.addEventListener('click', (e)=> {
 });
 ['dragenter','dragover'].forEach(ev=> dropzone.addEventListener(ev, e=>{e.preventDefault(); dropzone.classList.add('drag');}));
 ['dragleave','drop'].forEach(ev=> dropzone.addEventListener(ev, e=>{e.preventDefault(); dropzone.classList.remove('drag');}));
-dropzone.addEventListener('drop', e=> handleFiles([...e.dataTransfer.files].filter(f=>f.type==='application/pdf'||f.type==='application/x-pdf'||f.name.toLowerCase().endsWith('.pdf'))));
+dropzone.addEventListener('drop', e=> {
+  const dropped = [...e.dataTransfer.files];
+  const pdfs = dropped.filter(f=>f.type==='application/pdf'||f.type==='application/x-pdf'||f.name.toLowerCase().endsWith('.pdf'));
+  if (!pdfs.length) {
+    $('uploadStatus').textContent = dropped.length ? 'No PDF files found in drop. Please drop .pdf files.' : '';
+    return;
+  }
+  handleFiles(pdfs);
+});
 $('fileInput').addEventListener('change', e=> handleFiles([...e.target.files]));
 
 async function handleFiles(files){
   initLibraries();
   if (!files.length) return;
+  if (typeof PDFLib === 'undefined' || !PDFDocument) {
+    $('uploadStatus').textContent = 'PDF library failed to load. Please check your connection and reload the page.';
+    return;
+  }
   if (!state.tool.multi) files = files.slice(0,1);
   state.files = files;
   $('uploadStatus').textContent = `Loading ${files.length} file(s)...`;
@@ -156,8 +187,19 @@ async function enterWorkspace(){
 
   if (state.tool.id === 'rotate'){
     const btn = document.createElement('button');
+    btn.type = 'button';
     btn.className='btn secondary small'; btn.textContent='Rotate all 90°';
-    btn.onclick = ()=>{ state.pageOrder.forEach(i=> state.rotationDelta[i]=((state.rotationDelta[i]||0)+90)%360); renderThumbs(); };
+    btn.onclick = ()=>{
+      state.pageOrder.forEach(i=> state.rotationDelta[i]=((state.rotationDelta[i]||0)+90)%360);
+      document.querySelectorAll('#thumbs .thumb').forEach((card, pos)=>{
+        const origIdx = state.pageOrder[pos];
+        const delta = state.rotationDelta[origIdx] || 0;
+        const c = card.querySelector('canvas');
+        if (c) c.style.transform = delta ? `rotate(${delta}deg)` : '';
+        const lbl = card.querySelector('.idx');
+        if (lbl) lbl.textContent = delta ? `Page ${pos+1} (+${delta}°)` : `Page ${pos+1}`;
+      });
+    };
     toolbar.appendChild(btn);
   }
   if (state.tool.id === 'text'){
@@ -179,10 +221,27 @@ async function enterWorkspace(){
     cfgBtn.onclick = () => {
       const next = prompt('Enter PDF backend URL (e.g. http://localhost:8000), or leave empty to clear:', getBackendUrl());
       if (next === null) return;
-      try {
-        if (next.trim()) localStorage.setItem(BACKEND_STORAGE_KEY, next.trim());
-        else localStorage.removeItem(BACKEND_STORAGE_KEY);
-      } catch (e) {}
+      const trimmed = next.trim();
+      if (trimmed) {
+        let parsed;
+        try {
+          parsed = new URL(trimmed);
+        } catch (e) {
+          $('workspaceStatus').textContent = 'Invalid backend URL. Enter a valid http:// or https:// URL.';
+          return;
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          $('workspaceStatus').textContent = 'Invalid backend URL protocol. Only http: and https: are supported.';
+          return;
+        }
+        try {
+          localStorage.setItem(BACKEND_STORAGE_KEY, (parsed.origin + parsed.pathname).replace(/\/+$/, ''));
+        } catch (e) {}
+      } else {
+        try {
+          localStorage.removeItem(BACKEND_STORAGE_KEY);
+        } catch (e) {}
+      }
       enterWorkspace();
     };
     toolbar.append(hint, cfgBtn);
@@ -195,7 +254,7 @@ async function enterWorkspace(){
   }
 }
 
-// --- Merge: file list with drag reorder ---
+// --- Merge: file list with drag and keyboard reorder ---
 function buildFileList(){
   const list = $('fileList');
   list.classList.remove('hidden');
@@ -210,11 +269,37 @@ function buildFileList(){
     // browser" is supposed to rule out.
     const nameEl = document.createElement('span');
     nameEl.textContent = f.name;
+    const actionsEl = document.createElement('span');
+    actionsEl.className = 'file-actions';
     const hintEl = document.createElement('span');
     hintEl.style.color = 'var(--c-mute)';
     hintEl.style.fontSize = '12px';
     hintEl.textContent = 'drag to reorder';
-    li.append(nameEl, hintEl);
+
+    const moveFile = (from, to) => {
+      const f2 = state.files.splice(from,1)[0]; state.files.splice(to,0,f2);
+      const b2 = state.fileBytes.splice(from,1)[0]; state.fileBytes.splice(to,0,b2);
+      buildFileList();
+    };
+
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'btn small secondary';
+    upBtn.textContent = '↑';
+    upBtn.setAttribute('aria-label', `Move ${f.name} up`);
+    upBtn.disabled = (i === 0);
+    upBtn.addEventListener('click', ()=> moveFile(i, i - 1));
+
+    const downBtn = document.createElement('button');
+    downBtn.type = 'button';
+    downBtn.className = 'btn small secondary';
+    downBtn.textContent = '↓';
+    downBtn.setAttribute('aria-label', `Move ${f.name} down`);
+    downBtn.disabled = (i === state.files.length - 1);
+    downBtn.addEventListener('click', ()=> moveFile(i, i + 1));
+
+    actionsEl.append(hintEl, upBtn, downBtn);
+    li.append(nameEl, actionsEl);
     li.addEventListener('dragstart', ()=> li.classList.add('dragging'));
     li.addEventListener('dragend', ()=> li.classList.remove('dragging'));
     li.addEventListener('dragover', e=> e.preventDefault());
@@ -225,9 +310,7 @@ function buildFileList(){
       const from = parseInt(dragEl.dataset.pos);
       const to = i;
       if (from===to) return;
-      const f2 = state.files.splice(from,1)[0]; state.files.splice(to,0,f2);
-      const b2 = state.fileBytes.splice(from,1)[0]; state.fileBytes.splice(to,0,b2);
-      buildFileList();
+      moveFile(from, to);
     });
     list.appendChild(li);
   });
@@ -235,99 +318,160 @@ function buildFileList(){
 
 // --- thumbnail grid for single-file tools ---
 async function renderThumbs(){
+  if (typeof pdfjsLib === 'undefined') {
+    throw new Error('PDF.js library failed to load. Please reload the page.');
+  }
   const renderId = ++thumbsRenderId;
   const wrap = $('thumbs');
   wrap.innerHTML = '';
   const bytes = await state.pdfDoc.save();
   const pjsDoc = await pdfjsLib.getDocument({data:bytes}).promise;
 
-  for (let pos=0; pos<state.pageOrder.length; pos++){
-    const origIdx = state.pageOrder[pos];
-    const pjsPage = await pjsDoc.getPage(origIdx+1);
-    const delta = state.rotationDelta[origIdx] || 0;
-    const viewport = pjsPage.getViewport({ scale: 0.4, rotation: (pjsPage.rotate + delta) % 360 });
-    const canvas = document.createElement('canvas');
-    canvas.width = viewport.width; canvas.height = viewport.height;
-    await pjsPage.render({canvasContext:canvas.getContext('2d'), viewport}).promise;
-    if (renderId !== thumbsRenderId) { pjsDoc.destroy(); return; }
+  try {
+    for (let pos=0; pos<state.pageOrder.length; pos++){
+      const origIdx = state.pageOrder[pos];
+      const pjsPage = await pjsDoc.getPage(origIdx+1);
+      const delta = state.rotationDelta[origIdx] || 0;
+      const viewport = pjsPage.getViewport({ scale: 0.4, rotation: pjsPage.rotate });
+      const canvas = document.createElement('canvas');
+      canvas.width = viewport.width; canvas.height = viewport.height;
+      await pjsPage.render({canvasContext:canvas.getContext('2d'), viewport}).promise;
+      if (renderId !== thumbsRenderId) { return; }
+      if (delta) canvas.style.transform = `rotate(${delta}deg)`;
 
-    const card = document.createElement('div');
-    card.className = 'thumb';
-    card.draggable = (state.tool.id==='reorder');
-    card.dataset.pos = pos;
-    if (state.tool.id==='remove' && state.removedSet.has(origIdx)) card.classList.add('removed');
-    card.appendChild(canvas);
-    const idxLbl = document.createElement('div');
-    idxLbl.className='idx'; idxLbl.textContent = delta ? `Page ${pos+1} (+${delta}°)` : `Page ${pos+1}`;
-    card.appendChild(idxLbl);
+      const card = document.createElement('div');
+      card.className = 'thumb';
+      card.setAttribute('role', 'button');
+      card.tabIndex = 0;
+      card.setAttribute('aria-label', `Page ${pos+1}`);
+      card.draggable = (state.tool.id==='reorder');
+      card.dataset.pos = pos;
+      if (state.tool.id==='remove' && state.removedSet.has(origIdx)) card.classList.add('removed');
+      card.appendChild(canvas);
+      const idxLbl = document.createElement('div');
+      idxLbl.className='idx'; idxLbl.textContent = delta ? `Page ${pos+1} (+${delta}°)` : `Page ${pos+1}`;
+      card.appendChild(idxLbl);
 
-    if (state.tool.id==='remove'){
-      const mark = document.createElement('div'); mark.className='mark';
-      mark.textContent = state.removedSet.has(origIdx) ? '✕' : '';
-      card.appendChild(mark);
-      card.addEventListener('click', ()=>{
-        if (state.removedSet.has(origIdx)) state.removedSet.delete(origIdx); else state.removedSet.add(origIdx);
-        renderThumbs();
+      card.addEventListener('keydown', (e)=>{
+        if (e.target !== card) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          card.click();
+        }
       });
+
+      if (state.tool.id==='remove'){
+        const mark = document.createElement('div'); mark.className='mark';
+        const isRemoved = state.removedSet.has(origIdx);
+        mark.textContent = isRemoved ? '✕' : '';
+        card.setAttribute('aria-pressed', String(isRemoved));
+        card.appendChild(mark);
+        card.addEventListener('click', ()=>{
+          if (state.removedSet.has(origIdx)) state.removedSet.delete(origIdx); else state.removedSet.add(origIdx);
+          const nowRemoved = state.removedSet.has(origIdx);
+          card.classList.toggle('removed', nowRemoved);
+          mark.textContent = nowRemoved ? '✕' : '';
+          card.setAttribute('aria-pressed', String(nowRemoved));
+        });
+      }
+      if (state.tool.id==='extract'){
+        const mark = document.createElement('div'); mark.className='mark';
+        const isKept = state.keepSet.has(origIdx);
+        mark.textContent = isKept ? '✓' : '';
+        card.setAttribute('aria-pressed', String(isKept));
+        card.appendChild(mark);
+        card.addEventListener('click', ()=>{
+          if (state.keepSet.has(origIdx)) state.keepSet.delete(origIdx); else state.keepSet.add(origIdx);
+          const nowKept = state.keepSet.has(origIdx);
+          mark.textContent = nowKept ? '✓' : '';
+          card.setAttribute('aria-pressed', String(nowKept));
+        });
+      }
+      if (state.tool.id==='rotate'){
+        const actions = document.createElement('div'); actions.className='mini-actions';
+        const rb = document.createElement('button');
+        rb.type = 'button';
+        rb.className='btn small secondary';
+        rb.textContent='⟳';
+        rb.setAttribute('aria-label', `Rotate page ${pos+1} 90 degrees`);
+        rb.onclick=(e)=>{
+          e.stopPropagation();
+          const nextDelta = ((state.rotationDelta[origIdx]||0)+90)%360;
+          state.rotationDelta[origIdx] = nextDelta;
+          canvas.style.transform = nextDelta ? `rotate(${nextDelta}deg)` : '';
+          idxLbl.textContent = nextDelta ? `Page ${pos+1} (+${nextDelta}°)` : `Page ${pos+1}`;
+        };
+        actions.appendChild(rb); card.appendChild(actions);
+      }
+      if (state.tool.id==='text'){
+        card.addEventListener('click', ()=> openTextEditor(pos));
+      }
+      if (state.tool.id==='edit'){
+        card.addEventListener('click', ()=> openEditTextEditor(pos));
+      }
+      if (state.tool.id==='reorder'){
+        const actions = document.createElement('div'); actions.className='mini-actions';
+        const movePage = (from, to) => {
+          const moved = state.pageOrder.splice(from,1)[0];
+          state.pageOrder.splice(to,0,moved);
+          renderThumbs();
+        };
+        const upBtn = document.createElement('button');
+        upBtn.type = 'button'; upBtn.className = 'btn small secondary'; upBtn.textContent = '←';
+        upBtn.setAttribute('aria-label', `Move page ${pos+1} earlier`);
+        upBtn.disabled = (pos === 0);
+        upBtn.onclick = (e)=>{ e.stopPropagation(); movePage(pos, pos - 1); };
+        const downBtn = document.createElement('button');
+        downBtn.type = 'button'; downBtn.className = 'btn small secondary'; downBtn.textContent = '→';
+        downBtn.setAttribute('aria-label', `Move page ${pos+1} later`);
+        downBtn.disabled = (pos === state.pageOrder.length - 1);
+        downBtn.onclick = (e)=>{ e.stopPropagation(); movePage(pos, pos + 1); };
+        actions.append(upBtn, downBtn);
+        card.appendChild(actions);
+
+        card.addEventListener('dragstart', ()=> card.classList.add('dragging'));
+        card.addEventListener('dragend', ()=> card.classList.remove('dragging'));
+        card.addEventListener('dragover', e=> e.preventDefault());
+        card.addEventListener('drop', e=>{
+          e.preventDefault();
+          const dragEl = wrap.querySelector('.dragging');
+          if (!dragEl) return;
+          const from = parseInt(dragEl.dataset.pos);
+          const to = pos;
+          if (from===to) return;
+          movePage(from, to);
+        });
+      }
+      wrap.appendChild(card);
     }
-    if (state.tool.id==='extract'){
-      const mark = document.createElement('div'); mark.className='mark';
-      mark.textContent = state.keepSet.has(origIdx) ? '✓' : '';
-      card.appendChild(mark);
-      card.addEventListener('click', ()=>{
-        if (state.keepSet.has(origIdx)) state.keepSet.delete(origIdx); else state.keepSet.add(origIdx);
-        renderThumbs();
-      });
-    }
-    if (state.tool.id==='rotate'){
-      const actions = document.createElement('div'); actions.className='mini-actions';
-      const rb = document.createElement('button'); rb.className='btn small secondary'; rb.textContent='⟳';
-      rb.onclick=(e)=>{ e.stopPropagation(); state.rotationDelta[origIdx]=((state.rotationDelta[origIdx]||0)+90)%360; renderThumbs(); };
-      actions.appendChild(rb); card.appendChild(actions);
-    }
-    if (state.tool.id==='text'){
-      card.addEventListener('click', ()=> openTextEditor(pos));
-    }
-    if (state.tool.id==='edit'){
-      card.addEventListener('click', ()=> openEditTextEditor(pos));
-    }
-    if (state.tool.id==='reorder'){
-      card.addEventListener('dragstart', ()=> card.classList.add('dragging'));
-      card.addEventListener('dragend', ()=> card.classList.remove('dragging'));
-      card.addEventListener('dragover', e=> e.preventDefault());
-      card.addEventListener('drop', e=>{
-        e.preventDefault();
-        const dragEl = wrap.querySelector('.dragging');
-        if (!dragEl) return;
-        const from = parseInt(dragEl.dataset.pos);
-        const to = pos;
-        if (from===to) return;
-        const moved = state.pageOrder.splice(from,1)[0];
-        state.pageOrder.splice(to,0,moved);
-        renderThumbs();
-      });
-    }
-    wrap.appendChild(card);
+  } finally {
+    pjsDoc.destroy();
   }
-  pjsDoc.destroy();
 }
 
 // --- Shared helper to render a PDF page onto a canvas ---
 async function renderPageToCanvas(pageIndex, canvas, scale = 1.6){
+  if (typeof pdfjsLib === 'undefined') {
+    throw new Error('PDF.js library failed to load. Please reload the page.');
+  }
   const bytes = await state.pdfDoc.save();
   const pjsDoc = await pdfjsLib.getDocument({data:bytes}).promise;
-  const pjsPage = await pjsDoc.getPage(pageIndex + 1);
-  const viewport = pjsPage.getViewport({scale});
-  canvas.width = viewport.width; canvas.height = viewport.height;
-  canvas.style.width = viewport.width + 'px';
-  canvas.style.height = viewport.height + 'px';
-  await pjsPage.render({canvasContext:canvas.getContext('2d'), viewport}).promise;
-  pjsDoc.destroy();
-  return viewport;
+  try {
+    const pjsPage = await pjsDoc.getPage(pageIndex + 1);
+    const viewport = pjsPage.getViewport({scale});
+    canvas.width = viewport.width; canvas.height = viewport.height;
+    canvas.style.width = viewport.width + 'px';
+    canvas.style.height = viewport.height + 'px';
+    await pjsPage.render({canvasContext:canvas.getContext('2d'), viewport}).promise;
+    return viewport;
+  } finally {
+    pjsDoc.destroy();
+  }
 }
 
 // --- Edit Text tool: click existing text runs (from the backend) and change them in place ---
 async function openEditTextEditor(pos){
+  const reqId = ++editRequestId;
   const backendUrl = getBackendUrl();
   if (!backendUrl){
     $('workspaceStatus').textContent = 'Edit Text needs a backend URL configured (click "Set Backend URL").';
@@ -338,13 +482,14 @@ async function openEditTextEditor(pos){
   // render the visual canvas locally (fast, no round trip)
   const canvas = $('editorCanvas');
   const viewport = await renderPageToCanvas(origIdx, canvas, 1.6);
+  if (reqId !== editRequestId) return;
 
   const layer = $('textLayer');
   layer.style.width = viewport.width+'px';
   layer.style.height = viewport.height+'px';
   layer.innerHTML = '';
   $('editorCanvasWrap').classList.remove('hidden');
-  $('editorCanvasWrap').scrollIntoView({behavior:'smooth'});
+  $('editorCanvasWrap').scrollIntoView({behavior:getScrollBehavior()});
 
   // fetch the real text spans (position/font/size/color) from the backend
   $('workspaceStatus').textContent = 'Reading page text...';
@@ -354,12 +499,15 @@ async function openEditTextEditor(pos){
   let inspectResult;
   try{
     const res = await fetch(`${backendUrl}/api/inspect`, { method:'POST', body: form });
+    if (reqId !== editRequestId) return;
     if (!res.ok){ const body = await res.json().catch(()=>({})); throw new Error(typeof body.detail === 'string' ? body.detail : `backend returned ${res.status}`); }
     inspectResult = await res.json();
   } catch(err){
+    if (reqId !== editRequestId) return;
     $('workspaceStatus').textContent = 'Backend error: ' + err.message;
     return;
   }
+  if (reqId !== editRequestId) return;
   $('workspaceStatus').textContent = '';
 
   const pxPerPt = viewport.width / inspectResult.width; // == pdf.js scale, unless the page is rotated
@@ -370,6 +518,7 @@ async function openEditTextEditor(pos){
     const [x0,y0,x1,y1] = span.bbox;
     const span_el = document.createElement('span');
     span_el.contentEditable = 'true';
+    span_el.setAttribute('aria-label', `Edit text: ${span.text}`);
     const already = existingEdits[span.id];
     span_el.textContent = already ? already.newText : span.text;
     if (already) span_el.classList.add('edited');
@@ -401,14 +550,16 @@ async function openEditTextEditor(pos){
 
 // --- Add Text tool: click-to-place on a single page ---
 async function openTextEditor(pos){
+  const reqId = ++editRequestId;
   const origIdx = state.pageOrder[pos];
   const scale = 1.4;
   const canvas = $('editorCanvas');
   $('textLayer').innerHTML = '';
   $('textLayer').style.width = $('textLayer').style.height = '';
   await renderPageToCanvas(origIdx, canvas, scale);
+  if (reqId !== editRequestId) return;
   $('editorCanvasWrap').classList.remove('hidden');
-  $('editorCanvasWrap').scrollIntoView({behavior:'smooth'});
+  $('editorCanvasWrap').scrollIntoView({behavior:getScrollBehavior()});
 
   if (!state.texts[origIdx]) state.texts[origIdx] = [];
   const baseImage = canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height);
@@ -469,6 +620,9 @@ $('processBtn').addEventListener('click', async ()=>{
 });
 
 async function doMerge(){
+  if (typeof PDFLib === 'undefined' || !PDFDocument) {
+    throw new Error('PDF library failed to load. Please reload the page.');
+  }
   const out = await PDFDocument.create();
   for (const bytes of state.fileBytes){
     const src = await PDFDocument.load(bytes);
@@ -479,6 +633,12 @@ async function doMerge(){
 }
 
 async function doSplit(){
+  if (typeof PDFLib === 'undefined' || !PDFDocument) {
+    throw new Error('PDF library failed to load. Please reload the page.');
+  }
+  if (typeof JSZip === 'undefined') {
+    throw new Error('JSZip library failed to load. Please reload the page.');
+  }
   const zip = new JSZip();
   const total = state.pdfDoc.getPageCount();
   for (let i=0;i<total;i++){
@@ -492,6 +652,9 @@ async function doSplit(){
 }
 
 async function cloneDocForOrder(order){
+  if (typeof PDFLib === 'undefined' || !PDFDocument) {
+    throw new Error('PDF library failed to load. Please reload the page.');
+  }
   if (!order.length) throw new Error('Select at least one page to keep.');
   const out = await PDFDocument.create();
   const pages = await out.copyPages(state.pdfDoc, order);
@@ -525,12 +688,42 @@ async function doRotate(){
   return out.save();
 }
 
+function visualToPdfCoords(page, vx, vy) {
+  const { x: cropX, y: cropY, width: cropW, height: cropH } = page.getCropBox();
+  const angle = ((page.getRotation().angle % 360) + 360) % 360;
+  switch (angle) {
+    case 90:
+      return { x: cropX + vy, y: cropY + vx, rotate: degrees(90) };
+    case 180:
+      return { x: cropX + cropW - vx, y: cropY + vy, rotate: degrees(180) };
+    case 270:
+      return { x: cropX + cropW - vy, y: cropY + cropH - vx, rotate: degrees(270) };
+    default:
+      return { x: cropX + vx, y: cropY + cropH - vy, rotate: degrees(0) };
+  }
+}
+
+function drawTextSafe(page, text, options) {
+  try {
+    page.drawText(text, options);
+  } catch (err) {
+    if (err && /WinAnsi|encode/i.test(err.message)) {
+      throw new Error(`Cannot encode "${text}" with the built-in PDF font (only standard Latin/WinAnsi characters are supported).`);
+    }
+    throw err;
+  }
+}
+
 async function doPageNumbers(){
   const out = await cloneDocForOrder(state.pageOrder);
   state.pageOrder.forEach((_, outIdx)=>{
     const page = out.getPage(outIdx);
-    const { width } = page.getSize();
-    page.drawText(String(outIdx+1), { x: width/2 - 4, y: 20, size: 12, color: rgb(0,0,0) });
+    const { width: cropW, height: cropH } = page.getCropBox();
+    const angle = ((page.getRotation().angle % 360) + 360) % 360;
+    const vw = (angle === 90 || angle === 270) ? cropH : cropW;
+    const vh = (angle === 90 || angle === 270) ? cropW : cropH;
+    const pos = visualToPdfCoords(page, vw / 2 - 4, vh - 20);
+    drawTextSafe(page, String(outIdx + 1), { x: pos.x, y: pos.y, size: 12, color: rgb(0, 0, 0), rotate: pos.rotate });
   });
   return out.save();
 }
@@ -541,9 +734,9 @@ async function doAddText(){
     const items = state.texts[origIdx];
     if (!items || !items.length) return;
     const page = out.getPage(outIdx);
-    const pageHeight = page.getHeight();
     items.forEach(t=>{
-      page.drawText(t.text, { x: t.x/t.scale, y: pageHeight - t.y/t.scale, size: 14, color: rgb(0,0,0) });
+      const pos = visualToPdfCoords(page, t.x / t.scale, t.y / t.scale);
+      drawTextSafe(page, t.text, { x: pos.x, y: pos.y, size: 14, color: rgb(0, 0, 0), rotate: pos.rotate });
     });
   });
   return out.save();
