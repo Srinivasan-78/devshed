@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.5.2](https://github.com/Srinivasan-78/devshed/compare/v0.5.1...v0.5.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **brainrot:** improve API retries, async ffprobe, atomic audio, and test coverage ([#167](https://github.com/Srinivasan-78/devshed/issues/167)) ([f1dae10](https://github.com/Srinivasan-78/devshed/commit/f1dae10ee8ba5cd85681a7adc6403a2454427b69))
+* **ci:** harden workflows, ssh-setup, and repo configs ([#166](https://github.com/Srinivasan-78/devshed/issues/166)) ([9546721](https://github.com/Srinivasan-78/devshed/commit/9546721773e1c7962ee146b9f21279eb71a4baea))
+* **doc2md:** harden converter, action inputs, web UI, and tests ([#171](https://github.com/Srinivasan-78/devshed/issues/171)) ([40d356c](https://github.com/Srinivasan-78/devshed/commit/40d356cb7688d8ced31801862031d126df069ed6))
+* **minecraft:** harden backup, update checksums, systemd unit, and shell scripts ([#165](https://github.com/Srinivasan-78/devshed/issues/165)) ([6be374f](https://github.com/Srinivasan-78/devshed/commit/6be374f412612fc4184d02b20edf5b5b47f8ec86))
+* **multicloud:** harden terraform, ansible, api security, accessibility, and tests ([#175](https://github.com/Srinivasan-78/devshed/issues/175)) ([53b7e48](https://github.com/Srinivasan-78/devshed/commit/53b7e48f8d0a1f878802859d5c8e3dd5fc960b48))
+* **pdf-tools:** harden API validation, editor UX, accessibility, and tests ([#172](https://github.com/Srinivasan-78/devshed/issues/172)) ([f2c010c](https://github.com/Srinivasan-78/devshed/commit/f2c010cbe17614ca7e834192cfeeaba542db40f8))
+* **self-healing:** harden app, scripts, dashboard, ansible, and tests ([#170](https://github.com/Srinivasan-78/devshed/issues/170)) ([be0cc43](https://github.com/Srinivasan-78/devshed/commit/be0cc436debb9449dd78e55f744ce0e58b190783))
+* **site:** improve accessibility, security headers, and theme handling ([#180](https://github.com/Srinivasan-78/devshed/issues/180)) ([89c7680](https://github.com/Srinivasan-78/devshed/commit/89c7680090cb55dd20eeac797b81ceeb579ddea5))
+
 ## [0.5.1](https://github.com/Srinivasan-78/devshed/compare/v0.5.0...v0.5.1) (2026-12-16)
 
 
