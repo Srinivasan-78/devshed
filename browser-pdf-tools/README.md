@@ -252,7 +252,7 @@ If you never set a backend URL, this tool politely tells you it's unavailable an
 
 Double-click `index.html`. Done. You need internet the first time so the three CDN libraries can load, but nothing else.
 
-To put it online, push it to GitHub and turn on **GitHub Pages** — it's just static files, so there's nothing to configure.
+To put it online, upload the folder to any static host (this repo uses **Cloudflare Pages**) — it's just static files, so there's nothing to configure.
 
 ### The helper server (only if you want Edit Text)
 
@@ -272,7 +272,7 @@ Then open the Edit Text tool, choose a PDF, click **Set Backend URL** and enter 
 
 **Things to be careful about before you show this to the world:**
 
-- `main.py` accepts browser requests from `http://localhost` / `http://127.0.0.1` on any port, plus the origins in the `ALLOWED_ORIGINS` environment variable (comma-separated). For a deployed page, set it to the address the page is served from, e.g. `ALLOWED_ORIGINS=https://yourname.github.io`.
+- `main.py` accepts browser requests from `http://localhost` / `http://127.0.0.1` on any port, plus the origins in the `ALLOWED_ORIGINS` environment variable (comma-separated). For a deployed page, set it to the address the page is served from, e.g. `ALLOWED_ORIGINS=https://yourname.pages.dev`.
 - Uploads over `MAX_UPLOAD_BYTES` (default 50 MiB) are refused — early when the request declares its size, otherwise after reading. That is a safety net, not a real limit: put the server behind a reverse proxy with a request-body size limit (e.g. nginx `client_max_body_size`) before exposing it.
 - This has to be a normal always-on server — your own machine, a VPS, Fly.io, Render. It **cannot** be a GitHub Actions runner: a runner only wakes up for CI events, it isn't listening for web requests, and the token you'd need to trigger one would be visible to anyone who viewed the page source.
 

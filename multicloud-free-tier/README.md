@@ -456,7 +456,7 @@ api/
       defaults/main.yml  terraform_root, auto_destroy_hours, bin_dir
       tasks/provision.yml  block/rescue: decrypt, tf apply, mark active
       tasks/destroy.yml    block/rescue: tf destroy, mark destroyed
-  Dockerfile             python:3.12-slim + terraform + ansible + psql
+  Dockerfile             python:3.13-slim + terraform + ansible + psql
 terraform/
   modules/               aws, gcp (done); azure, oracle are stubs — UNCHANGED
   tenants/               per-resource state, created at runtime

@@ -1,5 +1,5 @@
 // Browser port of src/convert.py. Every conversion runs locally in the page:
-// no upload endpoint exists, because GitHub Pages serves static files only.
+// no upload endpoint exists, because the host serves static files only.
 
 import * as pdfjs from "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.7.76/build/pdf.min.mjs";
 

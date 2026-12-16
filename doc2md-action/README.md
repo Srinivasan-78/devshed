@@ -214,7 +214,7 @@ document on it and get Markdown back without committing anything to a repository
 ## Why nothing gets uploaded
 
 This is the part people usually double-take at, so here it is plainly: there is no server to
-send files to. GitHub Pages only hands out static files — HTML, CSS and JavaScript. Your
+send files to. The static host only hands out static files — HTML, CSS and JavaScript. Your
 browser reads the dropped file with the File API and does all the work locally, on your own
 machine.
 
@@ -241,9 +241,8 @@ and status — plus a preview of the text.
 
 ## Deploying it
 
-1. In **Settings → Pages**, set **Source** to **GitHub Actions**.
-2. Push to `main`. The repository's `.github/workflows/pages.yml` publishes `site/` to
-   `https://<user>.github.io/<repo>/doc2md-action/site/`.
+Push to `main`. Cloudflare Pages builds the repository with `scripts/build-site.sh` and serves `site/` at
+`https://<project>.pages.dev/devshed/doc2md-action/site/` (settings in the root README).
 
 To try it locally, run `python -m http.server` from the repository root (the page loads
 `../../shared/`) and open <http://localhost:8000/doc2md-action/site/>.
@@ -270,5 +269,5 @@ To try it locally, run `python -m http.server` from the repository root (the pag
 | `action.yml` | The Action's inputs, outputs and job steps |
 | `src/convert.py` | The converter that runs on the GitHub runner |
 | `site/` | The browser converter (`index.html`, `app.js`, `style.css`) |
-| `.github/workflows/pages.yml` (repository root) | Publishes `site/` to GitHub Pages |
+| `scripts/build-site.sh` (repository root) | Stages `site/` for Cloudflare Pages |
 | `docs/img/` | The diagrams in this README |

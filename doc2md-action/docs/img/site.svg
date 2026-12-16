@@ -6,7 +6,7 @@
     <rect x="30" y="26" width="840" height="38" rx="12" fill="#efecff"/>
     <circle cx="54" cy="45" r="6" fill="#c9c5e8"/><circle cx="74" cy="45" r="6" fill="#c9c5e8"/><circle cx="94" cy="45" r="6" fill="#c9c5e8"/>
     <rect x="120" y="36" width="420" height="19" rx="9" fill="#ffffff" stroke="#d9d5f2"/>
-    <text x="134" y="50" font-size="12" font-family="JetBrains Mono, Consolas, monospace" fill="#6f6b8f">yourname.github.io/devshed/doc2md-action/site/</text>
+    <text x="134" y="50" font-size="12" font-family="JetBrains Mono, Consolas, monospace" fill="#6f6b8f">yourname.pages.dev/devshed/doc2md-action/site/</text>
 
     <!-- headline -->
     <text x="60" y="104" font-size="22" font-weight="600" fill="#2c2a4a">Documents in. Markdown out.</text>

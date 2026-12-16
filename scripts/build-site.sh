@@ -1,13 +1,11 @@
 #!/bin/sh
-# Stage the served site into one folder. Used by GitHub Pages (pages.yml: `_site`)
-# and Cloudflare Pages (deploy-cloudflare.yml: `dist/devshed`, so the path is the
-# same on devshed.pages.dev and on srinidevops.com/devshed/).
+# Stage the served site into one folder for Cloudflare Pages: `dist/devshed`, so the
+# path is the same on devshed.pages.dev and on srinidevops.com/devshed/.
 set -eu
 out="${1:?usage: build-site.sh <out-dir>}"
 mkdir -p "$out/shared" "$out/panels" "$out/browser-pdf-tools" "$out/doc2md-action/site" \
   "$out/self-healing-deployment/dashboard" "$out/self-healing-deployment/deployment_log" \
   "$out/minecraft-server-gitops/config"
-touch "$out/.nojekyll"
 cp index.html "$out/"
 cp -r shared/* "$out/shared/"
 cp -r panels/* "$out/panels/"

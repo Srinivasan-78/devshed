@@ -286,8 +286,8 @@ dashboard/index.html          The timeline
   registry (GHCR) and pulled by tag, instead of relying on a locally renamed
   container.
 - **The deployment log is not committed back to the repo.** Each run writes it
-  on the runner and uploads it as an artifact. The dashboard on GitHub Pages
-  (published by the monorepo's `pages.yml`) shows the committed
+  on the runner and uploads it as an artifact. The published dashboard
+  (the monorepo's Cloudflare Pages site) shows the committed
   `deployment_log/deployments.json`, which is seeded sample data — load a
   run's artifact with the file picker to see that run's timeline.
 - **The notification webhook is a placeholder.** `vault_notify_webhook_url`
