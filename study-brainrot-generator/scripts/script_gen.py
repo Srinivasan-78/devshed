@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """research text -> JSON of concept chunks, with Gemini -> DeepSeek fallback."""
+import json
 import os
 import sys
-import json
 import time
 
 BUILD_DIR = "build"
@@ -48,7 +48,10 @@ def validate(data):
 def strip_fences(s):
     s = s.strip()
     if s.startswith("```"):
-        s = s.split("\n", 1)[1] if "\n" in s else s
+        if "\n" in s:
+            s = s.split("\n", 1)[1]
+        else:
+            s = s[3:]
         if s.endswith("```"):
             s = s.rsplit("```", 1)[0]
     return s.strip()
@@ -65,7 +68,14 @@ def rank_gemini_models(client=None):
 
 def call_gemini(prompt, api_key):
     from google import genai
-    from google.genai import types, errors
+    from google.genai import errors, types
+
+    try:
+        import httpx
+
+        transient_errors = (errors.ServerError, TimeoutError, ConnectionError, OSError, httpx.HTTPError)
+    except ImportError:
+        transient_errors = (errors.ServerError, TimeoutError, ConnectionError, OSError)
 
     client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=120_000))  # ms
     candidates = rank_gemini_models(client)
@@ -98,6 +108,13 @@ def call_gemini(prompt, api_key):
                     print(f"[script_gen] {model_name}: not available, trying next model", file=sys.stderr)
                     continue
                 raise  # 400/403 are config errors — fail fast
+            except transient_errors as e:
+                last_err = e
+                print(
+                    f"[script_gen] {model_name}: transient error ({type(e).__name__}), trying next model",
+                    file=sys.stderr,
+                )
+                continue
         if attempt < 2:
             print(f"[script_gen] all Gemini models exhausted (pass {attempt}/2), waiting 40s", file=sys.stderr)
             time.sleep(40)
@@ -105,7 +122,7 @@ def call_gemini(prompt, api_key):
 
 
 def call_deepseek(prompt, api_key):
-    from openai import OpenAI, RateLimitError, APIStatusError
+    from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI, RateLimitError
 
     client = OpenAI(api_key=api_key, base_url="https://api.deepseek.com", timeout=120)
 
@@ -120,10 +137,17 @@ def call_deepseek(prompt, api_key):
                 ],
                 response_format={"type": "json_object"},
             )
-            return strip_fences(resp.choices[0].message.content)
-        except RateLimitError as e:
+            content = resp.choices[0].message.content if resp.choices else None
+            if not content:
+                last_err = RuntimeError("DeepSeek returned an empty response")
+                print(f"[script_gen] DeepSeek empty response (attempt {attempt}/2)", file=sys.stderr)
+                if attempt < 2:
+                    time.sleep(5)
+                continue
+            return strip_fences(content)
+        except (RateLimitError, APITimeoutError, APIConnectionError) as e:
             last_err = e
-            print(f"[script_gen] DeepSeek rate/quota limit hit (attempt {attempt}/2): {e}", file=sys.stderr)
+            print(f"[script_gen] DeepSeek transient error (attempt {attempt}/2): {e}", file=sys.stderr)
             if attempt < 2:
                 time.sleep(5)
         except APIStatusError as e:
@@ -132,6 +156,12 @@ def call_deepseek(prompt, api_key):
                     "DeepSeek returned 402 Insufficient Balance — the account has no credit. "
                     "Top it up at platform.deepseek.com or unset DEEPSEEK_API_KEY."
                 ) from e
+            if 500 <= e.status_code < 600:
+                last_err = e
+                print(f"[script_gen] DeepSeek server error {e.status_code} (attempt {attempt}/2): {e}", file=sys.stderr)
+                if attempt < 2:
+                    time.sleep(5)
+                continue
             raise
     raise last_err
 
@@ -150,7 +180,7 @@ def check_existing():
         print(f"ERROR: supplied script is invalid: {e}", file=sys.stderr)
         sys.exit(1)
 
-    topic = os.environ.get("TOPIC")
+    topic = (os.environ.get("TOPIC") or "").strip()
     if topic:
         data.setdefault("topic", topic)
     with open(path, "w", encoding="utf-8") as f:
@@ -165,9 +195,9 @@ def main():
         check_existing()
         return
 
-    topic = os.environ.get("TOPIC")
-    gemini_key = os.environ.get("GEMINI_API_KEY")
-    deepseek_key = os.environ.get("DEEPSEEK_API_KEY")
+    topic = (os.environ.get("TOPIC") or "").strip()
+    gemini_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    deepseek_key = (os.environ.get("DEEPSEEK_API_KEY") or "").strip()
 
     if not topic:
         print("ERROR: TOPIC env var not set", file=sys.stderr)
@@ -176,8 +206,13 @@ def main():
         print("ERROR: neither GEMINI_API_KEY nor DEEPSEEK_API_KEY set", file=sys.stderr)
         sys.exit(1)
 
-    with open(f"{BUILD_DIR}/research.txt", encoding="utf-8") as f:
-        research_text = f.read()
+    research_path = f"{BUILD_DIR}/research.txt"
+    try:
+        with open(research_path, encoding="utf-8") as f:
+            research_text = f.read()
+    except FileNotFoundError:
+        print(f"ERROR: {research_path} not found (run research.py first)", file=sys.stderr)
+        sys.exit(1)
 
     prompt = build_prompt(topic, research_text)
 
@@ -189,7 +224,7 @@ def main():
             print("[script_gen] trying Gemini...")
             raw = call_gemini(prompt, gemini_key)
             provider_used = "gemini"
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — fall back to DeepSeek on any Gemini failure
             print(f"[script_gen] Gemini failed after retries, falling back to DeepSeek: {e}", file=sys.stderr)
 
     if raw is None:
@@ -200,7 +235,7 @@ def main():
             print("[script_gen] trying DeepSeek...")
             raw = call_deepseek(prompt, deepseek_key)
             provider_used = "deepseek"
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — surface any provider failure cleanly
             print(f"ERROR: both Gemini and DeepSeek failed. Last error: {e}", file=sys.stderr)
             sys.exit(1)
 

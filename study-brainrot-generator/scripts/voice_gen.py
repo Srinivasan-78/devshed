@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """script.json -> numbered TTS audio files + word-boundary timing JSON (edge-tts, no key)."""
+import asyncio
+import contextlib
+import json
 import os
 import sys
-import json
-import asyncio
-import subprocess
+import tempfile
 import traceback
+
 import edge_tts
 
 # NOTE: the newer conversational voices (Andrew, Ava, Emma, Brian) do NOT emit
@@ -13,17 +15,52 @@ import edge_tts
 # voices (Christopher, Guy, Aria, Jenny, Eric) do.
 VOICE = os.environ.get("TTS_VOICE") or "en-US-ChristopherNeural"
 RATE = os.environ.get("TTS_RATE") or "+15%"   # brainrot pacing
-CHUNK_TIMEOUT = int(os.environ.get("TTS_TIMEOUT") or 90)
 MAX_ATTEMPTS = 3
 
 
-def audio_duration(path):
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=noprint_wrappers=1:nokey=1", path],
-        capture_output=True, text=True, check=True,
+def _parse_timeout():
+    raw = (os.environ.get("TTS_TIMEOUT") or "90").strip()
+    try:
+        val = int(raw)
+    except ValueError as e:
+        raise ValueError(f"TTS_TIMEOUT must be a positive integer, got {raw!r}") from e
+    if val <= 0:
+        raise ValueError(f"TTS_TIMEOUT must be positive, got {val}")
+    return val
+
+
+CHUNK_TIMEOUT = _parse_timeout()
+
+
+async def audio_duration(path):
+    proc = await asyncio.create_subprocess_exec(
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        path,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
     )
-    return float(out.stdout.strip())
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=15)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError(f"ffprobe timed out on {path}") from None
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffprobe failed on {path}: {stderr.decode(errors='replace').strip()}")
+    raw = stdout.decode(errors="replace").strip()
+    try:
+        duration = float(raw)
+    except ValueError as e:
+        raise RuntimeError(f"ffprobe returned invalid duration {raw!r} for {path}") from e
+    if duration <= 0:
+        raise RuntimeError(f"ffprobe returned non-positive duration {duration} for {path}")
+    return duration
 
 
 def estimate_boundaries(text, duration):
@@ -46,33 +83,71 @@ def estimate_boundaries(text, duration):
     return boundaries
 
 
+def _write_temp(target_path, data):
+    parent = os.path.dirname(target_path) or "."
+    fd, tmp_path = tempfile.mkstemp(dir=parent, prefix=".tmp_", suffix=os.path.splitext(target_path)[1])
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
+    return tmp_path
+
+
+def _write_bytes_atomic(path, data):
+    tmp_path = _write_temp(path, data)
+    try:
+        os.replace(tmp_path, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
+
+
+def _load_script(path="build/script.json"):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
 async def synth_chunk(text, audio_path, boundaries_path):
     communicate = edge_tts.Communicate(text, VOICE, rate=RATE, boundary="WordBoundary")
     boundaries = []
-    audio_bytes = 0
-    with open(audio_path, "wb") as audio_f:
-        async for event in communicate.stream():
-            if event["type"] == "audio":
-                audio_f.write(event["data"])
-                audio_bytes += len(event["data"])
-            elif event["type"] == "WordBoundary":
-                boundaries.append(
-                    {
-                        "text": event["text"],
-                        "offset_s": event["offset"] / 10_000_000,
-                        "duration_s": event["duration"] / 10_000_000,
-                    }
-                )
+    audio_buf = bytearray()
+    async for event in communicate.stream():
+        if event["type"] == "audio":
+            audio_buf.extend(event["data"])
+        elif event["type"] == "WordBoundary":
+            boundaries.append(
+                {
+                    "text": event["text"],
+                    "offset_s": event["offset"] / 10_000_000,
+                    "duration_s": event["duration"] / 10_000_000,
+                }
+            )
+    audio_bytes = len(audio_buf)
     if audio_bytes == 0:
         raise RuntimeError("edge-tts returned no audio data")
 
-    estimated = False
-    if not boundaries:
-        boundaries = estimate_boundaries(text, audio_duration(audio_path))
-        estimated = True
+    tmp_audio_path = await asyncio.to_thread(_write_temp, audio_path, bytes(audio_buf))
+    try:
+        estimated = False
+        if not boundaries:
+            duration = await audio_duration(tmp_audio_path)
+            boundaries = estimate_boundaries(text, duration)
+            estimated = True
 
-    with open(boundaries_path, "w", encoding="utf-8") as f:
-        json.dump(boundaries, f, indent=2)
+        await asyncio.to_thread(
+            _write_bytes_atomic,
+            boundaries_path,
+            json.dumps(boundaries, indent=2).encode("utf-8"),
+        )
+        await asyncio.to_thread(os.replace, tmp_audio_path, audio_path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_audio_path)
+        raise
     return len(boundaries), audio_bytes, estimated
 
 
@@ -82,14 +157,14 @@ async def synth_with_retry(i, text, audio_path, boundaries_path):
             return await asyncio.wait_for(
                 synth_chunk(text, audio_path, boundaries_path), timeout=CHUNK_TIMEOUT
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             print(
                 f"[voice_gen] chunk {i}: timed out after {CHUNK_TIMEOUT}s "
                 f"(attempt {attempt}/{MAX_ATTEMPTS})",
                 file=sys.stderr,
                 flush=True,
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — retry any transient TTS/probe error
             print(
                 f"[voice_gen] chunk {i}: {type(e).__name__}: {e} "
                 f"(attempt {attempt}/{MAX_ATTEMPTS})",
@@ -108,8 +183,7 @@ async def main_async():
         flush=True,
     )
 
-    with open("build/script.json", encoding="utf-8") as f:
-        data = json.load(f)
+    data = await asyncio.to_thread(_load_script)
 
     chunks = data["chunks"]
     os.makedirs("build/audio", exist_ok=True)
@@ -144,7 +218,7 @@ async def main_async():
 def main():
     try:
         asyncio.run(main_async())
-    except Exception:
+    except Exception:  # noqa: BLE001 — print traceback and exit non-zero on top-level failure
         traceback.print_exc()
         sys.stdout.flush()
         sys.stderr.flush()
