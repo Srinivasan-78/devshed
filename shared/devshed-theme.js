@@ -33,23 +33,20 @@
 
   function readStored() {
     try {
-      return localStorage.getItem(STORAGE_KEY) || "light dark";
+      return localStorage.getItem(STORAGE_KEY) || "dark";
     } catch (e) {
-      return "light dark";
+      return "dark";
     }
   }
 
   function toggleTheme() {
+    // Dark is the default, as on srinidevops.com; light is stored only as a choice.
     const next = isRenderedDark() ? "light" : "dark";
-    const sys = systemPrefersDark() ? "dark" : "light";
     try {
-      if (next === sys) {
-        localStorage.removeItem(STORAGE_KEY);
-      } else {
-        localStorage.setItem(STORAGE_KEY, next);
-      }
+      if (next === "dark") localStorage.removeItem(STORAGE_KEY);
+      else localStorage.setItem(STORAGE_KEY, next);
     } catch (e) {}
-    applyContent(next === sys ? "light dark" : next);
+    applyContent(next);
   }
 
   if (window.self !== window.top) {
@@ -59,7 +56,7 @@
   applyContent(readStored());
 
   window.addEventListener("storage", (e) => {
-    if (e.key === STORAGE_KEY) applyContent(e.newValue || "light dark");
+    if (e.key === STORAGE_KEY) applyContent(e.newValue || "dark");
   });
 
   window.addEventListener("message", (e) => {
