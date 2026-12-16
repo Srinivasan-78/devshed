@@ -72,7 +72,7 @@
           <input id="ocr-lang" type="text" value="eng" size="8">
         </label>
         <label>OCR DPI
-          <input id="ocr-dpi" type="number" value="200" min="72" max="600" step="10">
+          <input id="ocr-dpi" type="number" value="200" min="72" max="600" step="1">
         </label>
         <label>Min chars per page
           <input id="min-chars" type="number" value="100" min="0" step="10">
@@ -102,18 +102,18 @@
     <div class="table-wrapper" tabindex="0" role="region" aria-label="Converted files">
       <table id="table">
         <thead>
-          <tr><th>Source</th><th>Kind</th><th>Pages</th><th>OCR</th><th>Tokens</th><th>Status</th><th>Actions</th></tr>
+          <tr><th scope="col">Source</th><th scope="col">Kind</th><th scope="col">Pages</th><th scope="col">OCR</th><th scope="col">Tokens</th><th scope="col">Status</th><th scope="col">Actions</th></tr>
         </thead>
         <tbody></tbody>
       </table>
     </div>
-    <p id="totals" class="micro totals"></p>
+    <p id="totals" class="micro totals" aria-live="polite"></p>
 
     <div class="preview-head">
       <h2 class="ds-eyebrow">Preview</h2>
       <button id="copy-preview" class="ds-btn small" type="button">Copy preview</button>
     </div>
-    <pre id="preview" class="ds-pre"></pre>
+    <pre id="preview" class="ds-pre" tabindex="0" role="region" aria-label="Markdown preview"></pre>
   </section>
 
   <footer class="section-foot">

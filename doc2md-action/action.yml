@@ -98,9 +98,15 @@ runs:
           packages+=(libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress)
         fi
         if [ "$INPUT_OCR" != "off" ]; then
+          if [[ ! "$INPUT_OCR_LANG" =~ ^[a-zA-Z0-9_+-]+$ ]]; then
+            echo "::error::Invalid ocr-lang '$INPUT_OCR_LANG': expected alphanumeric/underscore/hyphen codes separated by '+'."
+            exit 1
+          fi
           packages+=(tesseract-ocr)
           # tesseract-ocr-all is several gigabytes; install only the requested languages.
-          for lang in ${INPUT_OCR_LANG//+/ }; do
+          IFS='+' read -ra langs <<< "$INPUT_OCR_LANG"
+          for lang in "${langs[@]}"; do
+            [ -n "$lang" ] || continue
             # Debian names use hyphens where Tesseract codes use underscores (chi_sim -> chi-sim).
             packages+=("tesseract-ocr-${lang//_/-}")
           done
@@ -128,7 +134,7 @@ runs:
 
     - name: Install Python dependencies
       shell: bash
-      run: python -m pip install --quiet --upgrade pip -r "$GITHUB_ACTION_PATH/requirements.txt"
+      run: python -m pip install --quiet -r "$GITHUB_ACTION_PATH/requirements.txt"
 
     - name: Convert
       id: convert
