@@ -1,25 +1,41 @@
+import json
 import os
+import re
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import MagicMock
+
+import psycopg2.pool
+import pytest
 
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-unit-tests")
 os.environ.setdefault("FERNET_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost:5432/test")
 
 API_ROOT = Path(__file__).resolve().parents[1] / "api"
-sys.path.insert(0, str(API_ROOT))
+if str(API_ROOT) not in sys.path:
+    sys.path.insert(0, str(API_ROOT))
 
-from app import create_app  # noqa: E402
-from app.free_tier import (  # noqa: E402
-    IMPLEMENTED_PROVIDERS,
-    SUPPORTED_PROVIDERS,
-    normalize_provider,
-    validate_request,
-)
+psycopg2.pool.ThreadedConnectionPool = lambda *a, **kw: object()
+
+
+def _csrf_token(client):
+    res = client.get("/login")
+    match = re.search(r'name="csrf_token"\s+value="([^"]+)"', res.get_data(as_text=True))
+    assert match, "csrf_token hidden input not found"
+    return match.group(1)
 
 
 def test_free_tier_allowlist():
+    from app.free_tier import (
+        IMPLEMENTED_PROVIDERS,
+        SUPPORTED_PROVIDERS,
+        normalize_provider,
+        validate_request,
+    )
+
     assert normalize_provider(" AWS ") == "aws"
     assert "aws" in IMPLEMENTED_PROVIDERS
     assert "gcp" in IMPLEMENTED_PROVIDERS
@@ -30,11 +46,23 @@ def test_free_tier_allowlist():
     assert spec["instance_type"] == "t3.micro"
     assert spec["region"] == "us-east-1"
 
+    gcp_spec = validate_request("GCP", "compute")
+    assert gcp_spec["machine_type"] == "e2-micro"
 
-def test_app_health_and_login_validation(monkeypatch):
-    import psycopg2.pool
+    for unimplemented in ("azure", "oracle"):
+        with pytest.raises(ValueError, match="no terraform module yet"):
+            validate_request(unimplemented, "compute")
 
-    monkeypatch.setattr(psycopg2.pool, "ThreadedConnectionPool", lambda *a, **kw: object())
+    with pytest.raises(ValueError, match="not supported"):
+        validate_request("digitalocean", "compute")
+
+    with pytest.raises(ValueError, match="not on free-tier allowlist"):
+        validate_request("aws", "gpu")
+
+
+def test_app_health_and_login_validation():
+    from app import create_app
+
     app = create_app()
     client = app.test_client()
 
@@ -42,20 +70,27 @@ def test_app_health_and_login_validation(monkeypatch):
     assert res.status_code == 200
     assert res.get_json() == {"status": "ok"}
 
-    bad_email = client.post("/login", data={"email": "not-an-email", "password": "password123"})
+    token = _csrf_token(client)
+
+    bad_email = client.post(
+        "/login",
+        data={"csrf_token": token, "email": "not-an-email", "password": "password123"},
+    )
     assert bad_email.status_code == 400
 
     short_pw = client.post(
         "/login",
-        data={"email": "user@example.com", "password": "short", "action": "register"},
+        data={
+            "csrf_token": token,
+            "email": "user@example.com",
+            "password": "short",
+            "action": "register",
+        },
     )
     assert short_pw.status_code == 400
 
 
-def test_email_check_is_correct_and_linear(monkeypatch):
-    import psycopg2.pool
-
-    monkeypatch.setattr(psycopg2.pool, "ThreadedConnectionPool", lambda *a, **kw: object())
+def test_email_check_is_correct_and_linear():
     from app.auth import EMAIL_RE
 
     for good in ("user@example.com", "a.b+c@mail.example.co.uk"):
@@ -64,5 +99,296 @@ def test_email_check_is_correct_and_linear(monkeypatch):
         assert not EMAIL_RE.match(bad)
 
     start = time.perf_counter()
-    assert not EMAIL_RE.match("a@" + "!." * 20_000 + "@")  # ~4 s with the old backtracking pattern
+    assert not EMAIL_RE.match("a@" + "!." * 20_000 + "@")
     assert time.perf_counter() - start < 1
+
+
+def test_csrf_and_same_origin():
+    from app import create_app
+
+    app = create_app()
+    client = app.test_client()
+
+    # Missing CSRF token -> 403
+    no_csrf = client.post("/login", data={"email": "user@example.com", "password": "password123"})
+    assert no_csrf.status_code == 403
+
+    # Wrong CSRF token -> 403
+    _csrf_token(client)
+    bad_csrf = client.post(
+        "/login",
+        data={"csrf_token": "wrong-token", "email": "user@example.com", "password": "password123"},
+    )
+    assert bad_csrf.status_code == 403
+
+    # Cross-origin Origin header -> 403
+    token = _csrf_token(client)
+    cross_origin = client.post(
+        "/login",
+        headers={"Origin": "https://evil.example.com"},
+        data={"csrf_token": token, "email": "user@example.com", "password": "password123"},
+    )
+    assert cross_origin.status_code == 403
+
+
+def test_auth_register_login_logout_and_rate_limit(monkeypatch):
+    import bcrypt
+    from app import auth, create_app, db
+
+    auth._LOGIN_ATTEMPTS.clear()
+    app = create_app()
+    client = app.test_client()
+    token = _csrf_token(client)
+
+    pw_hash = bcrypt.hashpw(b"correcthorse", bcrypt.gensalt()).decode()
+    monkeypatch.setattr(db, "query_one", lambda sql, params=None: None)
+    monkeypatch.setattr(
+        db,
+        "execute_returning",
+        lambda sql, params=None: {"id": "11111111-1111-1111-1111-111111111111"},
+    )
+
+    reg = client.post(
+        "/login",
+        data={
+            "csrf_token": token,
+            "email": "new@example.com",
+            "password": "correcthorse",
+            "action": "register",
+        },
+    )
+    assert reg.status_code == 302
+    assert "/dashboard" in reg.headers["Location"]
+
+    # Logout clears session (session.clear() on register rotated the CSRF token)
+    with client.session_transaction() as sess:
+        sess["_csrf_token"] = token
+    out = client.post("/logout", data={"csrf_token": token})
+    assert out.status_code == 302
+    assert "/login" in out.headers["Location"]
+
+    # Login with valid credentials
+    token = _csrf_token(client)
+    monkeypatch.setattr(
+        db,
+        "query_one",
+        lambda sql, params=None: {"id": "11111111-1111-1111-1111-111111111111", "hashed_password": pw_hash},
+    )
+    ok = client.post(
+        "/login",
+        data={"csrf_token": token, "email": "new@example.com", "password": "correcthorse"},
+    )
+    assert ok.status_code == 302
+
+    # Rate limit after _RATE_LIMIT_MAX attempts
+    with client.session_transaction() as sess:
+        sess["_csrf_token"] = token
+    client.post("/logout", data={"csrf_token": token})
+    token = _csrf_token(client)
+    monkeypatch.setattr(db, "query_one", lambda sql, params=None: None)
+    for _ in range(auth._RATE_LIMIT_MAX):
+        client.post(
+            "/login",
+            data={"csrf_token": token, "email": "brute@example.com", "password": "wrongpassword"},
+        )
+    limited = client.post(
+        "/login",
+        data={"csrf_token": token, "email": "brute@example.com", "password": "wrongpassword"},
+    )
+    assert limited.status_code == 429
+
+
+def test_deps_login_required(monkeypatch):
+    from app import create_app, db
+
+    app = create_app()
+    client = app.test_client()
+
+    # Unauthenticated -> redirect to /login
+    res = client.get("/dashboard")
+    assert res.status_code == 302
+    assert "/login" in res.headers["Location"]
+
+    # Authenticated -> 200
+    monkeypatch.setattr(
+        db,
+        "query_one",
+        lambda sql, params=None: {"id": "11111111-1111-1111-1111-111111111111", "email": "u@example.com"},
+    )
+    monkeypatch.setattr(db, "query_all", lambda sql, params=None: [])
+    with client.session_transaction() as sess:
+        sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+    dash = client.get("/dashboard")
+    assert dash.status_code == 200
+
+
+def test_credentials_validation_and_filtering(monkeypatch):
+    from app import create_app, db
+    from app.crypto import decrypt
+
+    app = create_app()
+    client = app.test_client()
+    token = _csrf_token(client)
+
+    monkeypatch.setattr(
+        db,
+        "query_one",
+        lambda sql, params=None: {"id": "11111111-1111-1111-1111-111111111111", "email": "u@example.com"},
+    )
+    with client.session_transaction() as sess:
+        sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+        sess["_csrf_token"] = token
+
+    captured = {}
+
+    def fake_execute(sql, params=None):
+        captured["params"] = params
+        return 1
+
+    monkeypatch.setattr(db, "execute", fake_execute)
+
+    # Extra keys should be stripped before encryption
+    res = client.post(
+        "/credentials",
+        data={
+            "csrf_token": token,
+            "provider": "aws",
+            "payload": json.dumps({
+                "aws_access_key_id": "test-access-key-id",
+                "aws_secret_access_key": "secret",
+                "extra_unwanted": "drop-me",
+            }),
+        },
+    )
+    assert res.status_code == 302
+    decrypted = json.loads(decrypt(captured["params"]["enc"]))
+    assert set(decrypted.keys()) == {"aws_access_key_id", "aws_secret_access_key"}
+
+    # GCP invalid gcp_service_account_json (not valid JSON object)
+    captured.clear()
+    bad_gcp = client.post(
+        "/credentials",
+        data={
+            "csrf_token": token,
+            "provider": "gcp",
+            "payload": json.dumps({"project_id": "my-proj", "gcp_service_account_json": "not-json"}),
+        },
+    )
+    assert bad_gcp.status_code == 302
+    assert "params" not in captured
+
+    # List configured credentials
+    monkeypatch.setattr(
+        db,
+        "query_all",
+        lambda sql, params=None: [{"provider": "aws", "created_at": datetime(2026, 1, 1, tzinfo=UTC)}],
+    )
+    listed = client.get("/credentials")
+    assert listed.status_code == 200
+    assert listed.get_json()["credentials"][0]["provider"] == "aws"
+
+
+def test_resources_create_and_destroy(monkeypatch):
+    from app import create_app, db
+
+    app = create_app()
+    client = app.test_client()
+    token = _csrf_token(client)
+
+    with client.session_transaction() as sess:
+        sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+        sess["_csrf_token"] = token
+
+    # Missing credentials blocks provisioning
+    def query_one_no_creds(sql, params=None):
+        if "FROM users" in sql:
+            return {"id": "11111111-1111-1111-1111-111111111111", "email": "u@example.com"}
+        return None
+
+    monkeypatch.setattr(db, "query_one", query_one_no_creds)
+    called = []
+    monkeypatch.setattr(db, "execute", lambda sql, params=None: called.append(params) or 1)
+
+    no_creds = client.post(
+        "/resources",
+        data={"csrf_token": token, "provider": "aws", "resource_type": " COMPUTE "},
+    )
+    assert no_creds.status_code == 302
+    assert called == []
+
+    # With credentials -> normalizes resource_type and sets per-resource workspace
+    def query_one_with_creds(sql, params=None):
+        if "FROM users" in sql:
+            return {"id": "11111111-1111-1111-1111-111111111111", "email": "u@example.com"}
+        return {"1": 1}
+
+    monkeypatch.setattr(db, "query_one", query_one_with_creds)
+    ok = client.post(
+        "/resources",
+        data={"csrf_token": token, "provider": "aws", "resource_type": " COMPUTE "},
+    )
+    assert ok.status_code == 302
+    assert len(called) == 1
+    assert called[0]["rt"] == "compute"
+    assert called[0]["ws"] == f"11111111-1111-1111-1111-111111111111/aws/{called[0]['id']}"
+
+    # Catalog endpoints
+    cat = client.get("/resources/catalog")
+    assert cat.status_code == 200
+    assert cat.get_json()["aws"]["implemented"] is True
+    assert cat.get_json()["azure"]["implemented"] is False
+
+    est = client.get("/resources/catalog/estimate")
+    assert est.status_code == 200
+    assert len(est.get_json()["estimates"]) >= 2
+
+
+def test_crypto_and_pricing():
+    from app.crypto import decrypt, encrypt
+    from app.pricing import estimate
+
+    secret = "super-secret-payload"
+    token = encrypt(secret)
+    assert token != secret
+    assert decrypt(token) == secret
+
+    aws_est = estimate("aws", "compute")
+    assert aws_est["hourly_usd"] == 0.0104
+    assert aws_est["monthly_usd_if_paid"] == round(0.0104 * 730, 2)
+
+    unknown_est = estimate("unknown", "compute")
+    assert unknown_est["hourly_usd"] == 0.0
+    assert unknown_est["monthly_usd_if_paid"] == 0.0
+
+
+def test_bin_db_cli(monkeypatch, tmp_path):
+    bin_db = pytest.importorskip("bin.db")
+
+    # Arg validation
+    with pytest.raises(SystemExit):
+        bin_db.main([])
+    with pytest.raises(SystemExit):
+        bin_db.main(["get-job"])
+    with pytest.raises(SystemExit):
+        bin_db.main(["set-status", "id-only"])
+    with pytest.raises(SystemExit):
+        bin_db.main(["set-active", "id-only", "file.json"])
+
+    fake_cur = MagicMock()
+    fake_conn = MagicMock()
+    fake_conn.__enter__.return_value = fake_conn
+    fake_conn.cursor.return_value.__enter__.return_value = fake_cur
+    monkeypatch.setattr(bin_db, "_connect", lambda: fake_conn)
+
+    bin_db.set_status("res-1", "error", "something", "broke")
+    sql, params = fake_cur.execute.call_args[0]
+    assert "claimed_at = NULL" in sql
+    assert params == ("error", "something broke", "res-1")
+
+    out_file = tmp_path / "out.json"
+    out_file.write_text('{"public_ip": {"value": "1.2.3.4"}}', encoding="utf-8")
+    bin_db.set_active("res-1", str(out_file), "24")
+    sql, params = fake_cur.execute.call_args[0]
+    assert "claimed_at = NULL" in sql
+    assert params[1] == "24"
+    assert params[2] == "res-1"

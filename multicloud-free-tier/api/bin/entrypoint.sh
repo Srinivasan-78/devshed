@@ -4,6 +4,10 @@
 set -euo pipefail
 
 : "${SECRET_KEY:?}" "${FERNET_KEY:?}"
+if [ "$SECRET_KEY" = "change-me-to-a-long-random-string" ]; then
+  echo "[entrypoint] ERROR: SECRET_KEY must not be the example placeholder" >&2
+  exit 1
+fi
 
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null

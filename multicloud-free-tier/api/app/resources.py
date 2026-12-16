@@ -6,6 +6,7 @@ row; the worker (``bin/worker.sh``) picks the row up and runs Ansible. There is
 no field in which a hacked page could ask for a paid instance.
 """
 import json
+import uuid
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 
@@ -120,13 +121,23 @@ def catalog_estimate():
 def create_resource(user):
     raw_provider = request.form.get("provider") or ""
     provider = normalize_provider(raw_provider)
-    resource_type = request.form.get("resource_type") or "compute"
+    resource_type = (request.form.get("resource_type") or "compute").strip().lower()
 
     try:
         spec = validate_request(provider, resource_type)
     except ValueError as exc:
         flash(str(exc), "error")
         return redirect(url_for("resources.dashboard"))
+
+    has_creds = db.query_one(
+        "SELECT 1 FROM cloud_credentials WHERE user_id = %(uid)s AND provider = %(p)s",
+        {"uid": user["id"], "p": provider},
+    )
+    if not has_creds:
+        flash(f"configure {provider} credentials before provisioning", "error")
+        return redirect(url_for("resources.dashboard"))
+
+    resource_id = str(uuid.uuid4())
 
     # One transaction: the advisory lock serialises concurrent requests for the
     # same user+provider, and the INSERT (a separate statement, so a fresh
@@ -135,17 +146,18 @@ def create_resource(user):
         """
         SELECT pg_advisory_xact_lock(hashtext(%(uid)s::text), hashtext(%(p)s));
         INSERT INTO resources
-            (user_id, provider, resource_type, status, terraform_workspace, spec)
-        SELECT %(uid)s::uuid, %(p)s, %(rt)s, 'pending', %(ws)s, %(spec)s::jsonb
+            (id, user_id, provider, resource_type, status, terraform_workspace, spec)
+        SELECT %(id)s::uuid, %(uid)s::uuid, %(p)s, %(rt)s, 'pending', %(ws)s, %(spec)s::jsonb
         WHERE (SELECT count(*) FROM resources
                WHERE user_id = %(uid)s AND provider = %(p)s
                  AND status = ANY(%(states)s)) < %(cap)s
         """,
         {
+            "id": resource_id,
             "uid": user["id"],
             "p": provider,
             "rt": resource_type,
-            "ws": f'{user["id"]}/{provider}',
+            "ws": f'{user["id"]}/{provider}/{resource_id}',
             "spec": json.dumps(spec),
             "states": list(_CAP_STATES),
             "cap": MAX_RESOURCES_PER_PROVIDER,

@@ -1,9 +1,22 @@
 ---
+- name: Sanitize failure message
+  ansible.builtin.set_fact:
+    sanitized_error_msg: >-
+      {{
+        (ansible_failed_result.msg | default((failure_action | default('task')) ~ ' failed') | string)
+        | regex_replace('(?i)(aws_secret_access_key|aws_access_key_id|gcp_service_account_json|private_key|secret_key|password|token)["\':=\\s]+[^\\s",}]+', '\1=[REDACTED]')
+        | regex_replace('AKIA[0-9A-Z]{16}', '[REDACTED_AWS_KEY]')
+        | regex_replace('-----BEGIN [A-Z ]+PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]+PRIVATE KEY-----', '[REDACTED_PRIVATE_KEY]')
+        | truncate(500, true, '...')
+      }}
+  no_log: true
+
 - name: "Event: {{ failure_action | default('task') }}.failed"
   ansible.builtin.debug:
     msg: >-
       {{ {'event': (failure_action | default('task')) ~ '.failed', 'resource_id': resource_id,
-          'error': (ansible_failed_result.msg | default('unknown') | string)} | to_json }}
+          'error': sanitized_error_msg} | to_json }}
+  no_log: true
 
 - name: Roll the row back to error
   ansible.builtin.command:
@@ -13,8 +26,9 @@
       - set-status
       - "{{ resource_id }}"
       - error
-      - "{{ ansible_failed_result.msg | default((failure_action | default('task')) ~ ' failed') | string | truncate(1800, true, '') }}"
+      - "{{ sanitized_error_msg }}"
   changed_when: true
+  no_log: true
 
 - name: Re-raise so the worker records a failure
   ansible.builtin.fail:

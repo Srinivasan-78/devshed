@@ -1,4 +1,6 @@
 terraform {
+  required_version = ">= 1.5"
+
   required_providers {
     google = {
       source  = "hashicorp/google"
@@ -38,20 +40,33 @@ variable "zone" {
     condition     = can(regex("^(us-west1|us-central1|us-east1)-[a-z]$", var.zone))
     error_message = "Always-free e2-micro is only free in a us-west1, us-central1, or us-east1 zone."
   }
+  validation {
+    condition     = startswith(var.zone, "${var.region}-")
+    error_message = "zone must belong to the selected region."
+  }
 }
 
 variable "project_id" {
   type = string
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.project_id))
+    error_message = "project_id must be a valid GCP project ID (6-30 lowercase letters, digits, or hyphens)."
+  }
 }
 
 variable "gcp_service_account_json" {
   type      = string
+  default   = null
   sensitive = true
 }
 
 variable "deployment_name" {
   type    = string
   default = "multicloud-portfolio-demo"
+  validation {
+    condition     = can(regex("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", var.deployment_name))
+    error_message = "deployment_name must be a valid GCE instance name (1-63 lowercase letters, digits, or hyphens)."
+  }
 }
 
 resource "google_compute_instance" "demo" {
@@ -72,6 +87,17 @@ resource "google_compute_instance" "demo" {
     access_config {} # ephemeral public IP
   }
 
+  shielded_instance_config {
+    enable_secure_boot          = true
+    enable_vtpm                 = true
+    enable_integrity_monitoring = true
+  }
+
+  metadata = {
+    enable-oslogin         = "TRUE"
+    block-project-ssh-keys = "TRUE"
+  }
+
   labels = {
     project = "multicloud-portfolio"
   }
@@ -86,5 +112,5 @@ output "public_ip" {
 }
 
 output "status" {
-  value = "active"
+  value = google_compute_instance.demo.current_status
 }

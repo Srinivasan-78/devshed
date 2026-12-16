@@ -19,7 +19,8 @@
       </div>
       {% if r.status in ("active", "error") %}
         <form method="post" action="{{ url_for('resources.destroy_resource', resource_id=r.id) }}">
-          <button type="submit" class="danger">Destroy</button>
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="danger" aria-label="Destroy {{ r.provider }} {{ r.resource_type }} ({{ r.id }})">Destroy</button>
         </form>
       {% endif %}
     </div>
