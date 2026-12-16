@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/Srinivasan-78/devshed/compare/v0.2.0...v0.3.0) (2026-12-16)
+
+
+### Features
+
+* **site:** send the main site's security headers from Cloudflare Pages ([#37](https://github.com/Srinivasan-78/devshed/issues/37)) ([5b70975](https://github.com/Srinivasan-78/devshed/commit/5b709756f6269573f006fa1bbf7344ad1ac89248))
+
 ## [0.2.0](https://github.com/Srinivasan-78/devshed/compare/v0.1.0...v0.2.0) (2026-12-16)
 
 
