@@ -10,7 +10,8 @@ from flask import Blueprint, redirect, render_template, request, session, url_fo
 from app import db
 
 bp = Blueprint("auth", __name__)
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# The domain part stops at the first inner dot, so matching stays linear on hostile input.
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s][^@\s.]*\.[^@\s]+$")
 
 
 @bp.route("/login", methods=["GET", "POST"])

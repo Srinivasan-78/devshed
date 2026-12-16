@@ -51,7 +51,8 @@ jobs:
               exit 1
               ;;
           esac
-          git sparse-checkout add \
+          # Non-cone sparse-checkout only runs from the repo root, not this job's working-directory.
+          git -C "$GITHUB_WORKSPACE" sparse-checkout add \
             "study-brainrot-generator/assets/${BACKGROUND_GROUP}_*" \
             "study-brainrot-generator/assets/${BACKGROUND_GROUP}.*"
           shopt -s nullglob

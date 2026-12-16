@@ -1,0 +1,152 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit review config for DevShed: six independent tools, one static launcher site.
+# Same layout as repo2graph and pennywright; only the paths and labels differ.
+language: en-US
+tone_instructions: >-
+  Be direct and concrete: cite file/line, what breaks, input, and replacement code.
+  Skip style nits. Report each defect once. Do not praise.
+
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  review_status: true
+  commit_status: true
+  fail_commit_status: false
+  collapse_walkthrough: true
+  sequence_diagrams: false
+  poem: false
+  estimate_code_review_effort: true
+  assess_linked_issues: true
+  related_issues: true
+  related_prs: true
+  suggested_labels: true
+  auto_apply_labels: true
+  enable_prompt_for_ai_agents: true
+  abort_on_close: true
+  labeling_instructions:
+    - label: bug
+      instructions: PR fixes incorrect behaviour or a crash.
+    - label: security
+      instructions: PR touches login, credential encryption, secrets, CSP headers or workflow permissions.
+    - label: documentation
+      instructions: PR only changes Markdown or docs/.
+    - label: github_actions
+      instructions: PR changes .github/workflows/** or doc2md-action/action.yml.
+    - label: terraform
+      instructions: PR changes multicloud-free-tier/terraform/**.
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    base_branches: [main]
+    ignore_title_keywords: ["[skip review]", "[wip]", "chore(main): release"]
+    ignore_usernames: ["dependabot[bot]"]
+  path_filters:
+    - "!**/*.mp4"
+    - "!**/*.svg"
+    - "!**/*.woff2"
+    - "!**/LICENSES/**"
+    - "!CHANGELOG.md"
+  path_instructions:
+    - path: "browser-pdf-tools/**"
+      instructions: >-
+        Handles uploaded PDFs. Flag unbounded reads, missing size limits, and file names or
+        PDF text inserted into the page as HTML.
+    - path: "doc2md-action/**"
+      instructions: >-
+        Published GitHub Action plus a browser page. Flag action inputs interpolated into run
+        blocks, and input or output changes in action.yml not matched in README.md.
+    - path: "multicloud-free-tier/**"
+      instructions: >-
+        Stores encrypted cloud credentials. Flag plaintext secrets in logs or responses, SQL built
+        from strings, queries not scoped to the signed-in user, and any resource outside the free tier.
+    - path: "self-healing-deployment/**"
+      instructions: A failed deploy must roll back. Flag any path that exits before the health check or the rollback.
+    - path: "study-brainrot-generator/**"
+      instructions: >-
+        Four stages that hand files over in build/. Flag a stage that changes a file format
+        without its consumer, and retired Gemini or DeepSeek model names.
+    - path: "minecraft-server-gitops/**"
+      instructions: Flag unquoted variables, and any step that can overwrite or delete world data without a backup.
+    - path: "{index.html,panels/**,shared/**,cloudflare/**}"
+      instructions: >-
+        Static launcher served under /devshed/. Flag absolute paths that break that prefix, and
+        new external hosts missing from the CSP in cloudflare/_headers.
+    - path: "**/tests/**"
+      instructions: Tests must assert behaviour and need no network, ffmpeg or API keys.
+    - path: ".github/workflows/**"
+      instructions: >-
+        Actions are SHA-pinned with a version comment; flag any tag-only pin, any write
+        permission not needed by the job, and any untrusted input in run blocks.
+  pre_merge_checks:
+    title:
+      mode: warning
+      requirements: Conventional Commits prefix (feat, fix, docs, test, chore, perf, refactor) and under 72 chars.
+    description:
+      mode: warning
+    issue_assessment:
+      mode: warning
+  finishing_touches:
+    docstrings:
+      enabled: false
+    unit_tests:
+      enabled: true
+    autofix:
+      enabled: true
+    fix_ci:
+      enabled: true
+    resolve_merge_conflict:
+      enabled: true
+  tools:
+    ruff:
+      enabled: true
+    gitleaks:
+      enabled: true
+    semgrep:
+      enabled: true
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    hadolint:
+      enabled: true
+    shellcheck:
+      enabled: true
+    yamllint:
+      enabled: true
+    markdownlint:
+      enabled: true
+    github-checks:
+      enabled: true
+    osvScanner:
+      enabled: true
+    biome:
+      enabled: true
+    languagetool:
+      enabled: false
+
+knowledge_base:
+  opt_out: false
+  web_search:
+    enabled: true
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - ".github/CONTRIBUTING.md"
+  learnings:
+    scope: auto
+  issues:
+    scope: auto
+  pull_requests:
+    scope: auto
+
+code_generation:
+  unit_tests:
+    path_instructions:
+      - path: "**/*.py"
+        instructions: pytest, in the tests/ folder of the same tool; no network, ffmpeg or API keys.
+
+chat:
+  auto_reply: true
+  art: false
