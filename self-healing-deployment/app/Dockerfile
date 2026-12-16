@@ -1,4 +1,4 @@
-FROM python:3.13.2-slim
+FROM python:3.15.3-slim
 
 RUN useradd --create-home --shell /bin/bash appuser
 WORKDIR /app
