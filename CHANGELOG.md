@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/Srinivasan-78/devshed/compare/v0.3.0...v0.4.0) (2026-12-16)
+
+
+### Features
+
+* **site:** allow Cloudflare Web Analytics and bot detection in the CSP ([#39](https://github.com/Srinivasan-78/devshed/issues/39)) ([e9c1b70](https://github.com/Srinivasan-78/devshed/commit/e9c1b7034fe9c13687d651f3ce3251cb67a31f04))
+
 ## [0.3.0](https://github.com/Srinivasan-78/devshed/compare/v0.2.0...v0.3.0) (2026-12-16)
 
 
