@@ -47,7 +47,7 @@ def estimate_boundaries(text, duration):
 
 
 async def synth_chunk(text, audio_path, boundaries_path):
-    communicate = edge_tts.Communicate(text, VOICE, rate=RATE)
+    communicate = edge_tts.Communicate(text, VOICE, rate=RATE, boundary="WordBoundary")
     boundaries = []
     audio_bytes = 0
     with open(audio_path, "wb") as audio_f:

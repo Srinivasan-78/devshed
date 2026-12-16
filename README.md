@@ -1,6 +1,6 @@
 ﻿# DevShed
 
-Unified 6-in-1 developer & SRE utility suite deployed via GitHub Pages:
+Unified 6-in-1 developer & SRE utility suite, deployed on Cloudflare Pages:
 
 1. **Browser PDF Tools** (`browser-pdf-tools/`) — Merge, split, and rearrange PDFs client-side.
 2. **Doc2MD** (`doc2md-action/`) — Convert documents to Markdown in the browser or as a GitHub Action.
@@ -9,21 +9,22 @@ Unified 6-in-1 developer & SRE utility suite deployed via GitHub Pages:
 5. **Study Brainrot Generator** (`study-brainrot-generator/`) — Generate short vertical captioned study videos from Wikipedia.
 6. **Minecraft Server GitOps** (`minecraft-server-gitops/`) — Declarative 24/7 Minecraft server management via Git.
 
-Open the root `index.html` (or the GitHub Pages URL) to pick any of the 6 tools from one launcher.
+Open the root `index.html` (or the site below) to pick any of the 6 tools from one launcher.
 
 ## The site
 
-Live at [srinidevops.com/devshed](https://srinidevops.com/devshed/) (still also on GitHub Pages until the move is
-finished). `scripts/build-site.sh <out-dir>` copies the served files; both deploys use it.
+Served at [srinidevops.com/devshed](https://srinidevops.com/devshed/) from the Cloudflare Pages project `devshed`
+([devshed.pages.dev](https://devshed.pages.dev/devshed/)). Every push to `main` deploys it.
 
-| | GitHub Pages | Cloudflare Pages (project `devshed`) |
-|---|---|---|
-| How | `pages.yml`, on push to main | Cloudflare's Git integration; build command `sh scripts/build-site.sh dist/devshed && cp cloudflare/_redirects cloudflare/_headers dist/`, output `dist` |
-| Output | `_site/` | `dist/devshed/` + `_redirects`, `_headers` at `dist/` |
-| Rollback | re-run an older commit | dashboard > Workers & Pages > devshed > Deployments > Rollback |
+| Setting | Value |
+|---|---|
+| Build command | `sh scripts/build-site.sh dist/devshed && cp cloudflare/_redirects cloudflare/_headers dist/` |
+| Output directory | `dist` |
+| Environment variable | `SKIP_DEPENDENCY_INSTALL=true` (otherwise Cloudflare runs `pip install` on the repo and the build fails) |
+| Rollback | dashboard > Workers & Pages > devshed > Deployments > Rollback |
 
 Fallback if the Git build is slow (it clones the ~1 GB of study videos): `deploy-cloudflare.yml` deploys with
-wrangler from a sparse checkout. It runs once it is on main and the repo has the secrets
+wrangler from a sparse checkout. It needs the repo secrets
 `CLOUDFLARE_API_TOKEN` (Pages: Edit) and `CLOUDFLARE_ACCOUNT_ID`.
 
 Preview locally: `sh scripts/build-site.sh /tmp/site/devshed && python -m http.server -d /tmp/site`, then open

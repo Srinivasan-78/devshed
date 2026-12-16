@@ -524,7 +524,7 @@ Four things worth knowing plainly:
 - Put the SSH secrets in the `minecraft` **environment** with required reviewers if you want a human approval before each run.
 - **Never** let these workflows run on pull requests from forks.
 
-**3. `config/` is public.** The devshed repository is public, and its GitHub Pages site publishes `minecraft-server-gitops/config/*` so the launcher's Minecraft panel can show it. Anyone can read your `server.properties`, `server.env`, ops list and whitelist. **Never put a secret in `config/`** — no RCON password, no tokens. Secrets belong in GitHub secrets only.
+**3. `config/` is public.** The devshed repository is public, and its site publishes `minecraft-server-gitops/config/*` so the launcher's Minecraft panel can show it. Anyone can read your `server.properties`, `server.env`, ops list and whitelist. **Never put a secret in `config/`** — no RCON password, no tokens. Secrets belong in GitHub secrets only.
 
 **4. The backup keeps 7 archives, on the same machine as the world.** That protects you from "I made a bad change." It does **not** protect you from "the machine died." For anything you'd be sad to lose, push the archive off the host to object storage. Downloading backups as GitHub artifacts is opt-in for a reason — worlds outgrow the artifact size limits fast.
 
