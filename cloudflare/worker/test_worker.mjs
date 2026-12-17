@@ -80,8 +80,8 @@ test("GET /devshed/api/fetch-url enforces 512KB limit", async () => {
 
 test("GET /devshed/api/badge escapes XSS payloads and sanitizes colors", async () => {
   const svg = renderBadgeSvg('<script>alert(1)</script>', '"xss"&<>', 'red" onclick="alert(1)');
-  assert.doesNotMatch(svg, /<script>/);
-  assert.doesNotMatch(svg, /onclick=/);
+  assert.equal(svg.toLowerCase().includes("<script"), false);
+  assert.equal(svg.toLowerCase().includes("onclick="), false);
   assert.match(svg, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.match(svg, /&quot;xss&quot;&amp;&lt;&gt;/);
 
