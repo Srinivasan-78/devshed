@@ -46,6 +46,14 @@ inputs:
     description: "Fail the job if any file fails to convert."
     required: false
     default: "false"
+  llms-txt:
+    description: "Generate llms.txt index and llms-full.txt bundle in the output directory."
+    required: false
+    default: "false"
+  token-budget:
+    description: "Optional approximate token limit for llms-full.txt (0 means unlimited)."
+    required: false
+    default: "0"
 
 outputs:
   output-dir:
@@ -63,6 +71,12 @@ outputs:
   merged-file:
     description: "Path to the combined Markdown file, when merge-into was set."
     value: ${{ steps.convert.outputs.merged-file }}
+  llms-txt:
+    description: "Path to the generated llms.txt index, when llms-txt was enabled."
+    value: ${{ steps.convert.outputs.llms-txt }}
+  llms-full-txt:
+    description: "Path to the generated llms-full.txt bundle, when llms-txt was enabled."
+    value: ${{ steps.convert.outputs.llms-full-txt }}
   total-tokens:
     description: "Approximate token count of all generated Markdown."
     value: ${{ steps.convert.outputs.total-tokens }}
@@ -150,4 +164,6 @@ runs:
         INPUT_COMPACT: ${{ inputs.compact }}
         INPUT_MERGE_INTO: ${{ inputs.merge-into }}
         INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        INPUT_LLMS_TXT: ${{ inputs.llms-txt }}
+        INPUT_TOKEN_BUDGET: ${{ inputs.token-budget }}
       run: python "$GITHUB_ACTION_PATH/src/convert.py"

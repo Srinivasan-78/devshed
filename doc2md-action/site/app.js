@@ -851,6 +851,57 @@ document.getElementById("download-zip").addEventListener("click", async (event) 
   }
 });
 
+function extractSummary(documentText, maxChars = 120) {
+  const lines = documentText.replace(/\r\n/g, "\n").split("\n");
+  let idx = 0;
+  if (lines[0] && lines[0].trim() === "---") {
+    idx = 1;
+    while (idx < lines.length && lines[idx].trim() !== "---") idx += 1;
+    idx += 1;
+  }
+  for (; idx < lines.length; idx += 1) {
+    const line = lines[idx].trim();
+    if (!line || line.startsWith("#") || line === "---") continue;
+    if (line.length > maxChars) return `${line.slice(0, maxChars - 3).trimEnd()}...`;
+    return line;
+  }
+  return "";
+}
+
+async function buildLlmsTxt(results) {
+  const converted = results.filter((r) => r.status === "converted" && r.blob);
+  const totalTokens = converted.reduce((sum, r) => sum + r.approxTokens, 0);
+  const lines = [
+    "# Docs to Markdown",
+    "",
+    `> Converted ${converted.length} file(s), ~${totalTokens.toLocaleString("en-US")} tokens total.`,
+    "",
+    "## Files",
+    "",
+  ];
+  for (const result of converted) {
+    const text = await result.blob.text();
+    const summary = extractSummary(text);
+    const meta = result.kind
+      ? `~${result.approxTokens} tokens, ${result.kind}`
+      : `~${result.approxTokens} tokens`;
+    const target = result.output || result.source;
+    lines.push(
+      summary
+        ? `- [${result.source}](${target}) (${meta}): ${summary}`
+        : `- [${result.source}](${target}) (${meta})`
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+document.getElementById("download-llms").addEventListener("click", async () => {
+  const hasConverted = state.results.some((r) => r.status === "converted" && r.blob);
+  if (!hasConverted) return;
+  const text = await buildLlmsTxt(state.results);
+  saveBlob("llms.txt", new Blob([text], { type: "text/plain;charset=utf-8" }));
+});
+
 document.getElementById("download-merged").addEventListener("click", async () => {
   const parts = [];
   for (const result of state.results) {

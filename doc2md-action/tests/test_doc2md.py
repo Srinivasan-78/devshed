@@ -160,3 +160,48 @@ def test_main_reserves_merge_into_and_excludes_empty_files(tmp_path, monkeypatch
     assert manifest["totals"]["approx_tokens"] == manifest["files"][1]["approx_tokens"] or manifest["totals"]["approx_tokens"] == sum(
         f["approx_tokens"] for f in manifest["files"] if f["status"] == "converted"
     )
+
+
+def test_build_llms_txt_and_token_budget_truncation(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "alpha.txt").write_text("Alpha summary line.\n\nMore alpha details.", encoding="utf-8")
+    (tmp_path / "beta.txt").write_text("Beta summary line.\n\n" + ("word " * 200), encoding="utf-8")
+    out_dir = tmp_path / "out"
+
+    monkeypatch.setenv("INPUT_FILES", "*.txt")
+    monkeypatch.setenv("INPUT_OUTPUT_DIR", str(out_dir))
+
+    rc = convert.main(["--llms-txt", "--token-budget", "80"])
+    assert rc == 0
+
+    llms_txt = (out_dir / "llms.txt").read_text(encoding="utf-8")
+    assert "# Docs to Markdown" in llms_txt
+    assert "alpha.txt" in llms_txt
+    assert "Alpha summary line." in llms_txt
+    assert "tokens" in llms_txt
+
+    llms_full = (out_dir / "llms-full.txt").read_text(encoding="utf-8")
+    assert convert.approx_tokens(llms_full) <= 80
+    assert "truncated to fit token budget" in llms_full
+
+
+def test_build_llms_full_txt_unlimited_and_env_config(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "one.txt").write_text("First file content.", encoding="utf-8")
+    (tmp_path / "two.txt").write_text("Second file content.", encoding="utf-8")
+    out_dir = tmp_path / "out"
+
+    monkeypatch.setenv("INPUT_FILES", "*.txt")
+    monkeypatch.setenv("INPUT_OUTPUT_DIR", str(out_dir))
+    monkeypatch.setenv("INPUT_LLMS_TXT", "true")
+    monkeypatch.setenv("INPUT_TOKEN_BUDGET", "0")
+
+    rc = convert.main([])
+    assert rc == 0
+
+    llms_txt = (out_dir / "llms.txt").read_text(encoding="utf-8")
+    assert "Converted 2 file(s)" in llms_txt
+    llms_full = (out_dir / "llms-full.txt").read_text(encoding="utf-8")
+    assert "First file content." in llms_full
+    assert "Second file content." in llms_full
+    assert "truncated to fit token budget" not in llms_full
