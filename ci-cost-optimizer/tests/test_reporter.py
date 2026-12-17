@@ -57,6 +57,7 @@ def test_repo_report_annualized_savings_and_category_breakdown() -> None:
     assert report.total_monthly_dollars_saved == 52.92
     assert report.total_annual_hours_saved == 27.0
     assert report.total_annual_dollars_saved == 635.04
+    assert report.total_annual_co2_kg_saved == 0.65
 
     breakdown = report.savings_by_category
     assert set(breakdown.keys()) == set(SAVINGS_CATEGORIES)
@@ -75,15 +76,18 @@ def test_reporters_include_annualized_savings_and_categories() -> None:
     payload = json.loads(format_json(report))
     assert payload["estimated_annual_hours_saved"] == 27.0
     assert payload["estimated_annual_dollars_saved"] == 635.04
+    assert payload["total_annual_co2_kg_saved"] == 0.65
     assert payload["savings_by_category"]["caching"]["findings_count"] == 1
 
     md = format_markdown(report)
     assert "Estimated annual savings:" in md
     assert "~$635.04/yr" in md
+    assert "~0.65 kg CO2/yr" in md
     assert "### Savings Breakdown by Category" in md
     assert "| `runner_os` |" in md
 
     term = format_terminal(report)
     assert "hours/yr" in term
     assert "~$635.04/yr" in term
+    assert "~0.65 kg CO2/yr" in term
     assert "Savings breakdown by category:" in term

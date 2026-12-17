@@ -261,6 +261,22 @@
           <div class="metric-label">Part Splits (≤55s)</div>
           <div id="m-parts" class="metric-value">—</div>
         </div>
+        <div class="metric-box">
+          <div class="metric-label">Retention Score</div>
+          <div id="m-retention" class="metric-value">—</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Opening Hook</div>
+          <div id="m-hook" class="metric-value">—</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Pacing Variance</div>
+          <div id="m-pacing" class="metric-value">—</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Grade Level</div>
+          <div id="m-grade" class="metric-value">—</div>
+        </div>
       </div>
       <div id="script-status" class="script-status" role="status" aria-live="polite" data-state="note">
         Paste <code>script.json</code> above or click <strong>Load Sample script.json</strong> to validate and estimate.
@@ -278,6 +294,10 @@
           <option value="bold" selected>bold (yellow karaoke)</option>
           <option value="minimal">minimal (lower-third)</option>
         </select>
+        <label style="display:inline-flex;align-items:center;gap:0.35rem;font-size:0.85rem;cursor:pointer">
+          <input id="karaoke-tts-toggle" type="checkbox" />
+          Speak with Browser TTS
+        </label>
         <span id="karaoke-meta" class="karaoke-meta" aria-live="polite">Chunk 0/0 · Word 0/0</span>
       </div>
       <div id="karaoke-stage" class="karaoke-stage" data-style="bold" aria-live="off">
@@ -370,6 +390,10 @@
     const mWords = document.getElementById("m-words");
     const mDuration = document.getElementById("m-duration");
     const mParts = document.getElementById("m-parts");
+    const mRetention = document.getElementById("m-retention");
+    const mHook = document.getElementById("m-hook");
+    const mPacing = document.getElementById("m-pacing");
+    const mGrade = document.getElementById("m-grade");
     const scriptStatus = document.getElementById("script-status");
 
     const SAMPLE_SCRIPT = {
@@ -407,6 +431,66 @@
       return parts + 1;
     }
 
+    function countSyllables(word) {
+      const clean = word.toLowerCase().replace(/[^a-z]/g, "");
+      if (!clean) return 1;
+      if (clean.length <= 3) return 1;
+      const trimmed = clean.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, "").replace(/^y/, "");
+      const groups = trimmed.match(/[aeiouy]{1,2}/g);
+      return Math.max(1, groups ? groups.length : 1);
+    }
+
+    function scoreRetention(chunks) {
+      const texts = chunks
+        .map(c => (c && typeof c.text === "string" ? c.text.trim() : ""))
+        .filter(Boolean);
+      if (!texts.length) {
+        return { score: 0, hook: 0, stdDev: 0, grade: 0 };
+      }
+
+      // 1. Opening Hook Strength (0-40)
+      const first = texts[0];
+      const firstWords = first.split(/\s+/).filter(Boolean);
+      let hook = 14;
+      if (/\?/.test(first)) hook += 8;
+      if (/\b(every|never|secret|why|how|imagine|stop|instantly|without|actually|hidden|shocking|hack|single|vanish)\b/i.test(first)) {
+        hook += 8;
+      }
+      if (/\d/.test(first)) hook += 4;
+      if (firstWords.length >= 15 && firstWords.length <= 38) hook += 6;
+      hook = Math.min(40, hook);
+
+      // 2. Pacing Variance (0-30)
+      const counts = texts.map(t => t.split(/\s+/).filter(Boolean).length);
+      const mean = counts.reduce((a, b) => a + b, 0) / counts.length;
+      const variance = counts.reduce((acc, n) => acc + (n - mean) ** 2, 0) / counts.length;
+      const stdDev = Math.sqrt(variance);
+      let pacing = 18;
+      if (stdDev >= 2.0 && stdDev <= 9.0) pacing += 8;
+      else if (stdDev > 0.5) pacing += 4;
+      if (mean >= 22 && mean <= 36) pacing += 4;
+      pacing = Math.min(30, pacing);
+
+      // 3. Flesch-Kincaid Grade Level (0-30)
+      const fullText = texts.join(" ");
+      const allWords = fullText.split(/\s+/).filter(Boolean);
+      const sentences = Math.max(1, (fullText.match(/[.!?]+/g) || []).length);
+      const syllables = allWords.reduce((sum, w) => sum + countSyllables(w), 0);
+      const fkGrade = Math.max(
+        1,
+        0.39 * (allWords.length / sentences) + 11.8 * (syllables / Math.max(1, allWords.length)) - 15.59
+      );
+      const distFromSweetSpot = Math.abs(fkGrade - 7.5);
+      const readability = Math.max(8, Math.round(30 - distFromSweetSpot * 3));
+
+      return {
+        score: Math.min(100, Math.round(hook + pacing + readability)),
+        hook,
+        stdDev,
+        grade: fkGrade,
+      };
+    }
+
     function evaluateScriptJson() {
       const raw = scriptInput.value.trim();
       if (!raw) {
@@ -414,6 +498,10 @@
         mWords.textContent = "—";
         mDuration.textContent = "—";
         mParts.textContent = "—";
+        mRetention.textContent = "—";
+        mHook.textContent = "—";
+        mPacing.textContent = "—";
+        mGrade.textContent = "—";
         scriptStatus.dataset.state = "note";
         scriptStatus.textContent = "Paste script.json above or click Load Sample script.json to validate and estimate.";
         return;
@@ -427,6 +515,10 @@
         mWords.textContent = "—";
         mDuration.textContent = "—";
         mParts.textContent = "—";
+        mRetention.textContent = "—";
+        mHook.textContent = "—";
+        mPacing.textContent = "—";
+        mGrade.textContent = "—";
         scriptStatus.dataset.state = "warn";
         scriptStatus.textContent = `Invalid JSON: ${err.message}`;
         return;
@@ -468,6 +560,11 @@
       mWords.textContent = String(totalWords);
       mDuration.textContent = `${formatSeconds(spokenOnlySec)}`;
       mParts.textContent = parts > 0 ? `${parts} part${parts === 1 ? "" : "s"}` : "0";
+      const retention = scoreRetention(chunks);
+      mRetention.textContent = chunks.length ? `${retention.score}/100` : "—";
+      mHook.textContent = chunks.length ? `${retention.hook}/40` : "—";
+      mPacing.textContent = chunks.length ? `σ ${retention.stdDev.toFixed(1)}w` : "—";
+      mGrade.textContent = chunks.length ? `Grade ${retention.grade.toFixed(1)}` : "—";
 
       scriptStatus.replaceChildren();
       const state = errors.length > 0 ? "warn" : notes.length > 0 ? "note" : "ok";
@@ -516,6 +613,7 @@
     const karaokePlayBtn = document.getElementById("karaoke-play-btn");
     const karaokeResetBtn = document.getElementById("karaoke-reset-btn");
     const karaokeStyleSelect = document.getElementById("karaoke-style-select");
+    const karaokeTtsToggle = document.getElementById("karaoke-tts-toggle");
     const karaokeMeta = document.getElementById("karaoke-meta");
     const karaokeStage = document.getElementById("karaoke-stage");
     const karaokeCaption = document.getElementById("karaoke-caption");
@@ -524,6 +622,7 @@
     let karaokeChunkIdx = 0;
     let karaokeWordIdx = 0;
     let karaokeTimer = null;
+    let ttsSpeaking = false;
 
     function parseKaraokeChunks() {
       const raw = scriptInput.value.trim();
@@ -546,6 +645,10 @@
         clearInterval(karaokeTimer);
         karaokeTimer = null;
       }
+      if (ttsSpeaking && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      ttsSpeaking = false;
       karaokePlayBtn.textContent = "Play Preview";
     }
 
@@ -606,8 +709,81 @@
       renderKaraokeFrame();
     }
 
-    karaokePlayBtn.addEventListener("click", () => {
+    function speakKaraokeChunk(chunkIdx) {
+      if (!ttsSpeaking || !("speechSynthesis" in window)) return;
+      if (chunkIdx >= karaokeChunks.length) {
+        stopKaraokeTimer();
+        return;
+      }
+      karaokeChunkIdx = chunkIdx;
+      karaokeWordIdx = 0;
+      renderKaraokeFrame();
+
+      const words = karaokeChunks[chunkIdx] || [];
+      const chunkText = words.join(" ");
+      const offsets = [];
+      let cursor = 0;
+      for (const w of words) {
+        offsets.push(cursor);
+        cursor += w.length + 1;
+      }
+
+      const utter = new SpeechSynthesisUtterance(chunkText);
+      utter.rate = 1.05;
+      let boundarySeen = false;
       if (karaokeTimer !== null) {
+        clearInterval(karaokeTimer);
+        karaokeTimer = null;
+      }
+      karaokeTimer = setInterval(() => {
+        if (!boundarySeen && karaokeWordIdx + 1 < words.length) {
+          karaokeWordIdx += 1;
+          renderKaraokeFrame();
+        }
+      }, 400);
+
+      utter.onboundary = (ev) => {
+        if (!ttsSpeaking || ev.name !== "word") return;
+        boundarySeen = true;
+        if (karaokeTimer !== null) {
+          clearInterval(karaokeTimer);
+          karaokeTimer = null;
+        }
+        const idx = ev.charIndex ?? 0;
+        let matched = 0;
+        for (let i = 0; i < offsets.length; i++) {
+          if (offsets[i] <= idx) matched = i;
+          else break;
+        }
+        karaokeWordIdx = matched;
+        renderKaraokeFrame();
+      };
+
+      utter.onend = () => {
+        if (karaokeTimer !== null) {
+          clearInterval(karaokeTimer);
+          karaokeTimer = null;
+        }
+        if (!ttsSpeaking) return;
+        if (chunkIdx + 1 < karaokeChunks.length) {
+          speakKaraokeChunk(chunkIdx + 1);
+        } else {
+          karaokeWordIdx = Math.max(0, words.length - 1);
+          renderKaraokeFrame();
+          stopKaraokeTimer();
+        }
+      };
+
+      utter.onerror = () => {
+        stopKaraokeTimer();
+      };
+
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utter);
+    }
+
+    karaokePlayBtn.addEventListener("click", () => {
+      if (karaokeTimer !== null || ttsSpeaking) {
         stopKaraokeTimer();
         return;
       }
@@ -623,7 +799,18 @@
       }
       renderKaraokeFrame();
       karaokePlayBtn.textContent = "Pause Preview";
-      karaokeTimer = setInterval(stepKaraoke, 400);
+      if (karaokeTtsToggle.checked && "speechSynthesis" in window) {
+        ttsSpeaking = true;
+        speakKaraokeChunk(karaokeChunkIdx);
+      } else {
+        karaokeTimer = setInterval(stepKaraoke, 400);
+      }
+    });
+
+    karaokeTtsToggle.addEventListener("change", () => {
+      if (!karaokeTtsToggle.checked && ttsSpeaking) {
+        stopKaraokeTimer();
+      }
     });
 
     karaokeResetBtn.addEventListener("click", () => {

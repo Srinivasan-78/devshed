@@ -150,6 +150,114 @@
       color: var(--c-mute);
       white-space: nowrap;
     }
+    .co2-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+      border: 1px solid var(--c-signal);
+      color: var(--c-signal);
+      background: var(--c-panel-2);
+    }
+    .roi-badge-preview {
+      margin: 0.5rem 0 0.25rem;
+      padding: 0.55rem 0.75rem;
+      border: 1px dashed var(--c-rule);
+      border-radius: var(--ds-radius);
+      background: var(--c-panel-2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+    .roi-badge-preview code {
+      font-size: 0.74rem;
+      color: var(--c-mute);
+      word-break: break-all;
+    }
+    .dag-lanes {
+      display: flex;
+      gap: 0.85rem;
+      overflow-x: auto;
+      padding: 0.5rem 0 0.25rem;
+      align-items: stretch;
+    }
+    .dag-lane {
+      min-width: 195px;
+      flex: 1 0 195px;
+      border: 1px solid var(--c-rule);
+      border-radius: var(--ds-radius);
+      background: var(--c-panel-2);
+      padding: 0.6rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+    .dag-lane-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--c-mute);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      border-bottom: 1px solid var(--c-rule);
+      padding-bottom: 0.35rem;
+    }
+    .dag-node {
+      text-align: left;
+      width: 100%;
+      border: 1px solid var(--c-rule);
+      border-radius: var(--ds-radius);
+      background: var(--c-panel);
+      color: var(--c-ink);
+      padding: 0.55rem 0.65rem;
+      cursor: pointer;
+      display: grid;
+      gap: 0.25rem;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .dag-node:hover {
+      border-color: var(--c-probe);
+      transform: translateY(-1px);
+    }
+    .dag-node.is-critical {
+      border-color: var(--c-alarm);
+    }
+    .dag-node.is-selected {
+      outline: 2px solid var(--c-signal);
+      outline-offset: 1px;
+    }
+    .dag-node.is-related {
+      border-color: var(--c-probe);
+    }
+    .dag-node-title {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 0.82rem;
+      display: flex;
+      justify-content: space-between;
+      gap: 0.4rem;
+      align-items: center;
+    }
+    .dag-pill {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      padding: 0.1rem 0.4rem;
+      border-radius: 999px;
+      border: 1px solid var(--c-rule);
+      color: var(--c-mute);
+    }
+    .dag-pill.crit {
+      border-color: var(--c-alarm);
+      color: var(--c-alarm);
+    }
   </style>
 </head>
 <body>
@@ -206,7 +314,10 @@ jobs:
       <section class="ds-card">
         <div class="roi-header">
           <h2 style="margin:0">Estimated Monthly &amp; Annual ROI</h2>
-          <span id="annual-roi-badge" class="annual-roi-badge" aria-live="polite">$0.00/yr saved</span>
+          <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center">
+            <span id="annual-roi-badge" class="annual-roi-badge" aria-live="polite">$0.00/yr saved</span>
+            <span id="co2-saved-badge" class="co2-badge" aria-live="polite">0.00 kg CO2/yr</span>
+          </div>
         </div>
         <p id="roi-summary" aria-live="polite" style="font-size:1rem;font-weight:600;margin:0.25rem 0 0.5rem">
           Click "Analyze Workflow" to calculate savings.
@@ -214,10 +325,21 @@ jobs:
         <div id="savings-chart" class="savings-chart" hidden aria-live="polite"></div>
         <div class="ds-actions" style="margin:0.5rem 0 0.25rem">
           <button id="download-md-btn" class="ds-btn" type="button">Download Markdown ROI Report (.md)</button>
+          <button id="copy-roi-badge-btn" class="ds-btn" type="button">Copy README ROI Badge</button>
         </div>
+        <div id="roi-badge-preview" class="roi-badge-preview" aria-live="polite"></div>
         <ul id="findings" class="finding-list" aria-live="polite"></ul>
       </section>
     </div>
+
+    <section id="dag-section" class="ds-card" style="margin-top:1rem">
+      <div class="opt-preview-head">
+        <h2 style="margin:0">Workflow Critical-Path &amp; <code>needs:</code> DAG</h2>
+        <span id="dag-summary" class="finding-meta" aria-live="polite"></span>
+      </div>
+      <div id="dag-lanes" class="dag-lanes" aria-live="polite"></div>
+      <p id="dag-detail" class="finding-meta" aria-live="polite" style="margin:0.5rem 0 0"></p>
+    </section>
 
     <section id="optimized-section" class="ds-card" hidden style="margin-top:1rem">
       <div class="opt-preview-head">
@@ -265,7 +387,13 @@ ci-cost optimize ..</pre>
     const optimizeBtn = document.getElementById("optimize-btn");
     const roiSummary = document.getElementById("roi-summary");
     const annualRoiBadge = document.getElementById("annual-roi-badge");
+    const co2SavedBadge = document.getElementById("co2-saved-badge");
+    const roiBadgePreviewEl = document.getElementById("roi-badge-preview");
+    const copyRoiBadgeBtn = document.getElementById("copy-roi-badge-btn");
     const savingsChartEl = document.getElementById("savings-chart");
+    const dagSummaryEl = document.getElementById("dag-summary");
+    const dagLanesEl = document.getElementById("dag-lanes");
+    const dagDetailEl = document.getElementById("dag-detail");
     const downloadMdBtn = document.getElementById("download-md-btn");
     const downloadOptMdBtn = document.getElementById("download-opt-md-btn");
     const findingsEl = document.getElementById("findings");
@@ -284,6 +412,9 @@ ci-cost optimize ..</pre>
     let lastOptimizedText = "";
     let activeWorkflowFilename = "ci.yml";
     let lastAnalysisState = { target: "ci.yml", workflowsScanned: 1, items: [] };
+    let lastRoiBadgeMarkdown = "";
+    let selectedDagJob = null;
+    const CO2_GRAMS_PER_RUNNER_MIN = 0.4;
     const SAVINGS_CATEGORIES = ["caching", "triggers", "concurrency", "runner_os", "matrix", "timeout", "security"];
 
     function analyzeYamlText(text) {
@@ -539,12 +670,43 @@ ci-cost optimize ..</pre>
       });
     }
 
+    function buildRoiBadgeSvg(label, valueText) {
+      const leftW = Math.max(66, label.length * 7 + 16);
+      const rightW = Math.max(90, valueText.length * 6.8 + 18);
+      const totalW = leftW + rightW;
+      const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="20" role="img" aria-label="${esc(label)}: ${esc(valueText)}">` +
+        `<rect width="${leftW}" height="20" rx="3" fill="#2b3137"/>` +
+        `<rect x="${leftW}" width="${rightW}" height="20" rx="3" fill="#1b7f4b"/>` +
+        `<rect x="${leftW}" width="4" height="20" fill="#1b7f4b"/>` +
+        `<g fill="#fff" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">` +
+        `<text x="${leftW / 2}" y="14">${esc(label)}</text>` +
+        `<text x="${leftW + rightW / 2}" y="14">${esc(valueText)}</text>` +
+        `</g></svg>`;
+    }
+
     function renderSavingsVisuals(items) {
       const totalMin = items.reduce((a, b) => a + b.min, 0);
       const totalUsd = items.reduce((a, b) => a + b.usd, 0);
       const annualUsd = totalUsd * 12;
       const annualHours = (totalMin * 12) / 60;
+      const annualCo2Kg = (totalMin * 12 * CO2_GRAMS_PER_RUNNER_MIN) / 1000;
       annualRoiBadge.textContent = `$${annualUsd.toFixed(2)}/yr saved · ${annualHours.toFixed(1)} hrs/yr`;
+      co2SavedBadge.textContent = `${annualCo2Kg.toFixed(2)} kg CO2/yr`;
+
+      const badgeQuery = new URLSearchParams({
+        label: "CI ROI",
+        saved: `$${annualUsd.toFixed(0)}/yr`,
+        co2: `${annualCo2Kg.toFixed(2)}kg`,
+        hours: `${annualHours.toFixed(1)}h`,
+      }).toString();
+      const badgePath = `/devshed/api/badge?${badgeQuery}`;
+      lastRoiBadgeMarkdown = `[![CI Cost ROI](${badgePath})](https://github.com/Srinivasan-78/devshed)`;
+      const svgText = `$${annualUsd.toFixed(0)}/yr · ${annualCo2Kg.toFixed(2)} kg CO2`;
+      roiBadgePreviewEl.innerHTML = buildRoiBadgeSvg("CI ROI", svgText);
+      const mdCode = document.createElement("code");
+      mdCode.textContent = lastRoiBadgeMarkdown;
+      roiBadgePreviewEl.appendChild(mdCode);
 
       const active = computeCategoryBreakdown(items).filter(c => c.count > 0);
       savingsChartEl.replaceChildren();
@@ -598,7 +760,7 @@ ci-cost optimize ..</pre>
         `- **Workflows scanned:** ${state.workflowsScanned}`,
         `- **Findings:** ${items.length}`,
         `- **Estimated monthly savings:** **~$${totalUsd.toFixed(2)}/mo** (~${totalMin.toFixed(1)} min/mo)`,
-        `- **Estimated annual savings:** **~$${annualUsd.toFixed(2)}/yr** (~${annualHours.toFixed(1)} hours/yr)`,
+        `- **Estimated annual savings:** **~$${annualUsd.toFixed(2)}/yr** (~${annualHours.toFixed(1)} hours/yr, ~${((totalMin * 12 * CO2_GRAMS_PER_RUNNER_MIN) / 1000).toFixed(2)} kg CO2/yr)`,
         "",
       ];
       const active = computeCategoryBreakdown(items).filter(c => c.count > 0);
@@ -675,8 +837,257 @@ ci-cost optimize ..</pre>
       });
     }
 
+    function parseWorkflowJobsDag(rawText) {
+      const lines = rawText.replace(/\r\n/g, "\n").split("\n");
+      const jobs = new Map();
+      let inJobs = false;
+      let jobIndent = -1;
+      let currentId = null;
+      let inNeedsBlock = false;
+      let needsIndent = -1;
+
+      for (const rawLine of lines) {
+        if (!rawLine.trim() || /^\s*#/.test(rawLine)) continue;
+        const indent = rawLine.match(/^(\s*)/)[1].length;
+        const trimmed = rawLine.trim();
+
+        if (!inJobs) {
+          if (/^jobs:\s*(?:#.*)?$/.test(trimmed) && indent === 0) {
+            inJobs = true;
+          }
+          continue;
+        }
+        if (indent === 0) break;
+
+        if (jobIndent === -1) jobIndent = indent;
+        if (indent === jobIndent) {
+          inNeedsBlock = false;
+          const m = /^([A-Za-z0-9_-]+):\s*(?:#.*)?$/.exec(trimmed);
+          if (m) {
+            currentId = m[1];
+            jobs.set(currentId, { id: currentId, needs: [], runsOn: "ubuntu-latest", steps: 0 });
+          } else {
+            currentId = null;
+          }
+          continue;
+        }
+        if (!currentId) continue;
+        const job = jobs.get(currentId);
+
+        if (inNeedsBlock) {
+          if (indent > needsIndent && /^-\s+([A-Za-z0-9_-]+)/.test(trimmed)) {
+            const dep = /^-\s+([A-Za-z0-9_-]+)/.exec(trimmed)[1];
+            if (!job.needs.includes(dep)) job.needs.push(dep);
+            continue;
+          } else if (indent <= needsIndent) {
+            inNeedsBlock = false;
+          }
+        }
+
+        const runsMatch = /^runs-on:\s*(.+?)(?:\s*#.*)?$/i.exec(trimmed);
+        if (runsMatch) {
+          job.runsOn = runsMatch[1].replace(/^["']|["']$/g, "");
+          continue;
+        }
+        if (/^-\s+(?:uses|run):/i.test(trimmed)) {
+          job.steps += 1;
+          continue;
+        }
+        const needsInline = /^needs:\s*(.+?)(?:\s*#.*)?$/i.exec(trimmed);
+        if (needsInline) {
+          const val = needsInline[1].trim();
+          if (val.startsWith("[")) {
+            const inner = val.slice(1, val.lastIndexOf("]") > -1 ? val.lastIndexOf("]") : undefined);
+            for (const part of inner.split(",")) {
+              const dep = part.trim().replace(/^["']|["']$/g, "");
+              if (dep && !job.needs.includes(dep)) job.needs.push(dep);
+            }
+          } else if (val) {
+            const dep = val.replace(/^["']|["']$/g, "");
+            if (dep && !job.needs.includes(dep)) job.needs.push(dep);
+          }
+        } else if (/^needs:\s*(?:#.*)?$/i.test(trimmed)) {
+          inNeedsBlock = true;
+          needsIndent = indent;
+        }
+      }
+
+      const nodes = [...jobs.values()];
+      for (const node of nodes) {
+        node.needs = node.needs.filter(dep => jobs.has(dep) && dep !== node.id);
+        node.estMinutes = Math.max(2, 2 + node.steps * 2);
+      }
+
+      const stageMemo = new Map();
+      const visiting = new Set();
+      function getStage(id) {
+        if (stageMemo.has(id)) return stageMemo.get(id);
+        if (visiting.has(id)) return 0;
+        visiting.add(id);
+        const node = jobs.get(id);
+        const st = !node || !node.needs.length ? 0 : 1 + Math.max(...node.needs.map(getStage));
+        visiting.delete(id);
+        stageMemo.set(id, st);
+        return st;
+      }
+
+      const finishMemo = new Map();
+      const predMemo = new Map();
+      const cpVisiting = new Set();
+      function getFinish(id) {
+        if (finishMemo.has(id)) return finishMemo.get(id);
+        if (cpVisiting.has(id)) return 0;
+        cpVisiting.add(id);
+        const node = jobs.get(id);
+        let bestDep = null;
+        let bestDepTime = 0;
+        for (const dep of node.needs) {
+          const t = getFinish(dep);
+          if (t > bestDepTime) {
+            bestDepTime = t;
+            bestDep = dep;
+          }
+        }
+        cpVisiting.delete(id);
+        const total = bestDepTime + node.estMinutes;
+        finishMemo.set(id, total);
+        predMemo.set(id, bestDep);
+        return total;
+      }
+
+      let maxFinish = 0;
+      let tailJob = null;
+      for (const node of nodes) {
+        node.stage = getStage(node.id);
+        node.finishTime = getFinish(node.id);
+        if (node.finishTime >= maxFinish) {
+          maxFinish = node.finishTime;
+          tailJob = node.id;
+        }
+      }
+
+      const criticalSet = new Set();
+      let cur = tailJob;
+      while (cur && !criticalSet.has(cur)) {
+        criticalSet.add(cur);
+        cur = predMemo.get(cur) || null;
+      }
+      let bottleneckId = null;
+      let bottleneckMin = -1;
+      for (const id of criticalSet) {
+        const n = jobs.get(id);
+        if (n && n.estMinutes > bottleneckMin) {
+          bottleneckMin = n.estMinutes;
+          bottleneckId = id;
+        }
+      }
+      return { nodes, jobs, criticalSet, bottleneckId, criticalMinutes: maxFinish };
+    }
+
+    function collectDagRelated(jobs, startId) {
+      const related = new Set([startId]);
+      const upQueue = [startId];
+      while (upQueue.length) {
+        const id = upQueue.shift();
+        const node = jobs.get(id);
+        if (!node) continue;
+        for (const dep of node.needs) {
+          if (!related.has(dep)) {
+            related.add(dep);
+            upQueue.push(dep);
+          }
+        }
+      }
+      const downQueue = [startId];
+      while (downQueue.length) {
+        const id = downQueue.shift();
+        for (const candidate of jobs.values()) {
+          if (candidate.needs.includes(id) && !related.has(candidate.id)) {
+            related.add(candidate.id);
+            downQueue.push(candidate.id);
+          }
+        }
+      }
+      return related;
+    }
+
+    function renderWorkflowDag(rawText) {
+      const dag = parseWorkflowJobsDag(rawText);
+      dagLanesEl.replaceChildren();
+      if (!dag.nodes.length) {
+        dagSummaryEl.textContent = "No jobs: block detected in YAML.";
+        dagDetailEl.textContent = "Paste a GitHub Actions workflow with jobs.<id> and optional needs: to visualize the critical-path DAG.";
+        return;
+      }
+      const maxStage = Math.max(...dag.nodes.map(n => n.stage));
+      const stageBuckets = Array.from({ length: maxStage + 1 }, () => []);
+      for (const node of dag.nodes) stageBuckets[node.stage].push(node);
+
+      const parallelStages = stageBuckets.filter(b => b.length > 1).length;
+      dagSummaryEl.textContent =
+        `${dag.nodes.length} job(s) · ${stageBuckets.length} stage(s) (${parallelStages} parallel) · ` +
+        `Critical path ~${dag.criticalMinutes}m · Bottleneck: ${dag.bottleneckId || "n/a"}`;
+
+      if (selectedDagJob && !dag.jobs.has(selectedDagJob)) selectedDagJob = null;
+      const related = selectedDagJob ? collectDagRelated(dag.jobs, selectedDagJob) : null;
+
+      stageBuckets.forEach((bucket, idx) => {
+        const lane = document.createElement("div");
+        lane.className = "dag-lane";
+        const head = document.createElement("div");
+        head.className = "dag-lane-head";
+        const mode = bucket.length > 1 ? "PARALLEL" : "SERIAL";
+        head.innerHTML = `<span>Stage ${idx + 1}</span><span>${mode} (${bucket.length})</span>`;
+        lane.appendChild(head);
+
+        for (const node of bucket) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "dag-node";
+          if (dag.criticalSet.has(node.id)) btn.classList.add("is-critical");
+          if (selectedDagJob === node.id) btn.classList.add("is-selected");
+          else if (related && related.has(node.id)) btn.classList.add("is-related");
+
+          const titleRow = document.createElement("div");
+          titleRow.className = "dag-node-title";
+          const nameSpan = document.createElement("span");
+          nameSpan.textContent = node.id;
+          const pill = document.createElement("span");
+          const isBottleneck = node.id === dag.bottleneckId;
+          pill.className = dag.criticalSet.has(node.id) ? "dag-pill crit" : "dag-pill";
+          pill.textContent = isBottleneck ? "BOTTLENECK" : (dag.criticalSet.has(node.id) ? "CRITICAL" : `~${node.estMinutes}m`);
+          titleRow.append(nameSpan, pill);
+
+          const meta = document.createElement("div");
+          meta.className = "finding-meta";
+          const needsText = node.needs.length ? `needs: [${node.needs.join(", ")}]` : "root job";
+          meta.textContent = `${node.runsOn} · ~${node.estMinutes}m · ${needsText}`;
+
+          btn.append(titleRow, meta);
+          btn.addEventListener("click", () => {
+            selectedDagJob = selectedDagJob === node.id ? null : node.id;
+            renderWorkflowDag(wfInput.value || "");
+          });
+          lane.appendChild(btn);
+        }
+        dagLanesEl.appendChild(lane);
+      });
+
+      if (selectedDagJob && dag.jobs.has(selectedDagJob)) {
+        const sel = dag.jobs.get(selectedDagJob);
+        const dependents = dag.nodes.filter(n => n.needs.includes(sel.id)).map(n => n.id);
+        dagDetailEl.textContent =
+          `Selected "${sel.id}" (Stage ${sel.stage + 1}, ~${sel.estMinutes}m, finish ~${sel.finishTime}m) · ` +
+          `Upstream needs: ${sel.needs.length ? sel.needs.join(", ") : "none"} · ` +
+          `Downstream dependents: ${dependents.length ? dependents.join(", ") : "none"}.`;
+      } else {
+        dagDetailEl.textContent = `Critical path: ${[...dag.criticalSet].reverse().join(" -> ")}. Click any job node to highlight its dependency chain.`;
+      }
+    }
+
     function renderAnalysis() {
-      const items = analyzeYamlText(wfInput.value || "");
+      const yaml = wfInput.value || "";
+      const items = analyzeYamlText(yaml);
       const totalMin = items.reduce((a, b) => a + b.min, 0);
       const totalUsd = items.reduce((a, b) => a + b.usd, 0);
       lastAnalysisState = { target: activeWorkflowFilename || "ci.yml", workflowsScanned: 1, items };
@@ -685,6 +1096,7 @@ ci-cost optimize ..</pre>
         `Estimated savings: ~$${totalUsd.toFixed(2)}/mo (~${totalMin} min/mo) across ${items.length} findings`,
         "No obvious CI cost waste detected."
       );
+      renderWorkflowDag(yaml);
     }
 
     async function scanGitHubRepo() {
@@ -814,6 +1226,16 @@ ci-cost optimize ..</pre>
 
     downloadMdBtn.addEventListener("click", downloadMarkdownReport);
     downloadOptMdBtn.addEventListener("click", downloadMarkdownReport);
+    copyRoiBadgeBtn.addEventListener("click", async () => {
+      if (!lastRoiBadgeMarkdown) return;
+      try {
+        await navigator.clipboard.writeText(lastRoiBadgeMarkdown);
+        copyRoiBadgeBtn.textContent = "Copied Badge!";
+      } catch (e) {
+        copyRoiBadgeBtn.textContent = "Copy failed";
+      }
+      setTimeout(() => (copyRoiBadgeBtn.textContent = "Copy README ROI Badge"), 1500);
+    });
 
     analyzeBtn.addEventListener("click", renderAnalysis);
     renderAnalysis();

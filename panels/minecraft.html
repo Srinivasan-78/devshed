@@ -249,6 +249,22 @@
         <button id="download-preset-btn" class="ds-btn" type="button">Download server.properties</button>
       </div>
     </section>
+
+    <section class="ds-card">
+      <h2>Live PaperMC Version Check &amp; 1-Line Bootstrap</h2>
+      <p style="margin:0 0 0.75rem;color:var(--c-mute);font-size:0.88rem">Compare <code>config/server.env</code> against the live PaperMC Fill v3 API and copy a one-line bootstrap + <code>mc-gitops-rs</code> verification command.</p>
+      <div class="ds-actions" style="margin-top:0">
+        <button id="check-papermc-btn" class="ds-btn ds-btn-primary" type="button">Check Latest PaperMC</button>
+      </div>
+      <div id="papermc-status" class="props-validation" role="status" aria-live="polite" data-state="note">
+        Click <strong>Check Latest PaperMC</strong> to compare <code>server.env</code> against <code>fill.papermc.io</code>.
+      </div>
+      <label class="ds-label" for="bootstrap-cmd" style="margin-top:0.75rem">1-Line Server Bootstrap &amp; <code>mc-gitops-rs</code> Verify Command</label>
+      <pre id="bootstrap-cmd" class="ds-pre" style="white-space:pre-wrap;word-break:break-all">git clone https://github.com/Srinivasan-78/devshed.git &amp;&amp; cd devshed/minecraft-server-gitops &amp;&amp; cargo run --manifest-path rust/Cargo.toml -- validate-props config/server.properties --strict &amp;&amp; ./scripts/sync-config.sh</pre>
+      <div class="ds-actions">
+        <button id="copy-bootstrap-btn" class="ds-btn" type="button">Copy 1-Line Bootstrap</button>
+      </div>
+    </section>
   </main>
 
   <script>
@@ -624,6 +640,98 @@
       URL.revokeObjectURL(url);
     });
     selectPreset("survival");
+
+    const checkPapermcBtn = document.getElementById("check-papermc-btn");
+    const papermcStatus = document.getElementById("papermc-status");
+    const bootstrapCmdEl = document.getElementById("bootstrap-cmd");
+    const copyBootstrapBtn = document.getElementById("copy-bootstrap-btn");
+
+    function parseEnvValue(envText, key) {
+      for (const raw of envText.split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const eq = line.indexOf("=");
+        if (eq === -1) continue;
+        if (line.slice(0, eq).trim() === key) {
+          return line.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+        }
+      }
+      return "";
+    }
+
+    function compareVersions(a, b) {
+      const pa = String(a).split(".").map(n => Number.parseInt(n, 10) || 0);
+      const pb = String(b).split(".").map(n => Number.parseInt(n, 10) || 0);
+      const len = Math.max(pa.length, pb.length);
+      for (let i = 0; i < len; i++) {
+        const da = pa[i] ?? 0;
+        const db = pb[i] ?? 0;
+        if (da !== db) return da - db;
+      }
+      return 0;
+    }
+
+    function extractLatestPaperVersion(payload) {
+      const versions = payload?.versions;
+      if (Array.isArray(versions) && versions.length) {
+        return [...versions].sort(compareVersions).pop();
+      }
+      if (versions && typeof versions === "object") {
+        const flat = [];
+        for (const val of Object.values(versions)) {
+          if (Array.isArray(val)) flat.push(...val);
+        }
+        if (flat.length) return flat.sort(compareVersions).pop();
+      }
+      return "";
+    }
+
+    checkPapermcBtn.addEventListener("click", async () => {
+      checkPapermcBtn.disabled = true;
+      papermcStatus.dataset.state = "note";
+      papermcStatus.textContent = "Checking server.env and https://fill.papermc.io/v3/projects/paper ...";
+      try {
+        const envRes = await fetch("../minecraft-server-gitops/config/server.env");
+        if (!envRes.ok) throw new Error(`Failed to load server.env (HTTP ${envRes.status})`);
+        const envText = await envRes.text();
+        const currentVer = parseEnvValue(envText, "MC_VERSION") || "unknown";
+        const mcType = parseEnvValue(envText, "MC_TYPE") || "paper";
+
+        const apiRes = await fetch("https://fill.papermc.io/v3/projects/paper", {
+          headers: { Accept: "application/json" },
+        });
+        if (!apiRes.ok) throw new Error(`PaperMC API returned HTTP ${apiRes.status}`);
+        const data = await apiRes.json();
+        const latestVer = extractLatestPaperVersion(data);
+        if (!latestVer) throw new Error("PaperMC API response did not include any versions.");
+
+        if (currentVer === "latest" || currentVer === latestVer) {
+          papermcStatus.dataset.state = "ok";
+          papermcStatus.textContent = `✓ Up to date: server.env (${mcType} MC_VERSION=${currentVer}) matches latest PaperMC ${latestVer}.`;
+        } else if (compareVersions(currentVer, latestVer) < 0) {
+          papermcStatus.dataset.state = "warn";
+          papermcStatus.textContent = `⚠ Update available: server.env has MC_VERSION=${currentVer} (${mcType}), latest PaperMC is ${latestVer}.`;
+        } else {
+          papermcStatus.dataset.state = "note";
+          papermcStatus.textContent = `ℹ server.env has MC_VERSION=${currentVer} (${mcType}); latest PaperMC stable reported is ${latestVer}.`;
+        }
+      } catch (err) {
+        papermcStatus.dataset.state = "warn";
+        papermcStatus.textContent = `Unable to complete live PaperMC check (${err instanceof Error ? err.message : "network error"}). Verify online access or check fill.papermc.io directly.`;
+      } finally {
+        checkPapermcBtn.disabled = false;
+      }
+    });
+
+    copyBootstrapBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(bootstrapCmdEl.textContent);
+        copyBootstrapBtn.textContent = "Copied!";
+      } catch (e) {
+        copyBootstrapBtn.textContent = "Copy failed - select the text";
+      }
+      setTimeout(() => (copyBootstrapBtn.textContent = "Copy 1-Line Bootstrap"), 1500);
+    });
   </script>
 </body>
 </html>

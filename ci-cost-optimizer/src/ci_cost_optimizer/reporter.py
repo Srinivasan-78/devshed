@@ -16,7 +16,8 @@ def format_terminal(report: RepoReport) -> str:
         f"Estimated savings: ~{report.total_monthly_minutes_saved:.1f} min/mo "
         f"(~${report.total_monthly_dollars_saved:.2f}/mo) | "
         f"~{report.total_annual_hours_saved:.1f} hours/yr "
-        f"(~${report.total_annual_dollars_saved:.2f}/yr)",
+        f"(~${report.total_annual_dollars_saved:.2f}/yr, "
+        f"~{report.total_annual_co2_kg_saved:.2f} kg CO2/yr)",
         "",
     ]
 
@@ -74,7 +75,8 @@ def format_markdown(report: RepoReport) -> str:
         f"- **Estimated monthly savings:** **~${report.total_monthly_dollars_saved:.2f}/mo** "
         f"(~{report.total_monthly_minutes_saved:.1f} min/mo)",
         f"- **Estimated annual savings:** **~${report.total_annual_dollars_saved:.2f}/yr** "
-        f"(~{report.total_annual_hours_saved:.1f} hours/yr)",
+        f"(~{report.total_annual_hours_saved:.1f} hours/yr, "
+        f"~{report.total_annual_co2_kg_saved:.2f} kg CO2/yr)",
         "",
     ]
 
