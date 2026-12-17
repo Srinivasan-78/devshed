@@ -373,9 +373,26 @@
     pwsh.addEventListener("change", update);
     update();
 
+    async function copyTextWithFallback(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      area.remove();
+      if (!ok) throw new Error("clipboard blocked");
+    }
+
     copyBtn.addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(cmd.textContent);
+        await copyTextWithFallback(cmd.textContent);
         copyBtn.textContent = "Copied!";
       } catch (e) {
         copyBtn.textContent = "Copy failed - select the text";

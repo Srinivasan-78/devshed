@@ -381,7 +381,7 @@
       </div>
       <div class="probe-row">
         <label for="probeUrlInput" class="visually-hidden">Live health endpoint URL</label>
-        <input type="url" id="probeUrlInput" class="ds-input" value="https://httpbin.org/status/200" placeholder="https://example.com/health" />
+        <input type="url" id="probeUrlInput" class="ds-input" value="https://api.github.com/zen" placeholder="https://example.com/health" />
         <button type="button" id="probeBtn" class="ds-btn ds-btn-primary">Probe Live /health URL</button>
       </div>
     </div>
@@ -847,6 +847,8 @@ async function probeLiveHealth() {
     const t0 = performance.now();
     const edgeResp = await fetch(edgeUrl, { cache: "no-store" });
     if (!edgeResp.ok) throw new Error(`edge_http_${edgeResp.status}`);
+    const edgeCt = edgeResp.headers.get("content-type") || "";
+    if (!/application\/json/i.test(edgeCt)) throw new Error("edge_non_json");
     const data = await edgeResp.json();
     statusCode = Number(data.status ?? data.status_code ?? 200);
     ok = typeof data.ok === "boolean" ? data.ok : (statusCode >= 200 && statusCode < 400);
@@ -982,28 +984,12 @@ async function loadFromUrl(url) {
 
 const urlInput = document.getElementById("urlInput");
 document.getElementById("fetchBtn").addEventListener("click", () => {
-  document.getElementById("simHealthyBtn").addEventListener("click", () => runSimulation("healthy"));
-document.getElementById("simLatencyBtn").addEventListener("click", () => runSimulation("latency"));
-document.getElementById("simFailRollbackBtn").addEventListener("click", () => runSimulation("fail-rollback"));
-document.getElementById("simResetBtn").addEventListener("click", () => {
-  render(baselineEvents, { isSimulation: false });
-  updateSimulatorUi("Reset to loaded deployment log");
-});
-
-loadFromUrl(urlInput.value);
+  loadFromUrl(urlInput.value);
 });
 urlInput.addEventListener("keydown", (ev) => {
   if (ev.key === "Enter") {
     ev.preventDefault();
-    document.getElementById("simHealthyBtn").addEventListener("click", () => runSimulation("healthy"));
-document.getElementById("simLatencyBtn").addEventListener("click", () => runSimulation("latency"));
-document.getElementById("simFailRollbackBtn").addEventListener("click", () => runSimulation("fail-rollback"));
-document.getElementById("simResetBtn").addEventListener("click", () => {
-  render(baselineEvents, { isSimulation: false });
-  updateSimulatorUi("Reset to loaded deployment log");
-});
-
-loadFromUrl(urlInput.value);
+    loadFromUrl(urlInput.value);
   }
 });
 document.getElementById("autoRefreshToggle").addEventListener("change", (ev) => {

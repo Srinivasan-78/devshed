@@ -9,6 +9,21 @@ function initLibraries() {
 }
 initLibraries();
 
+async function openPdfJsDoc(bytes) {
+  if (typeof pdfjsLib === 'undefined') {
+    throw new Error('PDF.js library failed to load. Please reload the page.');
+  }
+  try {
+    return await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+  } catch (err) {
+    const msg = err && err.message ? err.message : '';
+    if (/worker|security|network|importScripts|script/i.test(msg)) {
+      return await pdfjsLib.getDocument({ data: bytes.slice(0), disableWorker: true }).promise;
+    }
+    throw err;
+  }
+}
+
 const BACKEND_STORAGE_KEY = "devshed-pdf-backend-url";
 function getBackendUrl() {
   try {
@@ -62,7 +77,8 @@ function resetState(){
   thumbsRenderId++;
   editRequestId++;
   if (state && state.lastBlobUrl) {
-    URL.revokeObjectURL(state.lastBlobUrl);
+    const staleUrl = state.lastBlobUrl;
+    setTimeout(() => URL.revokeObjectURL(staleUrl), 5000);
   }
   state = { tool:null, files:[], fileBytes:[], pdfDoc:null, rawPdfBytes:null, cachedPdfBytes:null, pdfDocDirty:false, pageOrder:[], removedSet:new Set(), keepSet:new Set(), rotationDelta:{}, texts:{}, edits:{}, redactions:{}, signatures:{}, activeSignaturePos:null, sigPadDirty:false, metadata:null, metadataScrubbed:false, watermarkText:'CONFIDENTIAL', watermarkOpacity:0.25, activeRedactPos:null, lastBlobUrl:null };
 }
@@ -191,6 +207,7 @@ async function handleFiles(files){
     }
     await enterWorkspace();
   } catch(err){
+    showScreen('screen-upload');
     $('uploadStatus').textContent = 'Could not read that file: ' + err.message;
   }
 }
@@ -661,14 +678,11 @@ async function getPdfBytesForRender(){
 
 // --- thumbnail grid for single-file tools ---
 async function renderThumbs(){
-  if (typeof pdfjsLib === 'undefined') {
-    throw new Error('PDF.js library failed to load. Please reload the page.');
-  }
   const renderId = ++thumbsRenderId;
   const wrap = $('thumbs');
   wrap.innerHTML = '';
   const bytes = await getPdfBytesForRender();
-  const pjsDoc = await pdfjsLib.getDocument({data:bytes}).promise;
+  const pjsDoc = await openPdfJsDoc(bytes);
 
   // Pre-create ordered slots so concurrent workers can populate cards progressively in page order.
   const slots = state.pageOrder.map(() => {
@@ -824,11 +838,8 @@ async function renderThumbs(){
 
 // --- Shared helper to render a PDF page onto a canvas ---
 async function renderPageToCanvas(pageIndex, canvas, scale = 1.6){
-  if (typeof pdfjsLib === 'undefined') {
-    throw new Error('PDF.js library failed to load. Please reload the page.');
-  }
   const bytes = await getPdfBytesForRender();
-  const pjsDoc = await pdfjsLib.getDocument({data:bytes}).promise;
+  const pjsDoc = await openPdfJsDoc(bytes);
   try {
     const pjsPage = await pjsDoc.getPage(pageIndex + 1);
     const viewport = pjsPage.getViewport({scale});
@@ -854,7 +865,13 @@ async function openEditTextEditor(pos){
 
   // render the visual canvas locally (fast, no round trip)
   const canvas = $('editorCanvas');
-  const viewport = await renderPageToCanvas(origIdx, canvas, 1.6);
+  let viewport;
+  try {
+    viewport = await renderPageToCanvas(origIdx, canvas, 1.6);
+  } catch (err) {
+    if (reqId === editRequestId) $('workspaceStatus').textContent = 'Could not render page: ' + err.message;
+    return;
+  }
   if (reqId !== editRequestId) return;
 
   const layer = $('textLayer');
@@ -929,7 +946,12 @@ async function openTextEditor(pos){
   const canvas = $('editorCanvas');
   $('textLayer').innerHTML = '';
   $('textLayer').style.width = $('textLayer').style.height = '';
-  await renderPageToCanvas(origIdx, canvas, scale);
+  try {
+    await renderPageToCanvas(origIdx, canvas, scale);
+  } catch (err) {
+    if (reqId === editRequestId) $('workspaceStatus').textContent = 'Could not render page: ' + err.message;
+    return;
+  }
   if (reqId !== editRequestId) return;
   $('editorCanvasWrap').classList.remove('hidden');
   $('editorCanvasWrap').scrollIntoView({behavior:getScrollBehavior()});
@@ -968,7 +990,12 @@ async function openRedactEditor(pos){
   $('textLayer').innerHTML = '';
   $('textLayer').style.width = $('textLayer').style.height = '';
   canvas.classList.add('redact-mode');
-  await renderPageToCanvas(origIdx, canvas, scale);
+  try {
+    await renderPageToCanvas(origIdx, canvas, scale);
+  } catch (err) {
+    if (reqId === editRequestId) $('workspaceStatus').textContent = 'Could not render page: ' + err.message;
+    return;
+  }
   if (reqId !== editRequestId) return;
   $('editorCanvasWrap').classList.remove('hidden');
   $('editorCanvasWrap').scrollIntoView({behavior:getScrollBehavior()});
@@ -1015,7 +1042,7 @@ async function openRedactEditor(pos){
 
   canvas.onpointerdown = (e) => {
     if (e.button !== undefined && e.button !== 0) return;
-    canvas.setPointerCapture(e.pointerId);
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
     dragStart = toCanvasCoords(e);
     dragCurrent = dragStart;
     redraw();
@@ -1027,6 +1054,7 @@ async function openRedactEditor(pos){
   };
   const finishDrag = (e) => {
     if (!dragStart) return;
+    try { if (canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId); } catch (_) {}
     const end = toCanvasCoords(e);
     const rx = Math.min(dragStart.x, end.x);
     const ry = Math.min(dragStart.y, end.y);
@@ -1179,8 +1207,10 @@ async function exportSignaturePng() {
     }
   }
   const dataUrl = sigCanvas.toDataURL('image/png');
-  const res = await fetch(dataUrl);
-  const pngBytes = new Uint8Array(await res.arrayBuffer());
+  const base64 = dataUrl.split(',')[1] || '';
+  const binary = atob(base64);
+  const pngBytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) pngBytes[i] = binary.charCodeAt(i);
   const widthPt = Math.max(24, Math.min(500, parseFloat($('sigWidthPt')?.value) || 140));
   const aspect = sigCanvas.height / sigCanvas.width;
   const heightPt = widthPt * aspect;
@@ -1201,7 +1231,12 @@ async function openSignatureEditor(pos) {
   const canvas = $('editorCanvas');
   $('textLayer').innerHTML = '';
   $('textLayer').style.width = $('textLayer').style.height = '';
-  await renderPageToCanvas(origIdx, canvas, scale);
+  try {
+    await renderPageToCanvas(origIdx, canvas, scale);
+  } catch (err) {
+    if (reqId === editRequestId) $('workspaceStatus').textContent = 'Could not render page: ' + err.message;
+    return;
+  }
   if (reqId !== editRequestId) return;
   $('editorCanvasWrap').classList.remove('hidden');
   $('editorCanvasWrap').scrollIntoView({ behavior: getScrollBehavior() });
@@ -1343,13 +1378,10 @@ function extractEmbeddedSeal(pdfDoc) {
 }
 
 async function computePdfCanonicalFingerprint(bytes) {
-  if (typeof pdfjsLib === 'undefined') {
-    throw new Error('PDF.js library failed to load. Please reload the page.');
-  }
   if (!crypto || !crypto.subtle) {
     throw new Error('Web Crypto API (crypto.subtle) is unavailable in this browser context.');
   }
-  const pjsDoc = await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+  const pjsDoc = await openPdfJsDoc(bytes);
   try {
     const pageCount = pjsDoc.numPages;
     const dims = [];
@@ -1470,6 +1502,7 @@ async function doSeal() {
 
 // ---------- Process ----------
 $('processBtn').addEventListener('click', async ()=>{
+  if (!state.tool) return;
   if (state.tool.id === 'merge' && state.files.length < 2){
     $('workspaceStatus').textContent = 'Add at least 2 files to merge.';
     return;
@@ -1478,6 +1511,8 @@ $('processBtn').addEventListener('click', async ()=>{
     $('workspaceStatus').textContent = 'Add at least 1 image to convert.';
     return;
   }
+  const processBtn = $('processBtn');
+  processBtn.disabled = true;
   $('workspaceStatus').textContent = 'Processing...';
   try{
     let outBytes, filename, mime='application/pdf';
@@ -1506,10 +1541,14 @@ $('processBtn').addEventListener('click', async ()=>{
         filename='edited.pdf';
         break;
       }
+      default:
+        throw new Error(`Unsupported tool: ${state.tool.id}`);
     }
     showResult(outBytes, filename, mime);
   } catch(err){
     $('workspaceStatus').textContent = 'Error: ' + err.message;
+  } finally {
+    processBtn.disabled = false;
   }
 });
 
@@ -1677,7 +1716,8 @@ async function doMetadata(){
   out.setSubject(meta.subject ?? '');
   out.setCreator(meta.creator ?? '');
   out.setProducer(meta.producer ?? '');
-  if (state.metadataScrubbed) {
+  const allEmpty = [meta.title, meta.author, meta.subject, meta.creator, meta.producer].every(v => !v);
+  if (state.metadataScrubbed || allEmpty) {
     out.setKeywords([]);
   }
   return out.save();
@@ -1749,7 +1789,7 @@ async function scanPageForPiiAndSecrets() {
 
   try {
     const bytes = await getPdfBytesForRender();
-    const pjsDoc = await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+    const pjsDoc = await openPdfJsDoc(bytes);
     try {
       const pjsPage = await pjsDoc.getPage(origIdx + 1);
       const viewport = pjsPage.getViewport({ scale, rotation: pjsPage.rotate });
@@ -1838,9 +1878,6 @@ async function doRedact(){
 }
 
 async function doExportPng(){
-  if (typeof pdfjsLib === 'undefined') {
-    throw new Error('PDF.js library failed to load. Please reload the page.');
-  }
   if (typeof JSZip === 'undefined') {
     throw new Error('JSZip library failed to load. Please reload the page.');
   }
@@ -1848,7 +1885,7 @@ async function doExportPng(){
   if (!selectedOrder.length) throw new Error('Select at least one page to export.');
 
   const bytes = await getPdfBytesForRender();
-  const pjsDoc = await pdfjsLib.getDocument({ data: bytes }).promise;
+  const pjsDoc = await openPdfJsDoc(bytes);
   const zip = new JSZip();
 
   try {
@@ -1946,7 +1983,13 @@ async function doEditText(){
 
 // ---------- Result ----------
 function showResult(bytes, filename, mime){
-  if (state.lastBlobUrl) URL.revokeObjectURL(state.lastBlobUrl);
+  if (!bytes || !bytes.length) {
+    throw new Error('Generated output file is empty.');
+  }
+  if (state.lastBlobUrl) {
+    const prevUrl = state.lastBlobUrl;
+    setTimeout(() => URL.revokeObjectURL(prevUrl), 5000);
+  }
   const blob = new Blob([bytes], {type:mime});
   const url = URL.createObjectURL(blob);
   state.lastBlobUrl = url;
@@ -1954,7 +1997,15 @@ function showResult(bytes, filename, mime){
   const dl = $('downloadBtn');
   dl.onclick = ()=>{
     const a = document.createElement('a');
-    a.href = url; a.download = filename; a.click();
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      if (a.isConnected) a.remove();
+    }, 100);
   };
   showScreen('screen-result');
 }
@@ -1964,6 +2015,9 @@ $('startOverBtn').addEventListener('click', ()=>{ resetState(); $('pageTitle').t
 const sendToDoc2MdBtn = $('sendToDoc2MdBtn');
 if (sendToDoc2MdBtn) {
   sendToDoc2MdBtn.addEventListener('click', ()=>{
+    if (window.self !== window.top && window.DevShedHandoff && window.DevShedHandoff.openTool('doc2md')) {
+      return;
+    }
     const doc2mdUrl = '../doc2md-action/site/';
     const opened = window.open(doc2mdUrl, '_blank', 'noopener,noreferrer');
     const statusEl = $('workspaceStatus');
