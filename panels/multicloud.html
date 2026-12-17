@@ -13,6 +13,113 @@
     .stub { color: var(--c-alarm); font-family: var(--font-mono); font-size: 0.78rem; font-weight: 600; }
     .impl { color: var(--c-probe); font-family: var(--font-mono); font-size: 0.78rem; font-weight: 600; }
     .table-wrapper th, .table-wrapper td { white-space: nowrap; }
+    .mc-controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 0.85rem;
+      margin-bottom: 1rem;
+    }
+    .mc-field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+    .mc-provider-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin-bottom: 1rem;
+    }
+    .mc-pill {
+      appearance: none;
+      border: 1px solid var(--c-rule);
+      background: var(--c-panel-2);
+      color: var(--c-body);
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 0.4rem 0.8rem;
+      border-radius: var(--ds-pill, 999px);
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .mc-pill:hover { border-color: var(--c-body); }
+    .mc-pill.active {
+      background: var(--c-signal);
+      color: var(--c-signal-ink);
+      border-color: var(--c-signal);
+    }
+    .spec-card {
+      background: var(--c-panel-2);
+      border: 1px solid var(--c-rule);
+      border-radius: var(--ds-radius-sm);
+      padding: 1rem;
+      margin-bottom: 1rem;
+    }
+    .spec-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }
+    .spec-card-title {
+      font-family: var(--font-mono);
+      font-size: 0.95rem;
+      font-weight: 700;
+    }
+    .spec-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 0.65rem;
+    }
+    .spec-metric {
+      background: var(--c-panel);
+      border: 1px solid var(--c-rule);
+      border-radius: var(--ds-radius-sm);
+      padding: 0.65rem 0.8rem;
+    }
+    .spec-label {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--c-mute);
+    }
+    .spec-value {
+      font-family: var(--font-mono);
+      font-size: 0.92rem;
+      font-weight: 700;
+      margin-top: 0.2rem;
+      color: var(--c-body);
+    }
+    .spec-note {
+      font-size: 0.8rem;
+      color: var(--c-mute);
+      margin-top: 0.7rem;
+    }
+    .config-tabs {
+      display: flex;
+      gap: 0.45rem;
+      margin-bottom: 0.6rem;
+    }
+    .config-tab {
+      appearance: none;
+      border: 1px solid var(--c-rule);
+      background: var(--c-panel-2);
+      color: var(--c-mute);
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      padding: 0.3rem 0.65rem;
+      border-radius: var(--ds-radius-sm);
+      cursor: pointer;
+    }
+    .config-tab.active {
+      color: var(--c-body);
+      border-color: var(--c-signal);
+      background: var(--c-panel);
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -49,6 +156,63 @@ docker compose up --build
       </div>
     </section>
 
+    <section class="ds-card" aria-label="Interactive Free-Tier Comparison and Config Generator">
+      <h2>Interactive Free-Tier Comparison &amp; Config Generator</h2>
+      <div class="mc-provider-pills" id="providerPills" role="group" aria-label="Select cloud provider">
+        <button type="button" class="mc-pill active" data-provider="aws" aria-pressed="true">AWS (t3.micro)</button>
+        <button type="button" class="mc-pill" data-provider="gcp" aria-pressed="false">GCP (e2-micro)</button>
+        <button type="button" class="mc-pill" data-provider="azure" aria-pressed="false">Azure (Standard_B1s)</button>
+        <button type="button" class="mc-pill" data-provider="oracle" aria-pressed="false">Oracle (VM.Standard.E2.1.Micro)</button>
+      </div>
+
+      <div class="mc-controls">
+        <div class="mc-field">
+          <label for="mcRegion" class="ds-label">Target Region</label>
+          <input id="mcRegion" type="text" class="ds-input" value="us-east-1" placeholder="e.g. us-east-1" />
+        </div>
+        <div class="mc-field">
+          <label for="mcTtl" class="ds-label">Auto-Destroy TTL (hours)</label>
+          <input id="mcTtl" type="number" class="ds-input" min="1" max="720" value="4" />
+        </div>
+      </div>
+
+      <div class="spec-card" id="specCard" aria-live="polite">
+        <div class="spec-card-head">
+          <span class="spec-card-title" id="specTitle">AWS · t3.micro</span>
+          <span id="specStatus" class="impl">✓ Implemented (Terraform + Ansible)</span>
+        </div>
+        <div class="spec-grid">
+          <div class="spec-metric">
+            <div class="spec-label">vCPU</div>
+            <div class="spec-value" id="specVcpu">2 vCPU (burstable)</div>
+          </div>
+          <div class="spec-metric">
+            <div class="spec-label">RAM</div>
+            <div class="spec-value" id="specRam">1 GiB</div>
+          </div>
+          <div class="spec-metric">
+            <div class="spec-label">Free Hours / mo</div>
+            <div class="spec-value" id="specHours">750 hrs/mo</div>
+          </div>
+          <div class="spec-metric">
+            <div class="spec-label">Egress Allowance</div>
+            <div class="spec-value" id="specEgress">100 GB/mo</div>
+          </div>
+        </div>
+        <div class="spec-note" id="specNote">750 hrs/mo, first 12 months only · Guardrail locked to t3.micro.</div>
+      </div>
+
+      <div class="config-tabs" role="tablist" aria-label="Generated config format">
+        <button type="button" id="tabTfvars" class="config-tab active" role="tab" aria-selected="true">terraform.tfvars.json</button>
+        <button type="button" id="tabEnv" class="config-tab" role="tab" aria-selected="false">.env</button>
+      </div>
+      <pre id="generatedConfig" class="ds-pre" aria-live="polite"></pre>
+      <div class="ds-actions">
+        <button id="copyConfigBtn" class="ds-btn ds-btn-primary" type="button">Copy terraform.tfvars.json</button>
+        <button id="resetRegionBtn" class="ds-btn" type="button">Reset Default Region</button>
+      </div>
+    </section>
+
     <section class="ds-card">
       <h2>Server-Enforced Free-Tier Allowlist (<code>api/app/free_tier.py</code>)</h2>
       <div class="table-wrapper" tabindex="0" role="region" aria-label="Supported free-tier cloud specs">
@@ -82,6 +246,170 @@ docker compose up --build
       }
       setTimeout(() => (copyBtn.textContent = "Copy Commands"), 1500);
     });
+
+    const PROVIDERS = {
+      aws: {
+        name: "AWS",
+        instanceKey: "instance_type",
+        spec: "t3.micro",
+        defaultRegion: "us-east-1",
+        vcpu: "2 vCPU (burstable)",
+        ram: "1 GiB",
+        freeHours: "750 hrs/mo",
+        egress: "100 GB/mo",
+        implemented: true,
+        statusText: "✓ Implemented (Terraform + Ansible)",
+        note: "750 hrs/mo, first 12 months only · Guardrail locked to t3.micro.",
+      },
+      gcp: {
+        name: "GCP",
+        instanceKey: "machine_type",
+        spec: "e2-micro",
+        defaultRegion: "us-west1",
+        vcpu: "2 vCPU (0.25 shared)",
+        ram: "1 GiB",
+        freeHours: "Always free (744 hrs)",
+        egress: "1 GB/mo (NA -> global)",
+        implemented: true,
+        statusText: "✓ Implemented (Terraform + Ansible)",
+        note: "Always free in us-west1 / us-central1 / us-east1 · Guardrail locked to e2-micro.",
+      },
+      azure: {
+        name: "Azure",
+        instanceKey: "vm_size",
+        spec: "Standard_B1s",
+        defaultRegion: "eastus",
+        vcpu: "1 vCPU (burstable)",
+        ram: "1 GiB",
+        freeHours: "750 hrs/mo",
+        egress: "100 GB/mo",
+        implemented: false,
+        statusText: "⚠ Terraform stub (API rejects)",
+        note: "750 hrs/mo, first 12 months only · On allowlist; Terraform module pending.",
+      },
+      oracle: {
+        name: "Oracle Cloud",
+        instanceKey: "shape",
+        spec: "VM.Standard.E2.1.Micro",
+        defaultRegion: "us-ashburn-1",
+        vcpu: "1/8 OCPU (2 threads)",
+        ram: "1 GiB",
+        freeHours: "Always free (2 VMs max)",
+        egress: "10 TB/mo",
+        implemented: false,
+        statusText: "⚠ Terraform stub (API rejects)",
+        note: "Always free, 2 instances max · On allowlist; Terraform module pending.",
+      },
+    };
+
+    let selectedProvider = "aws";
+    let configFormat = "tfvars";
+    const regionInput = document.getElementById("mcRegion");
+    const ttlInput = document.getElementById("mcTtl");
+    const generatedConfigEl = document.getElementById("generatedConfig");
+    const copyConfigBtn = document.getElementById("copyConfigBtn");
+
+    function buildConfigText() {
+      const p = PROVIDERS[selectedProvider];
+      const region = (regionInput.value || "").trim() || p.defaultRegion;
+      const ttlParsed = parseInt(ttlInput.value, 10);
+      const ttlHours = Number.isFinite(ttlParsed) && ttlParsed > 0 ? Math.min(ttlParsed, 720) : 4;
+
+      if (configFormat === "env") {
+        return [
+          `# Multi-Cloud Free Tier (${p.name})`,
+          `CLOUD_PROVIDER=${selectedProvider}`,
+          `CLOUD_REGION=${region}`,
+          `FREE_TIER_SPEC=${p.spec}`,
+          `TTL_HOURS=${ttlHours}`,
+          "SECRET_KEY=replace-with-secrets-token-urlsafe-48",
+          "FERNET_KEY=replace-with-fernet-generate-key",
+        ].join("\n");
+      }
+
+      const payload = {
+        provider: selectedProvider,
+        region: region,
+        [p.instanceKey]: p.spec,
+        ttl_hours: ttlHours,
+        free_tier_enforced: true,
+        tags: {
+          managed_by: "multicloud-free-tier",
+          ttl_hours: String(ttlHours),
+        },
+      };
+      return JSON.stringify(payload, null, 2);
+    }
+
+    function renderMultiCloudPanel() {
+      const p = PROVIDERS[selectedProvider];
+      document.getElementById("specTitle").textContent = `${p.name} · ${p.spec}`;
+      const statusEl = document.getElementById("specStatus");
+      statusEl.textContent = p.statusText;
+      statusEl.className = p.implemented ? "impl" : "stub";
+      document.getElementById("specVcpu").textContent = p.vcpu;
+      document.getElementById("specRam").textContent = p.ram;
+      document.getElementById("specHours").textContent = p.freeHours;
+      document.getElementById("specEgress").textContent = p.egress;
+      document.getElementById("specNote").textContent = p.note;
+
+      generatedConfigEl.textContent = buildConfigText();
+      copyConfigBtn.textContent = configFormat === "env"
+        ? "Copy .env"
+        : "Copy terraform.tfvars.json";
+    }
+
+    document.getElementById("providerPills").addEventListener("click", (ev) => {
+      const btn = ev.target.closest(".mc-pill");
+      if (!btn) return;
+      selectedProvider = btn.getAttribute("data-provider") || "aws";
+      regionInput.value = PROVIDERS[selectedProvider].defaultRegion;
+      document.querySelectorAll("#providerPills .mc-pill").forEach((pill) => {
+        const active = pill === btn;
+        pill.classList.toggle("active", active);
+        pill.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+      renderMultiCloudPanel();
+    });
+
+    regionInput.addEventListener("input", renderMultiCloudPanel);
+    ttlInput.addEventListener("input", renderMultiCloudPanel);
+
+    document.getElementById("resetRegionBtn").addEventListener("click", () => {
+      regionInput.value = PROVIDERS[selectedProvider].defaultRegion;
+      renderMultiCloudPanel();
+    });
+
+    document.getElementById("tabTfvars").addEventListener("click", () => {
+      configFormat = "tfvars";
+      document.getElementById("tabTfvars").classList.add("active");
+      document.getElementById("tabTfvars").setAttribute("aria-selected", "true");
+      document.getElementById("tabEnv").classList.remove("active");
+      document.getElementById("tabEnv").setAttribute("aria-selected", "false");
+      renderMultiCloudPanel();
+    });
+
+    document.getElementById("tabEnv").addEventListener("click", () => {
+      configFormat = "env";
+      document.getElementById("tabEnv").classList.add("active");
+      document.getElementById("tabEnv").setAttribute("aria-selected", "true");
+      document.getElementById("tabTfvars").classList.remove("active");
+      document.getElementById("tabTfvars").setAttribute("aria-selected", "false");
+      renderMultiCloudPanel();
+    });
+
+    copyConfigBtn.addEventListener("click", async () => {
+      const label = configFormat === "env" ? "Copy .env" : "Copy terraform.tfvars.json";
+      try {
+        await navigator.clipboard.writeText(generatedConfigEl.textContent);
+        copyConfigBtn.textContent = "Copied!";
+      } catch (e) {
+        copyConfigBtn.textContent = "Copy failed - select the text";
+      }
+      setTimeout(() => (copyConfigBtn.textContent = label), 1500);
+    });
+
+    renderMultiCloudPanel();
   </script>
 </body>
 </html>
