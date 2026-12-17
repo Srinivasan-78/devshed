@@ -39,6 +39,8 @@ test("SSRF policy blocks private, loopback, metadata, non-https, and local hosts
     "https://[64:ff9b::127.0.0.1]/",
     "https://224.0.0.1/",
     "https://255.255.255.255/",
+    "https://[fc00::1]/",
+    "https://[fd12:3456:789a::1]/",
   ];
 
   for (const url of blocked) {
@@ -46,8 +48,14 @@ test("SSRF policy blocks private, loopback, metadata, non-https, and local hosts
     assert.equal(res.ok, false, `Expected ${url} to be blocked`);
   }
 
-  const allowed = validateExternalUrl("https://example.com/docs/readme.md");
-  assert.equal(allowed.ok, true);
+  for (const url of [
+    "https://example.com/docs/readme.md",
+    "https://fdic.gov/resources/",
+    "https://fc2.com/",
+  ]) {
+    const allowed = validateExternalUrl(url);
+    assert.equal(allowed.ok, true, `Expected ${url} to be allowed`);
+  }
 });
 
 test("GET /devshed/api/fetch-url and /health-probe reject SSRF targets with 400", async () => {

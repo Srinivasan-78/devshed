@@ -130,8 +130,7 @@ function isBlockedHostname(rawHost) {
     host === "::1" ||
     host === "::" ||
     host.startsWith("fe80:") ||
-    host.startsWith("fc") ||
-    host.startsWith("fd") ||
+    /^f[cd][0-9a-f]{2}:/.test(host) ||
     host.startsWith("64:ff9b:") ||
     host.startsWith("100::") ||
     host.startsWith("2001:db8:")
