@@ -91,6 +91,80 @@
       font-size: 0.78rem;
       color: var(--c-body);
     }
+    .karaoke-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.55rem;
+      margin-bottom: 0.85rem;
+    }
+    .karaoke-meta {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--c-mute);
+    }
+    .karaoke-stage {
+      position: relative;
+      min-height: 210px;
+      border-radius: var(--ds-radius);
+      border: 1px solid var(--c-rule);
+      background: radial-gradient(circle at 30% 20%, rgba(255, 230, 0, 0.08), transparent 55%),
+        linear-gradient(160deg, #11151c 0%, #1b2230 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1.25rem;
+      overflow: hidden;
+      user-select: none;
+    }
+    .karaoke-stage[data-style="minimal"] {
+      align-items: flex-end;
+      padding-bottom: 1.1rem;
+    }
+    .karaoke-caption {
+      text-align: center;
+      line-height: 1.35;
+      max-width: 92%;
+      transition: all 0.15s ease;
+    }
+    .karaoke-stage[data-style="bold"] .karaoke-caption {
+      font-size: 1.45rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
+      color: #f4f6fb;
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85);
+    }
+    .karaoke-stage[data-style="minimal"] .karaoke-caption {
+      font-size: 0.98rem;
+      font-weight: 600;
+      color: #e9edf5;
+      background: rgba(10, 14, 20, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: var(--ds-radius-sm);
+      padding: 0.5rem 0.85rem;
+    }
+    .karaoke-word {
+      display: inline-block;
+      margin: 0 0.18rem;
+      padding: 0.05rem 0.15rem;
+      border-radius: 4px;
+      transition: color 0.08s ease, transform 0.08s ease, background 0.08s ease;
+    }
+    .karaoke-stage[data-style="bold"] .karaoke-word.is-active {
+      color: #111318;
+      background: #ffe600;
+      transform: scale(1.08);
+      text-shadow: none;
+    }
+    .karaoke-stage[data-style="minimal"] .karaoke-word.is-active {
+      color: #ffe600;
+      background: rgba(255, 230, 0, 0.14);
+    }
+    .karaoke-word.is-spoken {
+      opacity: 0.72;
+    }
   </style>
 </head>
 <body>
@@ -190,6 +264,24 @@
       </div>
       <div id="script-status" class="script-status" role="status" aria-live="polite" data-state="note">
         Paste <code>script.json</code> above or click <strong>Load Sample script.json</strong> to validate and estimate.
+      </div>
+    </section>
+
+    <section class="ds-card">
+      <h2>Interactive Karaoke Subtitle Preview</h2>
+      <p style="margin:0 0 0.75rem;color:var(--c-mute);font-size:0.88rem">Simulate word-by-word karaoke timing at 150 WPM from your <code>script.json</code> (or load the sample above) and toggle live between <code>bold</code> and <code>minimal</code> styles.</p>
+      <div class="karaoke-controls">
+        <button id="karaoke-play-btn" class="ds-btn ds-btn-primary" type="button">Play Preview</button>
+        <button id="karaoke-reset-btn" class="ds-btn" type="button">Reset</button>
+        <label class="ds-label" for="karaoke-style-select" style="margin:0 0 0 0.35rem">Style:</label>
+        <select id="karaoke-style-select" class="ds-select" style="width:auto;min-width:150px">
+          <option value="bold" selected>bold (yellow karaoke)</option>
+          <option value="minimal">minimal (lower-third)</option>
+        </select>
+        <span id="karaoke-meta" class="karaoke-meta" aria-live="polite">Chunk 0/0 · Word 0/0</span>
+      </div>
+      <div id="karaoke-stage" class="karaoke-stage" data-style="bold" aria-live="off">
+        <div id="karaoke-caption" class="karaoke-caption">Load or paste <code>script.json</code> and press Play Preview.</div>
       </div>
     </section>
   </main>
@@ -405,15 +497,151 @@
       }
     }
 
-    scriptInput.addEventListener("input", evaluateScriptJson);
+    scriptInput.addEventListener("input", () => {
+      evaluateScriptJson();
+      syncKaraokeFromInput(true);
+    });
     loadSampleBtn.addEventListener("click", () => {
       scriptInput.value = JSON.stringify(SAMPLE_SCRIPT, null, 2);
       evaluateScriptJson();
+      syncKaraokeFromInput(true);
     });
     clearScriptBtn.addEventListener("click", () => {
       scriptInput.value = "";
       evaluateScriptJson();
+      syncKaraokeFromInput(true);
     });
+
+    // Interactive Karaoke Subtitle Preview
+    const karaokePlayBtn = document.getElementById("karaoke-play-btn");
+    const karaokeResetBtn = document.getElementById("karaoke-reset-btn");
+    const karaokeStyleSelect = document.getElementById("karaoke-style-select");
+    const karaokeMeta = document.getElementById("karaoke-meta");
+    const karaokeStage = document.getElementById("karaoke-stage");
+    const karaokeCaption = document.getElementById("karaoke-caption");
+
+    let karaokeChunks = [];
+    let karaokeChunkIdx = 0;
+    let karaokeWordIdx = 0;
+    let karaokeTimer = null;
+
+    function parseKaraokeChunks() {
+      const raw = scriptInput.value.trim();
+      if (!raw) {
+        return SAMPLE_SCRIPT.chunks.map(c => c.text.trim().split(/\s+/).filter(Boolean));
+      }
+      try {
+        const data = JSON.parse(raw);
+        if (!data || !Array.isArray(data.chunks)) return [];
+        return data.chunks
+          .map(c => (c && typeof c.text === "string" ? c.text.trim().split(/\s+/).filter(Boolean) : []))
+          .filter(words => words.length > 0);
+      } catch (_err) {
+        return [];
+      }
+    }
+
+    function stopKaraokeTimer() {
+      if (karaokeTimer !== null) {
+        clearInterval(karaokeTimer);
+        karaokeTimer = null;
+      }
+      karaokePlayBtn.textContent = "Play Preview";
+    }
+
+    function renderKaraokeFrame() {
+      if (!karaokeChunks.length) {
+        karaokeMeta.textContent = "Chunk 0/0 · Word 0/0";
+        karaokeCaption.textContent = "Fix JSON errors above to preview karaoke subtitles.";
+        return;
+      }
+      const words = karaokeChunks[karaokeChunkIdx] || [];
+      const windowSize = 6;
+      const windowStart = Math.floor(karaokeWordIdx / windowSize) * windowSize;
+      const slice = words.slice(windowStart, windowStart + windowSize);
+
+      karaokeCaption.replaceChildren();
+      slice.forEach((word, offset) => {
+        const absIdx = windowStart + offset;
+        const span = document.createElement("span");
+        span.className = "karaoke-word";
+        if (absIdx === karaokeWordIdx) span.classList.add("is-active");
+        else if (absIdx < karaokeWordIdx) span.classList.add("is-spoken");
+        span.textContent = word;
+        karaokeCaption.appendChild(span);
+      });
+
+      const totalWords = karaokeChunks.reduce((acc, ch) => acc + ch.length, 0);
+      const completedWords =
+        karaokeChunks.slice(0, karaokeChunkIdx).reduce((acc, ch) => acc + ch.length, 0) +
+        karaokeWordIdx + 1;
+      karaokeMeta.textContent = `Chunk ${karaokeChunkIdx + 1}/${karaokeChunks.length} · Word ${completedWords}/${totalWords}`;
+    }
+
+    function syncKaraokeFromInput(resetPlayback) {
+      if (resetPlayback) {
+        stopKaraokeTimer();
+        karaokeChunkIdx = 0;
+        karaokeWordIdx = 0;
+      }
+      karaokeChunks = parseKaraokeChunks();
+      renderKaraokeFrame();
+    }
+
+    function stepKaraoke() {
+      if (!karaokeChunks.length) {
+        stopKaraokeTimer();
+        return;
+      }
+      const words = karaokeChunks[karaokeChunkIdx] || [];
+      if (karaokeWordIdx + 1 < words.length) {
+        karaokeWordIdx += 1;
+      } else if (karaokeChunkIdx + 1 < karaokeChunks.length) {
+        karaokeChunkIdx += 1;
+        karaokeWordIdx = 0;
+      } else {
+        stopKaraokeTimer();
+        return;
+      }
+      renderKaraokeFrame();
+    }
+
+    karaokePlayBtn.addEventListener("click", () => {
+      if (karaokeTimer !== null) {
+        stopKaraokeTimer();
+        return;
+      }
+      karaokeChunks = parseKaraokeChunks();
+      if (!karaokeChunks.length) {
+        renderKaraokeFrame();
+        return;
+      }
+      const lastChunk = karaokeChunks[karaokeChunks.length - 1];
+      if (karaokeChunkIdx >= karaokeChunks.length - 1 && karaokeWordIdx >= lastChunk.length - 1) {
+        karaokeChunkIdx = 0;
+        karaokeWordIdx = 0;
+      }
+      renderKaraokeFrame();
+      karaokePlayBtn.textContent = "Pause Preview";
+      karaokeTimer = setInterval(stepKaraoke, 400);
+    });
+
+    karaokeResetBtn.addEventListener("click", () => {
+      syncKaraokeFromInput(true);
+    });
+
+    function applyKaraokeStyle(style) {
+      karaokeStage.dataset.style = style === "minimal" ? "minimal" : "bold";
+      if (karaokeStyleSelect.value !== style) karaokeStyleSelect.value = style;
+      if (captionStyle.value !== style) {
+        captionStyle.value = style;
+        update();
+      }
+    }
+
+    karaokeStyleSelect.addEventListener("change", () => applyKaraokeStyle(karaokeStyleSelect.value));
+    captionStyle.addEventListener("change", () => applyKaraokeStyle(captionStyle.value));
+    syncKaraokeFromInput(true);
   </script>
 </body>
 </html>

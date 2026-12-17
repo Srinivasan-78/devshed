@@ -80,6 +80,76 @@
       font-size: 0.8rem;
       line-height: 1.45;
     }
+    .roi-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.45rem;
+    }
+    .annual-roi-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      font-weight: 700;
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+      border: 1px solid var(--c-probe);
+      color: var(--c-probe);
+      background: var(--c-panel-2);
+    }
+    .savings-chart {
+      margin: 0.75rem 0;
+      padding: 0.75rem 0.85rem;
+      border: 1px solid var(--c-rule);
+      border-radius: var(--ds-radius);
+      background: var(--c-panel-2);
+      display: grid;
+      gap: 0.5rem;
+    }
+    .chart-title {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--c-mute);
+      margin: 0 0 0.15rem;
+    }
+    .chart-row {
+      display: grid;
+      grid-template-columns: 96px 1fr auto;
+      align-items: center;
+      gap: 0.6rem;
+      font-size: 0.78rem;
+    }
+    .chart-cat {
+      font-family: var(--font-mono);
+      color: var(--c-ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .chart-track {
+      height: 10px;
+      border-radius: 999px;
+      background: var(--c-panel);
+      border: 1px solid var(--c-rule);
+      overflow: hidden;
+    }
+    .chart-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--c-probe);
+      transition: width 0.25s ease;
+    }
+    .chart-val {
+      font-family: var(--font-mono);
+      color: var(--c-mute);
+      white-space: nowrap;
+    }
   </style>
 </head>
 <body>
@@ -134,10 +204,17 @@ jobs:
       </section>
 
       <section class="ds-card">
-        <h2>Estimated Monthly ROI</h2>
+        <div class="roi-header">
+          <h2 style="margin:0">Estimated Monthly &amp; Annual ROI</h2>
+          <span id="annual-roi-badge" class="annual-roi-badge" aria-live="polite">$0.00/yr saved</span>
+        </div>
         <p id="roi-summary" aria-live="polite" style="font-size:1rem;font-weight:600;margin:0.25rem 0 0.5rem">
           Click "Analyze Workflow" to calculate savings.
         </p>
+        <div id="savings-chart" class="savings-chart" hidden aria-live="polite"></div>
+        <div class="ds-actions" style="margin:0.5rem 0 0.25rem">
+          <button id="download-md-btn" class="ds-btn" type="button">Download Markdown ROI Report (.md)</button>
+        </div>
         <ul id="findings" class="finding-list" aria-live="polite"></ul>
       </section>
     </div>
@@ -148,6 +225,7 @@ jobs:
         <div class="ds-actions" style="margin:0">
           <button id="copy-opt-btn" class="ds-btn ds-btn-primary" type="button">Copy Optimized YAML</button>
           <button id="download-opt-btn" class="ds-btn" type="button">Download .yml</button>
+          <button id="download-opt-md-btn" class="ds-btn" type="button">Download ROI Report (.md)</button>
           <button id="apply-opt-btn" class="ds-btn" type="button">Apply to Input</button>
           <button id="close-opt-btn" class="ds-btn" type="button">Hide</button>
         </div>
@@ -186,6 +264,10 @@ ci-cost optimize ..</pre>
     const analyzeBtn = document.getElementById("analyze-btn");
     const optimizeBtn = document.getElementById("optimize-btn");
     const roiSummary = document.getElementById("roi-summary");
+    const annualRoiBadge = document.getElementById("annual-roi-badge");
+    const savingsChartEl = document.getElementById("savings-chart");
+    const downloadMdBtn = document.getElementById("download-md-btn");
+    const downloadOptMdBtn = document.getElementById("download-opt-md-btn");
     const findingsEl = document.getElementById("findings");
     const copyCliBtn = document.getElementById("copy-cli-btn");
     const ghRepoInput = document.getElementById("gh-repo-input");
@@ -201,6 +283,8 @@ ci-cost optimize ..</pre>
     const closeOptBtn = document.getElementById("close-opt-btn");
     let lastOptimizedText = "";
     let activeWorkflowFilename = "ci.yml";
+    let lastAnalysisState = { target: "ci.yml", workflowsScanned: 1, items: [] };
+    const SAVINGS_CATEGORIES = ["caching", "triggers", "concurrency", "runner_os", "matrix", "timeout", "security"];
 
     function analyzeYamlText(text) {
       const results = [];
@@ -210,32 +294,32 @@ ci-cost optimize ..</pre>
 
       if (!/concurrency:/i.test(text) || !/cancel-in-progress:\s*true/i.test(text)) {
         const min = 108;
-        results.push({ sev: "HIGH", title: "Missing concurrency cancel-in-progress", min, usd: min * rate, fix: "Add concurrency: { group: ..., cancel-in-progress: true }." });
+        results.push({ cat: "concurrency", sev: "HIGH", title: "Missing concurrency cancel-in-progress", min, usd: min * rate, fix: "Add concurrency: { group: ..., cancel-in-progress: true }." });
       }
       if (/on:\s*(\[?\s*(push|pull_request)|\n[\s\S]*?(push|pull_request):)/i.test(text) && !/paths(-ignore)?:/i.test(text)) {
         const min = 72;
-        results.push({ sev: "MED", title: "Unfiltered push/pull_request triggers", min, usd: min * rate, fix: "Add paths-ignore: ['**.md', 'docs/**'] so README edits skip full CI." });
+        results.push({ cat: "triggers", sev: "MED", title: "Unfiltered push/pull_request triggers", min, usd: min * rate, fix: "Add paths-ignore: ['**.md', 'docs/**'] so README edits skip full CI." });
       }
       if (hasMac) {
-        results.push({ sev: "HIGH", title: "Expensive macos-latest runner without macOS-specific steps", min: 0, usd: 720 * (0.08 - 0.008), fix: "Switch runs-on to ubuntu-latest (10x cheaper)." });
+        results.push({ cat: "runner_os", sev: "HIGH", title: "Expensive macos-latest runner without macOS-specific steps", min: 0, usd: 720 * (0.08 - 0.008), fix: "Switch runs-on to ubuntu-latest (10x cheaper)." });
       } else if (hasWin) {
-        results.push({ sev: "MED", title: "Expensive windows-latest runner without Windows-specific steps", min: 0, usd: 720 * (0.016 - 0.008), fix: "Switch runs-on to ubuntu-latest (2x cheaper)." });
+        results.push({ cat: "runner_os", sev: "MED", title: "Expensive windows-latest runner without Windows-specific steps", min: 0, usd: 720 * (0.016 - 0.008), fix: "Switch runs-on to ubuntu-latest (2x cheaper)." });
       }
       if (/actions\/setup-(node|python|go|java)/i.test(text) && !/cache:/i.test(text) && !/actions\/cache/i.test(text)) {
         const min = 252;
-        results.push({ sev: "HIGH", title: "Missing dependency cache on setup action", min, usd: min * rate, fix: "Enable with.cache (e.g. 'pip' or 'npm')." });
+        results.push({ cat: "caching", sev: "HIGH", title: "Missing dependency cache on setup action", min, usd: min * rate, fix: "Enable with.cache (e.g. 'pip' or 'npm')." });
       }
       if (/docker\/build-push-action/i.test(text) && !/cache-from:/i.test(text)) {
         const min = 324;
-        results.push({ sev: "HIGH", title: "Missing Docker layer cache (type=gha)", min, usd: min * rate, fix: "Set cache-from: type=gha and cache-to: type=gha,mode=max." });
+        results.push({ cat: "caching", sev: "HIGH", title: "Missing Docker layer cache (type=gha)", min, usd: min * rate, fix: "Set cache-from: type=gha and cache-to: type=gha,mode=max." });
       }
       if (!/timeout-minutes:/i.test(text)) {
         const min = 60;
-        results.push({ sev: "LOW", title: "Missing timeout-minutes (defaults to 360m)", min, usd: min * rate, fix: "Set timeout-minutes: 20 on jobs." });
+        results.push({ cat: "timeout", sev: "LOW", title: "Missing timeout-minutes (defaults to 360m)", min, usd: min * rate, fix: "Set timeout-minutes: 20 on jobs." });
       }
       if (/matrix:/i.test(text) && !/fail-fast:\s*true/i.test(text)) {
         const min = 72;
-        results.push({ sev: "MED", title: "Matrix strategy lacks fail-fast: true", min, usd: min * rate, fix: "Set strategy.fail-fast: true (and avoid multi-OS matrices on lint/docs jobs)." });
+        results.push({ cat: "matrix", sev: "MED", title: "Matrix strategy lacks fail-fast: true", min, usd: min * rate, fix: "Set strategy.fail-fast: true (and avoid multi-OS matrices on lint/docs jobs)." });
       }
       const usesMatches = text.match(/uses:\s*([^\s#]+)/gi) || [];
       for (const raw of usesMatches) {
@@ -249,11 +333,11 @@ ci-cost optimize ..</pre>
         const minMajor = { "actions/checkout": 4, "actions/setup-node": 4, "actions/setup-python": 5, "actions/setup-go": 5, "actions/setup-java": 4, "actions/cache": 4, "docker/build-push-action": 5 }[lower];
         const parsedMajor = /^v?(\d+)/i.exec(tag);
         if (/^(main|master|head|latest|dev|develop)$/i.test(tag) || !tag) {
-          results.push({ sev: "MED", title: `Unpinned branch/tag ref: ${ref}`, min: 0, usd: 0, fix: `Pin ${name} to a full 40-char commit SHA.` });
+          results.push({ cat: "security", sev: "MED", title: `Unpinned branch/tag ref: ${ref}`, min: 0, usd: 0, fix: `Pin ${name} to a full 40-char commit SHA.` });
         } else if (isFirstParty && minMajor && parsedMajor && Number(parsedMajor[1]) < minMajor) {
-          results.push({ sev: "MED", title: `Outdated action version: ${ref}`, min: 0, usd: 0, fix: `Upgrade ${name} to @v${minMajor} or pin to a commit SHA.` });
+          results.push({ cat: "security", sev: "MED", title: `Outdated action version: ${ref}`, min: 0, usd: 0, fix: `Upgrade ${name} to @v${minMajor} or pin to a commit SHA.` });
         } else if (!isFirstParty) {
-          results.push({ sev: "MED", title: `Unpinned third-party action: ${ref}`, min: 0, usd: 0, fix: `Pin ${name} to a full 40-char commit SHA instead of @${tag}.` });
+          results.push({ cat: "security", sev: "MED", title: `Unpinned third-party action: ${ref}`, min: 0, usd: 0, fix: `Pin ${name} to a full 40-char commit SHA instead of @${tag}.` });
         }
       }
       return results;
@@ -431,7 +515,137 @@ ci-cost optimize ..</pre>
       return { optimized: outLines.join("\n"), changes: [...new Set(changes)] };
     }
 
+    function computeCategoryBreakdown(items) {
+      const map = {};
+      for (const cat of SAVINGS_CATEGORIES) {
+        map[cat] = { count: 0, min: 0, usd: 0 };
+      }
+      for (const item of items) {
+        const cat = item.cat && map[item.cat] ? item.cat : "caching";
+        map[cat].count += 1;
+        map[cat].min += item.min || 0;
+        map[cat].usd += item.usd || 0;
+      }
+      return SAVINGS_CATEGORIES.map(cat => {
+        const b = map[cat];
+        return {
+          cat,
+          count: b.count,
+          monthlyMin: b.min,
+          monthlyUsd: b.usd,
+          annualHours: (b.min * 12) / 60,
+          annualUsd: b.usd * 12,
+        };
+      });
+    }
+
+    function renderSavingsVisuals(items) {
+      const totalMin = items.reduce((a, b) => a + b.min, 0);
+      const totalUsd = items.reduce((a, b) => a + b.usd, 0);
+      const annualUsd = totalUsd * 12;
+      const annualHours = (totalMin * 12) / 60;
+      annualRoiBadge.textContent = `$${annualUsd.toFixed(2)}/yr saved · ${annualHours.toFixed(1)} hrs/yr`;
+
+      const active = computeCategoryBreakdown(items).filter(c => c.count > 0);
+      savingsChartEl.replaceChildren();
+      if (!active.length) {
+        savingsChartEl.hidden = true;
+        return;
+      }
+
+      const maxUsd = Math.max(...active.map(c => c.monthlyUsd), 0);
+      const title = document.createElement("p");
+      title.className = "chart-title";
+      title.textContent = "Savings Breakdown by Category";
+      savingsChartEl.appendChild(title);
+
+      for (const row of active) {
+        const line = document.createElement("div");
+        line.className = "chart-row";
+
+        const label = document.createElement("span");
+        label.className = "chart-cat";
+        label.textContent = `${row.cat} (${row.count})`;
+
+        const track = document.createElement("div");
+        track.className = "chart-track";
+        const fill = document.createElement("div");
+        fill.className = "chart-fill";
+        const pct = maxUsd > 0 ? Math.max(8, Math.round((row.monthlyUsd / maxUsd) * 100)) : 20;
+        fill.style.width = `${pct}%`;
+        track.appendChild(fill);
+
+        const val = document.createElement("span");
+        val.className = "chart-val";
+        val.textContent = `$${row.annualUsd.toFixed(0)}/yr ($${row.monthlyUsd.toFixed(2)}/mo)`;
+
+        line.append(label, track, val);
+        savingsChartEl.appendChild(line);
+      }
+      savingsChartEl.hidden = false;
+    }
+
+    function buildMarkdownReport(state) {
+      const items = state.items || [];
+      const totalMin = items.reduce((a, b) => a + b.min, 0);
+      const totalUsd = items.reduce((a, b) => a + b.usd, 0);
+      const annualHours = (totalMin * 12) / 60;
+      const annualUsd = totalUsd * 12;
+      const lines = [
+        "## CI Cost Profiler & Auto-Optimizer Report",
+        "",
+        `- **Target:** \`${state.target}\``,
+        `- **Workflows scanned:** ${state.workflowsScanned}`,
+        `- **Findings:** ${items.length}`,
+        `- **Estimated monthly savings:** **~$${totalUsd.toFixed(2)}/mo** (~${totalMin.toFixed(1)} min/mo)`,
+        `- **Estimated annual savings:** **~$${annualUsd.toFixed(2)}/yr** (~${annualHours.toFixed(1)} hours/yr)`,
+        "",
+      ];
+      const active = computeCategoryBreakdown(items).filter(c => c.count > 0);
+      if (active.length) {
+        lines.push(
+          "### Savings Breakdown by Category",
+          "",
+          "| Category | Findings | Monthly Savings | Annualized Savings |",
+          "| --- | --- | --- | --- |",
+          ...active.map(
+            c => `| \`${c.cat}\` | ${c.count} | ~$${c.monthlyUsd.toFixed(2)}/mo (${c.monthlyMin.toFixed(0)}m) | ~$${c.annualUsd.toFixed(2)}/yr (${c.annualHours.toFixed(1)}h) |`
+          ),
+          ""
+        );
+      }
+      if (!items.length) {
+        lines.push("All scanned workflows are optimized.");
+        return lines.join("\n");
+      }
+      lines.push(
+        "| Severity | Workflow | Category | Issue | Est. Savings/mo |",
+        "| --- | --- | --- | --- | --- |",
+        ...items.map(
+          item => `| ${item.sev} | \`${item.workflow || state.target}\` | \`${item.cat || "caching"}\` | ${item.title} | ~$${item.usd.toFixed(2)} (${item.min.toFixed(0)}m) |`
+        )
+      );
+      return lines.join("\n");
+    }
+
+    function downloadMarkdownReport() {
+      const md = buildMarkdownReport(lastAnalysisState);
+      const safeName = (lastAnalysisState.target || "ci-cost")
+        .replace(/[^A-Za-z0-9._-]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "ci-cost";
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${safeName}-roi-report.md`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
     function renderFindingsList(items, summaryText, emptyText) {
+      renderSavingsVisuals(items);
       findingsEl.replaceChildren();
       if (!items.length) {
         roiSummary.textContent = emptyText;
@@ -465,6 +679,7 @@ ci-cost optimize ..</pre>
       const items = analyzeYamlText(wfInput.value || "");
       const totalMin = items.reduce((a, b) => a + b.min, 0);
       const totalUsd = items.reduce((a, b) => a + b.usd, 0);
+      lastAnalysisState = { target: activeWorkflowFilename || "ci.yml", workflowsScanned: 1, items };
       renderFindingsList(
         items,
         `Estimated savings: ~$${totalUsd.toFixed(2)}/mo (~${totalMin} min/mo) across ${items.length} findings`,
@@ -520,6 +735,7 @@ ci-cost optimize ..</pre>
         }
         const totalMin = allItems.reduce((a, b) => a + b.min, 0);
         const totalUsd = allItems.reduce((a, b) => a + b.usd, 0);
+        lastAnalysisState = { target: repo, workflowsScanned: downloaded.length, items: allItems };
         ghScanStatus.textContent = `Scanned ${downloaded.length} workflow(s) in ${repo}.`;
         renderFindingsList(
           allItems,
@@ -595,6 +811,9 @@ ci-cost optimize ..</pre>
       a.remove();
       URL.revokeObjectURL(url);
     });
+
+    downloadMdBtn.addEventListener("click", downloadMarkdownReport);
+    downloadOptMdBtn.addEventListener("click", downloadMarkdownReport);
 
     analyzeBtn.addEventListener("click", renderAnalysis);
     renderAnalysis();
