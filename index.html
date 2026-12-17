@@ -137,6 +137,53 @@
       gap: 1rem;
     }
 
+    .recent-tools {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.45rem;
+      margin-top: 1rem;
+    }
+    .recent-tools[hidden] { display: none; }
+    .recent-label {
+      font-size: 0.75rem;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--c-mute);
+      margin-right: 0.2rem;
+    }
+    .recent-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      min-height: 2.1rem;
+      padding: 0 0.85rem;
+      border-radius: var(--ds-pill);
+      border: 1px solid var(--c-rule-strong);
+      background: var(--c-panel);
+      color: var(--c-body);
+      font-family: var(--font-sans);
+      font-size: 0.8125rem;
+      font-weight: 550;
+      cursor: pointer;
+      transition: border-color 140ms var(--ease-cx), background 140ms var(--ease-cx);
+    }
+    .recent-pill:hover {
+      border-color: var(--c-signal);
+      background: var(--c-panel-2);
+    }
+    .recent-pill.is-primary {
+      border-color: var(--c-signal);
+      background: var(--c-signal-wash);
+    }
+    .recent-pill-tag {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      color: var(--c-mute);
+      text-transform: uppercase;
+    }
+
     .launcher-card {
       background: var(--c-panel);
       border: 1px solid var(--c-rule);
@@ -243,6 +290,7 @@
         <p class="ds-eyebrow">DevShed Workbench · 07 Tools</p>
         <h2 class="ds-title">Seven utilities under one roof.</h2>
         <p class="ds-lede">Run browser-native document and deployment tools directly in this tab, or inspect Docker, Python, and GitOps workbenches from one unified suite.</p>
+        <div id="recent-tools" class="recent-tools" hidden aria-label="Recent tools"></div>
       </div>
 
       <div class="launcher-grid">
@@ -353,7 +401,7 @@
     </div>
     <ul id="cmd-results" class="cmd-results" role="listbox" aria-label="Commands"></ul>
     <div class="cmd-foot">
-      <span><kbd>↑</kbd> <kbd>↓</kbd> navigate · <kbd>Enter</kbd> select</span>
+      <span><kbd>↑</kbd> <kbd>↓</kbd> navigate · <kbd>Enter</kbd> select · <kbd>0</kbd>–<kbd>7</kbd> jump · <kbd>t</kbd> theme</span>
       <span><kbd>Esc</kbd> close</span>
     </div>
   </dialog>
@@ -369,8 +417,11 @@
       cicost: { label: "07 // CI Cost Profiler & Optimizer", path: "./panels/ci-cost.html" }
     };
 
+    const TOOL_KEYS = ["home", "pdf", "doc2md", "deploy", "multicloud", "brainrot", "minecraft", "cicost"];
     const LAST_TOOL_KEY = "devshed-last-tool";
+    const RECENT_TOOLS_KEY = "devshed-recent-tools";
     const launcher = document.getElementById("launcher");
+    const recentToolsEl = document.getElementById("recent-tools");
     const workspace = document.getElementById("workspace");
     const frame = document.getElementById("tool-frame");
     const activeLabel = document.getElementById("active-label");
@@ -401,7 +452,61 @@
     function saveLastTool(key) {
       try {
         localStorage.setItem(LAST_TOOL_KEY, key);
+        const existing = readRecentTools().filter(k => k !== key);
+        localStorage.setItem(RECENT_TOOLS_KEY, JSON.stringify([key, ...existing].slice(0, 3)));
       } catch (e) {}
+    }
+
+    function readRecentTools() {
+      const list = [];
+      const last = readLastTool();
+      if (last) list.push(last);
+      try {
+        const raw = localStorage.getItem(RECENT_TOOLS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            parsed.forEach(k => {
+              if (typeof k === "string" && Object.hasOwn(TOOLS, k) && !list.includes(k)) {
+                list.push(k);
+              }
+            });
+          }
+        }
+      } catch (e) {}
+      return list.slice(0, 3);
+    }
+
+    function renderRecentTools() {
+      if (!recentToolsEl) return;
+      const recent = readRecentTools();
+      recentToolsEl.innerHTML = "";
+      if (recent.length === 0) {
+        recentToolsEl.hidden = true;
+        return;
+      }
+      const label = document.createElement("span");
+      label.className = "recent-label";
+      label.textContent = "Recent";
+      recentToolsEl.appendChild(label);
+
+      recent.forEach((key, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "recent-pill" + (idx === 0 ? " is-primary" : "");
+        if (idx === 0) {
+          const tag = document.createElement("span");
+          tag.className = "recent-pill-tag";
+          tag.textContent = "Resume";
+          btn.appendChild(tag);
+        }
+        const name = document.createElement("span");
+        name.textContent = TOOLS[key].label.replace(" // ", " ");
+        btn.appendChild(name);
+        btn.addEventListener("click", () => { location.hash = key; });
+        recentToolsEl.appendChild(btn);
+      });
+      recentToolsEl.hidden = false;
     }
 
     themeToggleBtn.addEventListener("click", () => {
@@ -429,6 +534,7 @@
         launcher.style.display = "block";
         frame.src = "about:blank";
         history.replaceState(null, "", "#");
+        renderRecentTools();
         return;
       }
       const tool = TOOLS[targetKey];
@@ -624,8 +730,57 @@
         e.preventDefault();
         if (cmdPalette.open) cmdPalette.close();
         else openPalette(document.activeElement);
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (cmdPalette.open || document.querySelector("dialog[open]")) return;
+      const target = e.target;
+      const tag = target && target.tagName ? target.tagName.toLowerCase() : "";
+      if (tag === "input" || tag === "textarea" || tag === "select" || (target && target.isContentEditable)) return;
+
+      if (e.key >= "0" && e.key <= "7") {
+        const toolKey = TOOL_KEYS[Number(e.key)];
+        if (toolKey) {
+          e.preventDefault();
+          if (location.hash === "#" + toolKey || (toolKey === "home" && (location.hash === "" || location.hash === "#"))) {
+            selectTool(toolKey);
+          } else {
+            location.hash = toolKey;
+          }
+        }
+        return;
+      }
+      if (e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        if (window.DevShedTheme) {
+          window.DevShedTheme.toggleTheme();
+          if (window.DevShedToast) {
+            window.DevShedToast.show("Theme: " + (window.DevShedTheme.isRenderedDark() ? "Dark" : "Light"), "info");
+          }
+        }
       }
     });
+
+    if (typeof BroadcastChannel === "function") {
+      try {
+        const handoffChannel = new BroadcastChannel("devshed-handoff");
+        handoffChannel.addEventListener("message", (e) => {
+          const data = e && e.data;
+          if (!data || data.type !== "devshed-open-tool" || typeof data.tool !== "string") return;
+          const target = data.tool === "home" || Object.hasOwn(TOOLS, data.tool) ? data.tool : null;
+          if (!target) return;
+          if (location.hash === "#" + target || (target === "home" && (location.hash === "" || location.hash === "#"))) {
+            selectTool(target);
+          } else {
+            location.hash = target;
+          }
+          if (window.DevShedToast) {
+            const label = target === "home" ? "00 // Home Launcher" : TOOLS[target].label;
+            window.DevShedToast.show("Switched to " + label, "info");
+          }
+        });
+      } catch (e) {}
+    }
 
     // Clicks set the hash so each tool gets a history entry; hashchange does the switching.
     tabs.forEach(t => t.addEventListener("click", () => { location.hash = t.dataset.tool; }));
@@ -635,6 +790,7 @@
       selectTool(Object.hasOwn(TOOLS, key) ? key : "home");
     });
 
+    renderRecentTools();
     const initial = location.hash.replace("#", "");
     if (Object.hasOwn(TOOLS, initial)) {
       selectTool(initial);

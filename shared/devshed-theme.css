@@ -417,7 +417,7 @@ html.in-shell .ds-standalone-only { display: none !important; }
 :root:has(> head > meta[name="color-scheme"][content="light"]) .theme-opt-dark { display: none; }
 
 @media (forced-colors: active) {
-  .ds-card, .ds-btn, .ds-pre, .table-wrapper, .cmd-palette, .cmd-trigger { border: 1px solid ButtonBorder; }
+  .ds-card, .ds-btn, .ds-pre, .table-wrapper, .cmd-palette, .cmd-trigger, .ds-toast { border: 1px solid ButtonBorder; }
   .ds-btn-primary, .cmd-item.is-active { background: Highlight; color: HighlightText; }
 }
 
@@ -614,9 +614,10 @@ dialog::backdrop {
 
 .cmd-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.4rem 0.75rem;
   padding: 0.5rem 0.9rem;
   border-top: 1px solid var(--c-rule);
   background: var(--c-ground);
@@ -635,4 +636,105 @@ dialog::backdrop {
 
 @media (max-width: 560px) {
   .cmd-trigger kbd { display: none; }
+}
+
+/* ==========================================================================
+   Toast Notification Stack (window.DevShedToast)
+   ========================================================================== */
+
+.ds-toast-stack {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.5rem;
+  max-width: min(24rem, calc(100vw - 2rem));
+  pointer-events: none;
+}
+
+.ds-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: var(--ds-radius-sm);
+  border: 1px solid var(--c-rule-strong);
+  background: var(--c-panel);
+  color: var(--c-body);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.4;
+  animation: ds-toast-in 180ms var(--ease-cx) both;
+}
+
+.ds-toast::before {
+  content: "";
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: var(--ds-pill);
+  background: var(--c-signal);
+}
+
+.ds-toast-ok {
+  border-color: var(--c-probe);
+  background: var(--c-probe-wash);
+}
+.ds-toast-ok::before {
+  background: var(--c-probe);
+}
+
+.ds-toast-error {
+  border-color: var(--c-alarm);
+  background: var(--c-alarm-wash);
+}
+.ds-toast-error::before {
+  background: var(--c-alarm);
+}
+
+.ds-toast-msg {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.ds-toast-close {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--c-mute);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.ds-toast-close:hover {
+  color: var(--c-body);
+  background: var(--c-panel-2);
+}
+
+.ds-toast.is-leaving {
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 150ms var(--ease-cx), transform 150ms var(--ease-cx);
+}
+
+@keyframes ds-toast-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-toast { animation: none; }
+  .ds-toast.is-leaving { transform: none; transition: none; }
 }
