@@ -41,6 +41,51 @@ def test_pack_empty_and_non_positive_budget():
     assert research.pack(["hello"], -50) == []
 
 
+def test_input_file_local_packing_skips_wikipedia(tmp_path, monkeypatch):
+    research = importlib.import_module("research")
+    notes = tmp_path / "notes.md"
+    notes.write_text(
+        "# Intro\n\n" + ("alpha " * 300) + "\n\n# Deep Dive\n\n" + ("beta " * 300),
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("INPUT_FILE", str(notes))
+    monkeypatch.delenv("TOPIC", raising=False)
+    monkeypatch.setattr(research.sys, "argv", ["research.py"])
+    monkeypatch.setattr(
+        research,
+        "wiki_search",
+        lambda *_a, **_kw: pytest.fail("wiki_search should not be called for INPUT_FILE"),
+    )
+
+    research.main()
+
+    out = tmp_path / "build" / "research.txt"
+    assert out.exists()
+    content = out.read_text(encoding="utf-8")
+    assert "# Intro" in content
+    assert "# Deep Dive" in content
+    assert len(content) <= research.CHAR_BUDGET
+
+
+def test_input_file_cli_arg_respects_budget(tmp_path, monkeypatch):
+    research = importlib.import_module("research")
+    notes = tmp_path / "long.txt"
+    notes.write_text(("paragraph one " * 800) + "\n\n" + ("paragraph two " * 800), encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("INPUT_FILE", raising=False)
+    monkeypatch.setattr(research.sys, "argv", ["research.py", "--input-file", str(notes)])
+
+    research.main()
+
+    content = (tmp_path / "build" / "research.txt").read_text(encoding="utf-8")
+    assert len(content) <= research.CHAR_BUDGET
+    assert "paragraph one" in content
+    assert "paragraph two" in content
+
+
 def test_wiki_get_retries_on_429_5xx_and_timeout(monkeypatch):
     research = importlib.import_module("research")
     monkeypatch.setattr(research.time, "sleep", lambda _s: None)
@@ -241,6 +286,23 @@ def test_build_ass_writes_karaoke_dialogue(tmp_path):
     content = out.read_text(encoding="utf-8")
     assert "Dialogue: 0,0:00:00.25,0:00:01.25,Default,,0,0,0,," in content
     assert r"{\k40}Hello{\k10} {\k50}world!" in content
+
+
+def test_caption_style_presets_and_minimal_ass_header(tmp_path, monkeypatch):
+    assemble = importlib.import_module("assemble")
+    bold_header = assemble.get_ass_header("bold")
+    assert "DejaVu Sans,78," in bold_header
+    assert ",320,1" in bold_header
+
+    monkeypatch.setenv("CAPTION_STYLE", "minimal")
+    out = tmp_path / "minimal.ass"
+    assemble.build_ass([{"text": "Hi", "offset_s": 0.0, "duration_s": 0.3}], str(out))
+    content = out.read_text(encoding="utf-8")
+    assert "DejaVu Sans,52," in content
+    assert ",160,1" in content
+
+    with pytest.raises(ValueError, match="Unknown CAPTION_STYLE"):
+        assemble.get_ass_header("neon")
 
 
 def test_ffmpeg_filter_escape():

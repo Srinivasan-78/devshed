@@ -31,20 +31,45 @@ FFMPEG_TIMEOUT = int(os.environ.get("FFMPEG_TIMEOUT") or 300)
 LEAD_IN = 0.25
 TAIL = 0.35
 
-ASS_HEADER = """[Script Info]
-ScriptType: v4.00+
-PlayResX: 1080
-PlayResY: 1920
-WrapStyle: 0
-ScaledBorderAndShadow: yes
+CAPTION_STYLES = {
+    "bold": (
+        "Style: Default,DejaVu Sans,78,&H0000E5FF,&H00FFFFFF,&H00000000,&H00000000,"
+        "-1,0,0,0,100,100,0,0,1,6,3,2,60,60,320,1"
+    ),
+    "minimal": (
+        "Style: Default,DejaVu Sans,52,&H00FFFFFF,&H00B0B0B0,&H00000000,&H80000000,"
+        "0,0,0,0,100,100,0,0,1,3,1,2,60,60,160,1"
+    ),
+}
 
-[V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,DejaVu Sans,78,&H0000E5FF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,6,3,2,60,60,320,1
 
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-"""
+def get_ass_header(caption_style=None):
+    """Return the ASS script header for the requested CAPTION_STYLE preset."""
+    style_name = (
+        caption_style if caption_style is not None else os.environ.get("CAPTION_STYLE") or "bold"
+    ).strip().lower()
+    if style_name not in CAPTION_STYLES:
+        raise ValueError(
+            f"Unknown CAPTION_STYLE={style_name!r}; expected one of {sorted(CAPTION_STYLES)}"
+        )
+    return (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "PlayResX: 1080\n"
+        "PlayResY: 1920\n"
+        "WrapStyle: 0\n"
+        "ScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"{CAPTION_STYLES[style_name]}\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+
+
+ASS_HEADER = get_ass_header("bold")
 
 
 def run(cmd, timeout=FFMPEG_TIMEOUT):
@@ -141,7 +166,7 @@ def ass_escape(text):
     )
 
 
-def build_ass(boundaries, path, offset=0.0):
+def build_ass(boundaries, path, offset=0.0, caption_style=None):
     """Word-level karaoke captions: each word fills in as it is spoken.
 
     \\k durations run back to back from the line's Start time, so the pauses
@@ -149,7 +174,7 @@ def build_ass(boundaries, path, offset=0.0):
     ahead of the voice and the drift compounds across the line. The gap before
     each word is charged to the space that precedes it.
     """
-    lines = [ASS_HEADER]
+    lines = [get_ass_header(caption_style)]
     for i in range(0, len(boundaries), WORDS_PER_LINE):
         group = boundaries[i:i + WORDS_PER_LINE]
         start = group[0]["offset_s"] + offset
@@ -283,6 +308,12 @@ def plan_videos(durations):
 
 
 def main():
+    try:
+        get_ass_header()
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        sys.exit(1)
+
     with open(f"{BUILD_DIR}/script.json", encoding="utf-8") as f:
         data = json.load(f)
     n_chunks = len(data["chunks"])
