@@ -48,9 +48,11 @@ test("browser-pdf-tools/app.js has bulletproof downloads, worker fallback, and d
   const code = readRel("browser-pdf-tools/app.js");
   assert.doesNotThrow(() => new vm.Script(code, { filename: "browser-pdf-tools/app.js" }));
 
-  // Detached <a> fix in showResult
-  assert.match(code, /document\.body\.appendChild\(a\)/);
-  assert.match(code, /a\.rel\s*=\s*['"]noopener['"]/);
+  // Native <a download> in index.html + direct href/download assignment in showResult
+  const html = readRel("browser-pdf-tools/index.html");
+  assert.match(html, /<a[^>]*id="downloadBtn"[^>]*download/);
+  assert.match(code, /dl\.href\s*=\s*url/);
+  assert.match(code, /dl\.download\s*=\s*filename/);
   assert.match(code, /setTimeout\(\(\)\s*=>\s*URL\.revokeObjectURL/);
 
   // PDF.js worker fallback
@@ -103,9 +105,10 @@ test("doc2md-action/site/app.js guards CDN globals and self-healing allowlists s
   assert.match(shd, /const statusClass = \["success", "rollback", "failed"\]\.includes\(status\) \? status : "unknown"/);
 });
 
-test("cloudflare/_headers CSP permits blob workers and same-origin framing", () => {
+test("cloudflare/_headers CSP permits blob workers, blob frame downloads, and same-origin framing", () => {
   const headers = readRel("cloudflare/_headers");
   assert.match(headers, /worker-src[^;\n]*blob:/);
+  assert.match(headers, /frame-src[^;\n]*blob:/);
   assert.match(headers, /script-src[^;\n]*blob:/);
   assert.match(headers, /frame-ancestors\s+'self'/);
 });

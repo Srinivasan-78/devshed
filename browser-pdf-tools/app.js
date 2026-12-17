@@ -1993,20 +1993,12 @@ function showResult(bytes, filename, mime){
   const blob = new Blob([bytes], {type:mime});
   const url = URL.createObjectURL(blob);
   state.lastBlobUrl = url;
-  $('resultText').textContent = `Your file is ready: ${filename}`;
+  const kb = (blob.size / 1024).toFixed(1);
+  $('resultText').textContent = `Your file is ready: ${filename} (${kb} KB)`;
   const dl = $('downloadBtn');
-  dl.onclick = ()=>{
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.rel = 'noopener';
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => {
-      if (a.isConnected) a.remove();
-    }, 100);
-  };
+  dl.href = url;
+  dl.download = filename;
+  dl.onclick = null;
   showScreen('screen-result');
 }
 
