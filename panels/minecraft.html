@@ -81,6 +81,47 @@
       color: var(--c-body);
     }
     .props-validation-list li + li { margin-top: 0.2rem; }
+    .score-card {
+      margin: 0 0 0.75rem;
+      padding: 0.65rem 0.85rem;
+      border: 1px solid var(--c-rule);
+      border-radius: var(--ds-radius-sm);
+      background: var(--c-panel-2);
+    }
+    .score-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 0.5rem;
+      margin-bottom: 0.4rem;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+    }
+    .score-track {
+      height: 8px;
+      width: 100%;
+      border-radius: 999px;
+      background: var(--c-rule);
+      overflow: hidden;
+    }
+    .score-fill {
+      height: 100%;
+      width: 0%;
+      transition: width 0.25s ease;
+      background: var(--c-probe);
+    }
+    .score-fill[data-tier="mid"] { background: var(--c-signal); }
+    .score-fill[data-tier="low"] { background: var(--c-alarm); }
+    .preset-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 0.85rem;
+    }
+    .preset-btn[aria-pressed="true"] {
+      border-color: var(--c-signal);
+      color: var(--c-body);
+    }
   </style>
 </head>
 <body>
@@ -113,12 +154,39 @@
       </div>
       <div role="tabpanel" id="config-panel" aria-labelledby="tab-server-properties" tabindex="0">
         <p id="uuid-warn" role="status" aria-live="polite" style="display:none;margin:0 0 0.6rem;color:var(--c-alarm);font-family:var(--font-mono);font-size:0.8rem">⚠ Placeholder UUID 00000000-0000-0000-0000-000000000000 detected — sync-config.sh will block deploy until replaced.</p>
+        <div id="score-card" class="score-card" hidden>
+          <div class="score-header">
+            <span>Security &amp; Config Score</span>
+            <strong id="score-value">— / 100</strong>
+          </div>
+          <div class="score-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="score-track">
+            <div id="score-fill" class="score-fill"></div>
+          </div>
+        </div>
         <div id="props-validation" class="props-validation" role="status" aria-live="polite" hidden></div>
         <pre id="props" class="ds-pre">Loading server.properties...</pre>
       </div>
       <div class="ds-actions">
         <a class="ds-btn ds-btn-primary" href="https://github.com/Srinivasan-78/devshed/tree/main/minecraft-server-gitops/config" target="_blank" rel="noopener">Edit Configs on GitHub ↗</a>
         <a class="ds-btn" href="https://github.com/Srinivasan-78/devshed/tree/main/minecraft-server-gitops/scripts" target="_blank" rel="noopener">View Server Scripts ↗</a>
+      </div>
+    </section>
+
+    <section class="ds-card">
+      <h2>One-Click Safe Preset Profiles</h2>
+      <p style="margin:0 0 0.75rem;color:var(--c-mute);font-size:0.88rem">Preview and copy hardened <code>server.properties</code> baselines with <code>online-mode=true</code>, enforced whitelist, RCON disabled, and spawn protection enabled.</p>
+      <div class="preset-row" role="group" aria-label="Hardened server.properties presets">
+        <button type="button" class="ds-btn preset-btn" data-preset="survival" aria-pressed="true">Survival SMP</button>
+        <button type="button" class="ds-btn preset-btn" data-preset="creative" aria-pressed="false">Creative Sandbox</button>
+        <button type="button" class="ds-btn preset-btn" data-preset="hardcore" aria-pressed="false">Hardcore</button>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;font-family:var(--font-mono);font-size:0.78rem;color:var(--c-mute)">
+        <span id="preset-summary">Survival SMP — balanced multiplayer survival</span>
+        <span id="preset-score">Score: 100 / 100</span>
+      </div>
+      <pre id="preset-preview" class="ds-pre"></pre>
+      <div class="ds-actions">
+        <button id="copy-preset-btn" class="ds-btn ds-btn-primary" type="button">Copy Preset</button>
       </div>
     </section>
   </main>
@@ -130,6 +198,10 @@
     const propsEl = document.getElementById("props");
     const uuidWarn = document.getElementById("uuid-warn");
     const propsValidation = document.getElementById("props-validation");
+    const scoreCard = document.getElementById("score-card");
+    const scoreValue = document.getElementById("score-value");
+    const scoreTrack = document.getElementById("score-track");
+    const scoreFill = document.getElementById("score-fill");
     const configPanel = document.getElementById("config-panel");
     const tablist = document.querySelector('[role="tablist"]');
     const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
@@ -150,8 +222,43 @@
       return map;
     }
 
+    function scoreServerProperties(props) {
+      let score = 100;
+      if (props["online-mode"] !== "true") score -= 35;
+      if (props["enable-rcon"] === "true") score -= 20;
+      if (props["white-list"] !== "true") score -= 15;
+      else if (props["enforce-whitelist"] !== "true") score -= 10;
+
+      const maxPlayersRaw = props["max-players"];
+      const maxPlayers = Number(maxPlayersRaw);
+      if (maxPlayersRaw === undefined || !Number.isInteger(maxPlayers) || maxPlayers < 1) {
+        score -= 15;
+      } else if (maxPlayers > 100) {
+        score -= 5;
+      }
+
+      const spawnProtRaw = props["spawn-protection"];
+      if (spawnProtRaw !== undefined) {
+        const spawnProt = Number(spawnProtRaw);
+        if (!Number.isInteger(spawnProt) || spawnProt < 0) score -= 10;
+        else if (spawnProt === 0) score -= 5;
+      }
+
+      if (props["allow-flight"] === "true") score -= 5;
+      return Math.max(0, Math.min(100, score));
+    }
+
     function validateServerProperties(text) {
       const props = parseServerProperties(text);
+      const score = scoreServerProperties(props);
+      const tier = score >= 85 ? "high" : score >= 60 ? "mid" : "low";
+      const label = score >= 85 ? "Hardened" : score >= 60 ? "Moderate" : "At Risk";
+      scoreValue.textContent = `${score} / 100 (${label})`;
+      scoreTrack.setAttribute("aria-valuenow", String(score));
+      scoreFill.style.width = `${score}%`;
+      scoreFill.dataset.tier = tier;
+      scoreCard.hidden = false;
+
       const findings = [];
 
       if (props["online-mode"] !== "true") {
@@ -257,6 +364,7 @@
       });
       propsEl.textContent = `Loading ${filename}...`;
       uuidWarn.style.display = "none";
+      scoreCard.hidden = true;
       propsValidation.hidden = true;
       propsValidation.replaceChildren();
       try {
@@ -294,6 +402,107 @@
     });
 
     loadConfig("server.properties");
+
+    const PRESETS = {
+      survival: {
+        summary: "Survival SMP — balanced multiplayer survival",
+        body: [
+          "motd=DevShed Survival SMP",
+          "server-port=25565",
+          "gamemode=survival",
+          "difficulty=normal",
+          "hardcore=false",
+          "online-mode=true",
+          "white-list=true",
+          "enforce-whitelist=true",
+          "max-players=20",
+          "view-distance=10",
+          "simulation-distance=8",
+          "spawn-protection=16",
+          "enable-command-block=false",
+          "allow-flight=false",
+          "pvp=true",
+          "enable-rcon=false",
+          "sync-chunk-writes=true"
+        ].join("\n")
+      },
+      creative: {
+        summary: "Creative Sandbox — protected build world",
+        body: [
+          "motd=DevShed Creative Sandbox",
+          "server-port=25565",
+          "gamemode=creative",
+          "difficulty=peaceful",
+          "hardcore=false",
+          "online-mode=true",
+          "white-list=true",
+          "enforce-whitelist=true",
+          "max-players=12",
+          "view-distance=12",
+          "simulation-distance=8",
+          "spawn-protection=16",
+          "enable-command-block=true",
+          "allow-flight=false",
+          "pvp=false",
+          "enable-rcon=false",
+          "sync-chunk-writes=true"
+        ].join("\n")
+      },
+      hardcore: {
+        summary: "Hardcore — permadeath survival challenge",
+        body: [
+          "motd=DevShed Hardcore Challenge",
+          "server-port=25565",
+          "gamemode=survival",
+          "difficulty=hard",
+          "hardcore=true",
+          "online-mode=true",
+          "white-list=true",
+          "enforce-whitelist=true",
+          "max-players=10",
+          "view-distance=10",
+          "simulation-distance=8",
+          "spawn-protection=16",
+          "enable-command-block=false",
+          "allow-flight=false",
+          "pvp=true",
+          "enable-rcon=false",
+          "sync-chunk-writes=true"
+        ].join("\n")
+      }
+    };
+
+    const presetButtons = Array.from(document.querySelectorAll(".preset-btn"));
+    const presetSummary = document.getElementById("preset-summary");
+    const presetScore = document.getElementById("preset-score");
+    const presetPreview = document.getElementById("preset-preview");
+    const copyPresetBtn = document.getElementById("copy-preset-btn");
+
+    function selectPreset(key) {
+      const preset = PRESETS[key];
+      if (!preset) return;
+      presetButtons.forEach(btn => {
+        btn.setAttribute("aria-pressed", String(btn.dataset.preset === key));
+      });
+      presetSummary.textContent = preset.summary;
+      presetPreview.textContent = preset.body;
+      const sc = scoreServerProperties(parseServerProperties(preset.body));
+      presetScore.textContent = `Score: ${sc} / 100`;
+    }
+
+    presetButtons.forEach(btn => {
+      btn.addEventListener("click", () => selectPreset(btn.dataset.preset));
+    });
+    copyPresetBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(presetPreview.textContent);
+        copyPresetBtn.textContent = "Copied!";
+      } catch (e) {
+        copyPresetBtn.textContent = "Copy failed - select the text";
+      }
+      setTimeout(() => (copyPresetBtn.textContent = "Copy Preset"), 1500);
+    });
+    selectPreset("survival");
   </script>
 </body>
 </html>

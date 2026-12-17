@@ -56,8 +56,14 @@ if service_active; then
 fi
 
 tmp_archive="$(mktemp "$MC_BACKUP_DIR/.world-$stamp.tar.gz.XXXXXX")"
-log "Archiving world data to $archive"
-tar -czf "$tmp_archive" -C "$MC_ROOT" "${worlds[@]}"
+tar_excludes=(--exclude='*/logs' --exclude='*/crash-reports' --exclude='logs' --exclude='crash-reports')
+if command -v pigz >/dev/null 2>&1; then
+  log "Archiving world data to $archive (parallel pigz compression)"
+  tar "${tar_excludes[@]}" -I pigz -cf "$tmp_archive" -C "$MC_ROOT" "${worlds[@]}"
+else
+  log "Archiving world data to $archive (gzip compression)"
+  tar "${tar_excludes[@]}" -czf "$tmp_archive" -C "$MC_ROOT" "${worlds[@]}"
+fi
 log "Verifying archive integrity"
 tar -tzf "$tmp_archive" >/dev/null
 chown "$MC_USER:$MC_USER" "$tmp_archive"
