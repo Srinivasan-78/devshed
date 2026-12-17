@@ -17,6 +17,7 @@ RUNNER_RATES_USD: dict[str, float] = {
 # Approximate monthly baseline assumptions when live run metrics are not supplied.
 DEFAULT_RUNS_PER_MONTH = 120
 DEFAULT_AVG_JOB_MINUTES = 6.0
+CO2_GRAMS_PER_RUNNER_MIN = 0.4
 
 
 class Severity(str, Enum):
@@ -157,6 +158,10 @@ class RepoReport:
         return round(self.total_monthly_dollars_saved * 12.0, 2)
 
     @property
+    def total_annual_co2_kg_saved(self) -> float:
+        return round((self.total_monthly_minutes_saved * 12.0 * CO2_GRAMS_PER_RUNNER_MIN) / 1000.0, 2)
+
+    @property
     def savings_by_category(self) -> dict[str, dict[str, float | int]]:
         """Aggregate findings count, monthly savings, and annualized savings by category."""
         totals: dict[str, dict[str, float]] = {
@@ -198,6 +203,7 @@ class RepoReport:
             "estimated_monthly_dollars_saved": self.total_monthly_dollars_saved,
             "estimated_annual_hours_saved": self.total_annual_hours_saved,
             "estimated_annual_dollars_saved": self.total_annual_dollars_saved,
+            "total_annual_co2_kg_saved": self.total_annual_co2_kg_saved,
             "savings_by_category": self.savings_by_category,
             "findings": [f.to_dict() for f in self.findings],
             "profile": asdict(self.profile) if self.profile else None,

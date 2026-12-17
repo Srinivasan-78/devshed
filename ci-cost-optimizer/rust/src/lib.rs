@@ -16,6 +16,7 @@ pub const MACOS_RATE_USD: f64 = 0.080;
 const DEFAULT_RUNS_PER_MONTH: f64 = 120.0;
 const DEFAULT_AVG_JOB_MINUTES: f64 = 6.0;
 const DEFAULT_TIMEOUT_MINUTES: i64 = 20;
+const CO2_GRAMS_PER_RUNNER_MIN: f64 = 0.4;
 
 const MACOS_SIGNALS: &[&str] = &[
     "xcode",
@@ -162,6 +163,7 @@ pub struct RepoReport {
     pub estimated_monthly_dollars_saved: f64,
     pub estimated_annual_hours_saved: f64,
     pub estimated_annual_dollars_saved: f64,
+    pub total_annual_co2_kg_saved: f64,
     pub savings_by_category: BTreeMap<String, CategorySavings>,
     pub findings: Vec<Finding>,
 }
@@ -189,6 +191,8 @@ impl RepoReport {
         );
         let estimated_annual_hours_saved = round1((estimated_monthly_minutes_saved * 12.0) / 60.0);
         let estimated_annual_dollars_saved = round2(estimated_monthly_dollars_saved * 12.0);
+        let total_annual_co2_kg_saved =
+            round2((estimated_monthly_minutes_saved * 12.0 * CO2_GRAMS_PER_RUNNER_MIN) / 1000.0);
 
         let mut raw_totals: BTreeMap<&'static str, (usize, f64, f64)> = SAVINGS_CATEGORIES
             .iter()
@@ -231,6 +235,7 @@ impl RepoReport {
             estimated_monthly_dollars_saved,
             estimated_annual_hours_saved,
             estimated_annual_dollars_saved,
+            total_annual_co2_kg_saved,
             savings_by_category,
             findings,
         }
@@ -1132,11 +1137,12 @@ pub fn format_terminal(report: &RepoReport) -> String {
             report.workflows_scanned, report.total_findings, report.auto_fixable_count
         ),
         format!(
-            "Estimated savings: ~{:.1} min/mo (~${:.2}/mo) | ~{:.1} hours/yr (~${:.2}/yr)",
+            "Estimated savings: ~{:.1} min/mo (~${:.2}/mo) | ~{:.1} hours/yr (~${:.2}/yr, ~{:.2} kg CO2/yr)",
             report.estimated_monthly_minutes_saved,
             report.estimated_monthly_dollars_saved,
             report.estimated_annual_hours_saved,
-            report.estimated_annual_dollars_saved
+            report.estimated_annual_dollars_saved,
+            report.total_annual_co2_kg_saved
         ),
         String::new(),
     ];
@@ -1201,8 +1207,10 @@ pub fn format_markdown(report: &RepoReport) -> String {
             report.estimated_monthly_dollars_saved, report.estimated_monthly_minutes_saved
         ),
         format!(
-            "- **Estimated annual savings:** **~${:.2}/yr** (~{:.1} hours/yr)",
-            report.estimated_annual_dollars_saved, report.estimated_annual_hours_saved
+            "- **Estimated annual savings:** **~${:.2}/yr** (~{:.1} hours/yr, ~{:.2} kg CO2/yr)",
+            report.estimated_annual_dollars_saved,
+            report.estimated_annual_hours_saved,
+            report.total_annual_co2_kg_saved
         ),
         String::new(),
     ];
@@ -1520,6 +1528,12 @@ jobs:
             parsed["estimated_annual_hours_saved"],
             round1((report.estimated_monthly_minutes_saved * 12.0) / 60.0)
         );
+        assert_eq!(
+            parsed["total_annual_co2_kg_saved"],
+            round2(
+                (report.estimated_monthly_minutes_saved * 12.0 * CO2_GRAMS_PER_RUNNER_MIN) / 1000.0
+            )
+        );
         for cat in SAVINGS_CATEGORIES {
             assert!(
                 parsed["savings_by_category"].get(*cat).is_some(),
@@ -1530,6 +1544,7 @@ jobs:
         let md = format_markdown(&report);
         assert!(md.contains("## CI Cost Profiler & Auto-Optimizer Report"));
         assert!(md.contains("Estimated annual savings:"));
+        assert!(md.contains("kg CO2/yr"));
         assert!(md.contains("### Savings Breakdown by Category"));
         assert!(md.contains("| Severity | Workflow | Job | Issue | Est. Savings/mo |"));
         assert!(md.contains(".github/workflows/fmt.yml"));
@@ -1538,6 +1553,7 @@ jobs:
         assert!(term.contains("CI Cost Profiler & Auto-Optimizer — owner/repo"));
         assert!(term.contains("Workflows scanned: 1 | Findings: 3"));
         assert!(term.contains("hours/yr"));
+        assert!(term.contains("kg CO2/yr"));
         assert!(term.contains("Savings breakdown by category:"));
     }
 
@@ -1560,6 +1576,7 @@ jobs:
         assert_eq!(report.savings_by_category.len(), SAVINGS_CATEGORIES.len());
         assert!(report.estimated_annual_dollars_saved > report.estimated_monthly_dollars_saved);
         assert!(report.estimated_annual_hours_saved > 0.0);
+        assert!(report.total_annual_co2_kg_saved > 0.0);
 
         assert!(report.savings_by_category["caching"].findings_count >= 1);
         assert!(report.savings_by_category["triggers"].findings_count >= 1);
