@@ -716,9 +716,10 @@ function renderTimeline(events) {
 
   empty.style.display = "none";
   filtered.slice().reverse().forEach(e => {
-    const status = e.status || "unknown";
+    const status = String(e.status || "unknown");
+    const statusClass = ["success", "rollback", "failed"].includes(status) ? status : "unknown";
     const li = document.createElement("li");
-    li.className = "event " + status;
+    li.className = "event " + statusClass;
 
     const icon = document.createElement("div");
     icon.className = "status-icon";

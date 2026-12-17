@@ -298,12 +298,18 @@ async function convertImage(file, cfg, result) {
 }
 
 async function convertSheet(file, cfg, result) {
+  if (typeof XLSX === "undefined") {
+    throw new Error("Spreadsheet library (SheetJS) failed to load from CDN.");
+  }
   const buffer = await file.arrayBuffer();
   const book = XLSX.read(buffer, { type: "array", raw: false });
   return sheetsToMarkdown(book, result);
 }
 
 async function convertCsv(file, cfg, result) {
+  if (typeof XLSX === "undefined") {
+    throw new Error("Spreadsheet library (SheetJS) failed to load from CDN.");
+  }
   const text = await file.text();
   const separator = file.name.toLowerCase().endsWith(".tsv") ? "\t" : ",";
   // raw: true keeps every cell a string (no "00123" -> 123 or date coercion), like pandas dtype=str.
@@ -362,12 +368,18 @@ function getTurndown() {
 }
 
 async function convertDocx(file) {
+  if (typeof mammoth === "undefined") {
+    throw new Error("DOCX library (mammoth) failed to load from CDN.");
+  }
   const buffer = await file.arrayBuffer();
   const { value } = await mammoth.convertToHtml({ arrayBuffer: buffer });
   return getTurndown().turndown(value);
 }
 
 async function convertPptx(file, cfg, result) {
+  if (typeof JSZip === "undefined") {
+    throw new Error("ZIP library (JSZip) failed to load from CDN.");
+  }
   const zip = await JSZip.loadAsync(await file.arrayBuffer());
   const slides = Object.keys(zip.files)
     .filter((path) => /^ppt\/slides\/slide\d+\.xml$/.test(path))
@@ -474,6 +486,9 @@ async function expandInputs(files) {
     const stem = basename(path).replace(/\.zip$/i, "");
     const start = inputs.length;
     try {
+      if (typeof JSZip === "undefined") {
+        throw new Error("ZIP library (JSZip) failed to load from CDN.");
+      }
       const zip = await JSZip.loadAsync(file);
       let totalBytes = 0;
       for (const [entryPath, entry] of Object.entries(zip.files)) {
@@ -918,7 +933,7 @@ function renderInlineMarkdown(escapedLine) {
     return token;
   });
   out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
-    const safeUrl = escapeHtml(sanitizeHref(url));
+    const safeUrl = escapeHtml(sanitizeHref(url.replace(/&amp;/g, "&")));
     return `<a class="lnk" href="${safeUrl}" target="_blank" rel="noopener noreferrer">${label}</a>`;
   });
   out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
@@ -1142,6 +1157,9 @@ document.getElementById("download-zip").addEventListener("click", async (event) 
   setStatus("building zip…");
   let failed = false;
   try {
+    if (typeof JSZip === "undefined") {
+      throw new Error("ZIP library (JSZip) failed to load from CDN.");
+    }
     const zip = new JSZip();
     for (const result of state.results) {
       if (result.blob) zip.file(result.output, result.blob);
