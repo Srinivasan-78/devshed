@@ -26,7 +26,9 @@ runs:
 
     - name: Install ci-cost-optimizer
       shell: bash
-      run: pip install --quiet "${{ github.action_path }}"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: pip install --quiet "$ACTION_PATH"
 
     - name: Run CI Cost Profiler
       shell: bash
