@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.7.0](https://github.com/Srinivasan-78/devshed/compare/v0.6.0...v0.7.0) (2026-12-17)
+
+
+### Features
+
+* **ci-cost:** parallel profiler, unpinned action detector, and browser auto-optimizer ([#198](https://github.com/Srinivasan-78/devshed/issues/198)) ([70ff1b6](https://github.com/Srinivasan-78/devshed/commit/70ff1b641852cdaf37815363a91f9f12cbe62249))
+* **cicost,brainrot,minecraft:** add CO2 ROI badge, workflow DAG, retention/TTS, and PaperMC check ([#207](https://github.com/Srinivasan-78/devshed/issues/207)) ([1125090](https://github.com/Srinivasan-78/devshed/commit/1125090912b8e1643016d57fb09e272740ec1ec7))
+* **edge,rust:** add Cloudflare Companion Worker, architecture analysis & Rust Dockerfiles ([#204](https://github.com/Srinivasan-78/devshed/issues/204)) ([ace792d](https://github.com/Srinivasan-78/devshed/commit/ace792dee514febf865d99b7a1401b405e67bd17))
+* parallelize assemble.py, add pigz backup, and upgrade brainrot/minecraft panels ([#197](https://github.com/Srinivasan-78/devshed/issues/197)) ([34c1fbb](https://github.com/Srinivasan-78/devshed/commit/34c1fbb7b69c17c9d991fd66429fdbf0be066108))
+* **pdf,doc2md:** add concurrent pools, PNG/image tools, URL import, and context meter ([#195](https://github.com/Srinivasan-78/devshed/issues/195)) ([f7e0394](https://github.com/Srinivasan-78/devshed/commit/f7e039471fe9b8ea0432c2c0746555bf29e200cb))
+* **pdf,doc2md:** add tamper seal, PII auto-redactor, RAG JSONL chunker, URL import, and LLM cost meter ([#205](https://github.com/Srinivasan-78/devshed/issues/205)) ([2782c27](https://github.com/Srinivasan-78/devshed/commit/2782c27910cb96866ffb2c61821286713b34a6a5))
+* **shell:** add toast stack, keyboard shortcuts, recent tools, and BroadcastChannel hub ([#200](https://github.com/Srinivasan-78/devshed/issues/200)) ([0ad59a9](https://github.com/Srinivasan-78/devshed/commit/0ad59a932686f95bd86959cab0ab475516bcb2d2))
+* **sre-cloud:** add live health prober, SLO/DORA KPIs, blast-radius SVG, cloud-init, and carbon/egress guard ([#206](https://github.com/Srinivasan-78/devshed/issues/206)) ([f2a3747](https://github.com/Srinivasan-78/devshed/commit/f2a374711e90c75b4a102b32fc543baa375afdd8))
+* **sre,multicloud:** add interactive chaos simulator and free-tier config generator ([#202](https://github.com/Srinivasan-78/devshed/issues/202)) ([6dacd70](https://github.com/Srinivasan-78/devshed/commit/6dacd70588a9b0b5c009ab7c0ed7e013609ed9fd))
+* **sre,multicloud:** add Rust fast path, keep-alive healthcheck, sparkline UI, TF plugin cache, pricing TTL cache, bulk teardown, and quota/SSH UI ([#196](https://github.com/Srinivasan-78/devshed/issues/196)) ([d53e4b7](https://github.com/Srinivasan-78/devshed/commit/d53e4b7cd3361d0a5d3cb3916dc7d6c0ad00aadd))
+* upgrade PDF Tools (signature pad, metadata scrubber) and Doc2MD (token bars, XML copy, safe preview) ([#201](https://github.com/Srinivasan-78/devshed/issues/201)) ([95a97ae](https://github.com/Srinivasan-78/devshed/commit/95a97ae9d0abd53f0283d90111672bc67d9b5413))
+* upgrade Tool 05, Tool 06, and Tool 07 with annualized ROI, karaoke preview, and MC toggles ([#203](https://github.com/Srinivasan-78/devshed/issues/203)) ([3685102](https://github.com/Srinivasan-78/devshed/commit/368510245cd8083cd0999fbb2b5584e7e3d34221))
+
 ## [0.6.0](https://github.com/Srinivasan-78/devshed/compare/v0.5.2...v0.6.0) (2026-12-17)
 
 
