@@ -161,6 +161,32 @@
 }
 
 #editorCanvas { display: block; cursor: crosshair; }
+#editorCanvas.redact-mode { touch-action: none; }
+.tool-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+  color: var(--c-body);
+}
+.tool-control input[type="text"],
+.tool-control input[type="number"] {
+  background: var(--c-panel);
+  color: var(--c-body);
+  border: 1px solid var(--c-rule-strong);
+  border-radius: var(--ds-radius-sm);
+  padding: 0.35rem 0.55rem;
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+}
+.tool-control input[type="number"] { width: 4.4rem; }
+.tool-control input:focus-visible,
+.btn:focus-visible,
+.tool-card:focus-visible,
+#workspaceStatus a:focus-visible {
+  outline: 2px solid var(--c-signal);
+  outline-offset: 2px;
+}
 #textLayer { position: absolute; top: 0; left: 0; }
 #textLayer span {
   position: absolute;

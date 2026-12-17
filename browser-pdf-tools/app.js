@@ -43,8 +43,10 @@ const TOOLS = [
   { id:'reorder',  num:'05 // Reorder',   name:'Reorder Pages',    desc:'Drag pages into a new order',          multi:false },
   { id:'rotate',   num:'06 // Rotate',    name:'Rotate PDF',       desc:'Rotate one or all pages by 90°',       multi:false },
   { id:'numbers',  num:'07 // Number',    name:'Add Page Numbers', desc:'Stamp page numbers at the bottom',     multi:false },
-  { id:'text',     num:'08 // Annotate',  name:'Add Text',         desc:'Click any page to add new text',       multi:false },
-  { id:'edit',     num:'09 // Backend',   name:'Edit Text',        desc:'Change existing text on a page',       multi:false },
+  { id:'text',      num:'08 // Annotate',  name:'Add Text',         desc:'Click any page to add new text',       multi:false },
+  { id:'edit',      num:'09 // Backend',   name:'Edit Text',        desc:'Change existing text on a page',       multi:false },
+  { id:'watermark', num:'10 // Watermark', name:'Watermark PDF',    desc:'Stamp a diagonal text watermark on all pages', multi:false },
+  { id:'redact',    num:'11 // Redact',    name:'Redact Box',       desc:'Draw black redaction boxes on a page locally', multi:false },
 ];
 
 let state = {};
@@ -57,7 +59,7 @@ function resetState(){
   if (state && state.lastBlobUrl) {
     URL.revokeObjectURL(state.lastBlobUrl);
   }
-  state = { tool:null, files:[], fileBytes:[], pdfDoc:null, pageOrder:[], removedSet:new Set(), keepSet:new Set(), rotationDelta:{}, texts:{}, edits:{}, lastBlobUrl:null };
+  state = { tool:null, files:[], fileBytes:[], pdfDoc:null, pageOrder:[], removedSet:new Set(), keepSet:new Set(), rotationDelta:{}, texts:{}, edits:{}, redactions:{}, watermarkText:'CONFIDENTIAL', watermarkOpacity:0.25, activeRedactPos:null, lastBlobUrl:null };
 }
 resetState();
 
@@ -171,6 +173,13 @@ async function enterWorkspace(){
   $('thumbs').innerHTML = '';
   $('fileList').classList.add('hidden');
   $('editorCanvasWrap').classList.add('hidden');
+  const editorCanvas = $('editorCanvas');
+  editorCanvas.classList.remove('redact-mode');
+  editorCanvas.onclick = null;
+  editorCanvas.onpointerdown = null;
+  editorCanvas.onpointermove = null;
+  editorCanvas.onpointerup = null;
+  editorCanvas.onpointercancel = null;
   $('processBtn').textContent = 'Process';
   const toolbar = $('workspaceToolbar');
   toolbar.innerHTML = '';
@@ -251,6 +260,130 @@ async function enterWorkspace(){
     hint.className='status';
     hint.textContent = state.tool.id==='remove' ? 'Click pages to mark for removal.' : 'Click pages to select which to keep (all kept by default).';
     toolbar.appendChild(hint);
+  }
+  if (state.tool.id === 'watermark'){
+    const textWrap = document.createElement('label');
+    textWrap.className = 'tool-control';
+    textWrap.setAttribute('for', 'watermarkText');
+    textWrap.textContent = 'Text';
+    const textInput = document.createElement('input');
+    textInput.id = 'watermarkText';
+    textInput.type = 'text';
+    textInput.value = state.watermarkText;
+    textInput.setAttribute('aria-label', 'Watermark text');
+    textInput.addEventListener('input', ()=>{ state.watermarkText = textInput.value; });
+    textWrap.appendChild(textInput);
+
+    const opWrap = document.createElement('label');
+    opWrap.className = 'tool-control';
+    opWrap.setAttribute('for', 'watermarkOpacity');
+    opWrap.textContent = 'Opacity';
+    const opInput = document.createElement('input');
+    opInput.id = 'watermarkOpacity';
+    opInput.type = 'range';
+    opInput.min = '0.05';
+    opInput.max = '0.9';
+    opInput.step = '0.05';
+    opInput.value = String(state.watermarkOpacity);
+    opInput.setAttribute('aria-label', 'Watermark opacity');
+    const opVal = document.createElement('span');
+    opVal.id = 'watermarkOpacityVal';
+    opVal.className = 'status';
+    opVal.style.marginTop = '0';
+    opVal.textContent = `${Math.round(state.watermarkOpacity * 100)}%`;
+    opInput.addEventListener('input', ()=>{
+      state.watermarkOpacity = parseFloat(opInput.value) || 0.25;
+      opVal.textContent = `${Math.round(state.watermarkOpacity * 100)}%`;
+    });
+    opWrap.append(opInput, opVal);
+
+    toolbar.append(textWrap, opWrap);
+  }
+  if (state.tool.id === 'redact'){
+    const hint = document.createElement('span');
+    hint.className = 'status';
+    hint.style.marginTop = '0';
+    hint.textContent = 'Click a page thumbnail, then drag to draw a black box or enter coordinates (pt).';
+
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'btn secondary small';
+    undoBtn.textContent = 'Undo box';
+    undoBtn.setAttribute('aria-label', 'Undo last redaction box on current page');
+    undoBtn.addEventListener('click', ()=>{
+      if (state.activeRedactPos === null) return;
+      const origIdx = state.pageOrder[state.activeRedactPos];
+      const list = state.redactions[origIdx];
+      if (list && list.length){
+        list.pop();
+        openRedactEditor(state.activeRedactPos);
+      }
+    });
+
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'btn secondary small';
+    clearBtn.textContent = 'Clear page';
+    clearBtn.setAttribute('aria-label', 'Clear all redaction boxes on current page');
+    clearBtn.addEventListener('click', ()=>{
+      if (state.activeRedactPos === null) return;
+      const origIdx = state.pageOrder[state.activeRedactPos];
+      state.redactions[origIdx] = [];
+      openRedactEditor(state.activeRedactPos);
+    });
+
+    const makeNumField = (id, label, defaultVal) => {
+      const wrap = document.createElement('label');
+      wrap.className = 'tool-control';
+      wrap.setAttribute('for', id);
+      wrap.textContent = label;
+      const inp = document.createElement('input');
+      inp.id = id;
+      inp.type = 'number';
+      inp.min = '0';
+      inp.step = '1';
+      inp.value = String(defaultVal);
+      inp.setAttribute('aria-label', `Redaction box ${label} in points`);
+      wrap.appendChild(inp);
+      return { wrap, inp };
+    };
+    const fX = makeNumField('redactX', 'X', 72);
+    const fY = makeNumField('redactY', 'Y', 72);
+    const fW = makeNumField('redactW', 'W', 180);
+    const fH = makeNumField('redactH', 'H', 36);
+
+    const addBoxBtn = document.createElement('button');
+    addBoxBtn.type = 'button';
+    addBoxBtn.className = 'btn secondary small';
+    addBoxBtn.textContent = 'Add box';
+    addBoxBtn.setAttribute('aria-label', 'Add redaction box at specified coordinates');
+    addBoxBtn.addEventListener('click', ()=>{
+      if (state.activeRedactPos === null) {
+        $('workspaceStatus').textContent = 'Select a page thumbnail first.';
+        return;
+      }
+      const xPt = parseFloat(fX.inp.value);
+      const yPt = parseFloat(fY.inp.value);
+      const wPt = parseFloat(fW.inp.value);
+      const hPt = parseFloat(fH.inp.value);
+      if ([xPt, yPt, wPt, hPt].some(v => !Number.isFinite(v)) || wPt <= 0 || hPt <= 0) {
+        $('workspaceStatus').textContent = 'Enter valid non-negative X/Y and positive W/H values.';
+        return;
+      }
+      const origIdx = state.pageOrder[state.activeRedactPos];
+      if (!state.redactions[origIdx]) state.redactions[origIdx] = [];
+      const scale = 1.4;
+      state.redactions[origIdx].push({
+        x: xPt * scale,
+        y: yPt * scale,
+        width: wPt * scale,
+        height: hPt * scale,
+        scale,
+      });
+      openRedactEditor(state.activeRedactPos);
+    });
+
+    toolbar.append(hint, undoBtn, clearBtn, fX.wrap, fY.wrap, fW.wrap, fH.wrap, addBoxBtn);
   }
 }
 
@@ -408,6 +541,9 @@ async function renderThumbs(){
       }
       if (state.tool.id==='edit'){
         card.addEventListener('click', ()=> openEditTextEditor(pos));
+      }
+      if (state.tool.id==='redact'){
+        card.addEventListener('click', ()=> openRedactEditor(pos));
       }
       if (state.tool.id==='reorder'){
         const actions = document.createElement('div'); actions.className='mini-actions';
@@ -585,6 +721,96 @@ async function openTextEditor(pos){
   };
 }
 
+// --- Redact Box tool: drag-to-draw black rectangles on a single page ---
+async function openRedactEditor(pos){
+  const reqId = ++editRequestId;
+  state.activeRedactPos = pos;
+  const origIdx = state.pageOrder[pos];
+  const scale = 1.4;
+  const canvas = $('editorCanvas');
+  $('textLayer').innerHTML = '';
+  $('textLayer').style.width = $('textLayer').style.height = '';
+  canvas.classList.add('redact-mode');
+  await renderPageToCanvas(origIdx, canvas, scale);
+  if (reqId !== editRequestId) return;
+  $('editorCanvasWrap').classList.remove('hidden');
+  $('editorCanvasWrap').scrollIntoView({behavior:getScrollBehavior()});
+
+  if (!state.redactions[origIdx]) state.redactions[origIdx] = [];
+  const baseImage = canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height);
+  let dragStart = null;
+  let dragCurrent = null;
+
+  function updateBoxStatus(){
+    const count = state.redactions[origIdx].length;
+    $('workspaceStatus').textContent = `Page ${pos + 1}: ${count} redaction box${count === 1 ? '' : 'es'}.`;
+  }
+
+  function redraw(){
+    const ctx = canvas.getContext('2d');
+    ctx.putImageData(baseImage,0,0);
+    ctx.fillStyle = '#000000';
+    state.redactions[origIdx].forEach(b=>{
+      ctx.fillRect(b.x, b.y, b.width, b.height);
+    });
+    if (dragStart && dragCurrent){
+      const rx = Math.min(dragStart.x, dragCurrent.x);
+      const ry = Math.min(dragStart.y, dragCurrent.y);
+      const rw = Math.abs(dragCurrent.x - dragStart.x);
+      const rh = Math.abs(dragCurrent.y - dragStart.y);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeStyle = '#c8102e';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(rx, ry, rw, rh);
+    }
+  }
+  redraw();
+  updateBoxStatus();
+
+  const toCanvasCoords = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(canvas.width, (e.clientX - rect.left) * (canvas.width / rect.width))),
+      y: Math.max(0, Math.min(canvas.height, (e.clientY - rect.top) * (canvas.height / rect.height))),
+    };
+  };
+
+  canvas.onpointerdown = (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    canvas.setPointerCapture(e.pointerId);
+    dragStart = toCanvasCoords(e);
+    dragCurrent = dragStart;
+    redraw();
+  };
+  canvas.onpointermove = (e) => {
+    if (!dragStart) return;
+    dragCurrent = toCanvasCoords(e);
+    redraw();
+  };
+  const finishDrag = (e) => {
+    if (!dragStart) return;
+    const end = toCanvasCoords(e);
+    const rx = Math.min(dragStart.x, end.x);
+    const ry = Math.min(dragStart.y, end.y);
+    const rw = Math.abs(end.x - dragStart.x);
+    const rh = Math.abs(end.y - dragStart.y);
+    dragStart = null;
+    dragCurrent = null;
+    if (rw >= 4 && rh >= 4) {
+      state.redactions[origIdx].push({ x: rx, y: ry, width: rw, height: rh, scale });
+    }
+    redraw();
+    updateBoxStatus();
+  };
+  canvas.onpointerup = finishDrag;
+  canvas.onpointercancel = () => {
+    dragStart = null;
+    dragCurrent = null;
+    redraw();
+  };
+}
+
 // ---------- Process ----------
 $('processBtn').addEventListener('click', async ()=>{
   if (state.tool.id === 'merge' && state.files.length < 2){
@@ -603,6 +829,8 @@ $('processBtn').addEventListener('click', async ()=>{
       case 'rotate': { outBytes = await doRotate(); filename='rotated.pdf'; break; }
       case 'numbers': { outBytes = await doPageNumbers(); filename='numbered.pdf'; break; }
       case 'text': { outBytes = await doAddText(); filename='edited.pdf'; break; }
+      case 'watermark': { outBytes = await doWatermark(); filename='watermarked.pdf'; break; }
+      case 'redact': { outBytes = await doRedact(); filename='redacted.pdf'; break; }
       case 'edit': {
         if (!getBackendUrl()) {
           $('workspaceStatus').textContent = 'Edit Text needs a backend URL configured (click "Set Backend URL").';
@@ -742,6 +970,72 @@ async function doAddText(){
   return out.save();
 }
 
+async function doWatermark(){
+  const text = (state.watermarkText || '').trim();
+  if (!text) throw new Error('Enter watermark text first.');
+  const opacity = Math.max(0.05, Math.min(1, Number(state.watermarkOpacity) || 0.25));
+  const out = await cloneDocForOrder(state.pageOrder);
+  const font = await out.embedFont(StandardFonts.HelveticaBold);
+
+  state.pageOrder.forEach((_, outIdx)=>{
+    const page = out.getPage(outIdx);
+    const { width: cropW, height: cropH } = page.getCropBox();
+    const angle = ((page.getRotation().angle % 360) + 360) % 360;
+    const vw = (angle === 90 || angle === 270) ? cropH : cropW;
+    const vh = (angle === 90 || angle === 270) ? cropW : cropH;
+
+    let size = Math.max(24, Math.min(72, Math.min(vw, vh) * 0.12));
+    const maxDiagSpan = Math.hypot(vw, vh) * 0.7;
+    const baseWidth = font.widthOfTextAtSize(text, size);
+    if (baseWidth > maxDiagSpan && baseWidth > 0) {
+      size = Math.max(12, size * (maxDiagSpan / baseWidth));
+    }
+    const tw = font.widthOfTextAtSize(text, size);
+    const th = size * 0.7;
+    const vx = vw / 2 - (tw / 2 - th / 2) * Math.SQRT1_2;
+    const vy = vh / 2 + (tw / 2 + th / 2) * Math.SQRT1_2;
+    const pos = visualToPdfCoords(page, vx, vy);
+
+    drawTextSafe(page, text, {
+      x: pos.x,
+      y: pos.y,
+      size,
+      font,
+      color: rgb(0.45, 0.45, 0.45),
+      opacity,
+      rotate: degrees((angle + 45) % 360),
+    });
+  });
+  return out.save();
+}
+
+async function doRedact(){
+  const totalBoxes = state.pageOrder.reduce((sum, origIdx)=>{
+    const list = state.redactions[origIdx];
+    return sum + (list ? list.length : 0);
+  }, 0);
+  if (!totalBoxes) throw new Error('Draw or add at least one redaction box first.');
+
+  const out = await cloneDocForOrder(state.pageOrder);
+  state.pageOrder.forEach((origIdx, outIdx)=>{
+    const boxes = state.redactions[origIdx];
+    if (!boxes || !boxes.length) return;
+    const page = out.getPage(outIdx);
+    boxes.forEach(b=>{
+      const p1 = visualToPdfCoords(page, b.x / b.scale, b.y / b.scale);
+      const p2 = visualToPdfCoords(page, (b.x + b.width) / b.scale, (b.y + b.height) / b.scale);
+      page.drawRectangle({
+        x: Math.min(p1.x, p2.x),
+        y: Math.min(p1.y, p2.y),
+        width: Math.abs(p2.x - p1.x),
+        height: Math.abs(p2.y - p1.y),
+        color: rgb(0, 0, 0),
+      });
+    });
+  });
+  return out.save();
+}
+
 async function doEditText(){
   const flatEdits = [];
   Object.values(state.edits).forEach(pageEdits=>{
@@ -774,3 +1068,21 @@ function showResult(bytes, filename, mime){
 }
 
 $('startOverBtn').addEventListener('click', ()=>{ resetState(); $('pageTitle').textContent='Browser PDF Tools'; buildHome(); showScreen('screen-home'); });
+
+const sendToDoc2MdBtn = $('sendToDoc2MdBtn');
+if (sendToDoc2MdBtn) {
+  sendToDoc2MdBtn.addEventListener('click', ()=>{
+    const doc2mdUrl = '../doc2md-action/site/';
+    const opened = window.open(doc2mdUrl, '_blank', 'noopener,noreferrer');
+    const statusEl = $('workspaceStatus');
+    statusEl.textContent = opened
+      ? 'Opened Doc2MD in a new tab — upload your PDF there to convert it to Markdown. '
+      : 'Popup blocked — open Doc2MD directly: ';
+    const link = document.createElement('a');
+    link.href = doc2mdUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = 'Open Doc2MD';
+    statusEl.appendChild(link);
+  });
+}
