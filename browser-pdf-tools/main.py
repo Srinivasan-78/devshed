@@ -283,8 +283,10 @@ def apply_edits(file: Annotated[UploadFile, File()], edits: Annotated[str, Form(
                 raise HTTPException(status_code=400, detail="Edit Text does not support rotated pages yet")
 
             font_cache = {}
-            # basefont -> xref; span["font"] omits the "ABCDEF+" subset tag that basefont carries
-            page_fonts = {SUBSET_PREFIX.sub("", f[3]): f[0] for f in pg.get_fonts(full=False)}
+            # basefont -> [xref, ...]; span["font"] omits the "ABCDEF+" subset tag that basefont carries
+            page_fonts: dict[str, list[int]] = {}
+            for f in pg.get_fonts(full=False):
+                page_fonts.setdefault(SUBSET_PREFIX.sub("", f[3]), []).append(f[0])
 
             for e in page_edits:
                 rect = pymupdf.Rect(e["bbox"])
@@ -300,14 +302,19 @@ def apply_edits(file: Annotated[UploadFile, File()], edits: Annotated[str, Form(
                 cached = font_cache.get(basefont)
 
                 if not cached and basefont in page_fonts:
-                    try:
-                        xref = page_fonts[basefont]
-                        extracted = doc.extract_font(xref)
-                        fontbuffer = extracted[3]
-                        if fontbuffer:
-                            cached = font_cache[basefont] = [f"F_{xref}", pymupdf.Font(fontbuffer=fontbuffer), fontbuffer]
-                    except Exception:  # noqa: BLE001
-                        cached = None
+                    for xref in page_fonts[basefont]:
+                        try:
+                            extracted = doc.extract_font(xref)
+                            fontbuffer = extracted[3]
+                            if fontbuffer:
+                                font_obj = pymupdf.Font(fontbuffer=fontbuffer)
+                                entry = [f"F_{xref}", font_obj, fontbuffer]
+                                cached = entry
+                                if all(font_obj.has_glyph(ord(c)) for c in e["newText"]):
+                                    font_cache[basefont] = entry
+                                    break
+                        except Exception:  # noqa: BLE001
+                            continue
 
                 # A subset font may lack glyphs for the new text; reuse it only if it has them all.
                 fontname = None

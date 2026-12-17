@@ -74,8 +74,9 @@ def get_or_set(
                 return copy.deepcopy(value)  # type: ignore[return-value]
 
     fresh = loader()
+    stored_at = time.monotonic()
     with _CACHE_LOCK:
-        _CACHE[key] = (now + max(ttl_seconds, 0.0), copy.deepcopy(fresh))
+        _CACHE[key] = (stored_at + max(ttl_seconds, 0.0), copy.deepcopy(fresh))
     return fresh
 
 

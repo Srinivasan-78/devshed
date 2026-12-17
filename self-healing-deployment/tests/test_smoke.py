@@ -181,3 +181,16 @@ def test_log_event_backs_up_and_fails_on_corrupt_or_non_list_json(tmp_path, monk
         log_event.main()
     assert exc2.value.code == 1
     assert list(tmp_path.glob("non_list.json.corrupt.*"))
+
+
+def test_validate_rejects_nan_and_caps_initial_delay(monkeypatch):
+    validate_mod = importlib.import_module("validate")
+    with pytest.raises(ValueError):
+        validate_mod.validate("http://127.0.0.1:8080/health", 1, float("nan"), 1.0, 100.0)
+
+    slept = []
+    monkeypatch.setattr(validate_mod, "check_once", lambda url, timeout: {"ok": False, "http_status": 500, "elapsed_ms": 1.0, "body": None})
+    monkeypatch.setattr(validate_mod.time, "sleep", lambda s: slept.append(s))
+    res = validate_mod.validate("http://127.0.0.1:8080/health", 2, 20.0, 1.0, 100.0, backoff=2.0, max_delay=5.0)
+    assert res["healthy"] is False
+    assert slept == [5.0]

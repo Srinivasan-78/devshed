@@ -47,3 +47,39 @@ def test_optimize_workflow_file_applies_all_fixes_and_is_idempotent(tmp_path: Pa
     assert parsed["concurrency"]["cancel-in-progress"] is True
     assert parsed["jobs"]["build"]["runs-on"] == "ubuntu-latest"
     assert parsed["jobs"]["build"]["timeout-minutes"] == 20
+
+
+def test_optimizer_preserves_existing_concurrency_group_and_non_pr_list():
+    from ci_cost_optimizer.optimizer import optimize_workflow_dict
+
+    wf = {
+        "name": "Custom",
+        "on": ["workflow_dispatch", "release"],
+        "concurrency": {"group": "my-custom-group"},
+        "jobs": {
+            "build": {
+                "runs-on": "ubuntu-latest",
+                "timeout-minutes": 10,
+                "steps": [{"run": "echo ok"}],
+            }
+        },
+    }
+    optimized, changes = optimize_workflow_dict(wf)
+    assert optimized["on"] == ["workflow_dispatch", "release"]
+    assert changes == []
+
+    wf_push = {
+        "name": "CustomPush",
+        "on": {"push": {"paths-ignore": ["**.md"]}},
+        "concurrency": {"group": "my-custom-group"},
+        "jobs": {
+            "build": {
+                "runs-on": "ubuntu-latest",
+                "timeout-minutes": 10,
+                "steps": [{"run": "echo ok"}],
+            }
+        },
+    }
+    optimized2, changes2 = optimize_workflow_dict(wf_push)
+    assert optimized2["concurrency"] == {"group": "my-custom-group", "cancel-in-progress": True}
+    assert len(changes2) == 1

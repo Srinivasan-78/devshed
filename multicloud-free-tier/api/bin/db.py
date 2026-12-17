@@ -57,6 +57,12 @@ def set_status(resource_id, status, *message_words):
 
 
 def set_active(resource_id, outputs_file, hours):
+    try:
+        hours_val = float(hours)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"hours must be a positive number, got {hours!r}") from exc
+    if hours_val <= 0:
+        raise ValueError(f"hours must be positive, got {hours!r}")
     with open(outputs_file, encoding="utf-8") as handle:
         outputs = handle.read()
     with _connect() as conn, conn.cursor() as cur:

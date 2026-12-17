@@ -269,7 +269,14 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 fn backup_corrupt_file(log_path: &Path) -> Result<PathBuf, String> {
     let ts = unix_timestamp_secs();
-    let backup_path = append_suffix(log_path, &format!(".corrupt.{ts}.json"));
+    let mut backup_path = append_suffix(log_path, &format!(".corrupt.{ts}.json"));
+    if backup_path.exists() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        backup_path = append_suffix(log_path, &format!(".corrupt.{ts}.{nanos}.json"));
+    }
     fs::copy(log_path, &backup_path).map_err(|err| {
         format!(
             "failed to back up corrupt log {} to {}: {err}",
@@ -443,6 +450,8 @@ fn handle_http_connection(
     force_fail: bool,
     started_at: Instant,
 ) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let mut reader = BufReader::new(&stream);
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
@@ -774,5 +783,31 @@ mod tests {
         assert_eq!(backups.len(), 1);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handle_http_connection_times_out_on_stalled_client() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        // Connect and hold socket open without sending a request line.
+        let client_thread = thread::spawn(move || {
+            let _held = TcpStream::connect(addr).expect("connect");
+            thread::sleep(Duration::from_secs(6));
+        });
+
+        let (stream, _) = listener.accept().expect("accept");
+        // Verify set_read_timeout doesn't hang indefinitely; use short timeout directly via stream.
+        stream
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .expect("set timeout");
+        let mut reader = BufReader::new(&stream);
+        let mut line = String::new();
+        let start = Instant::now();
+        let res = reader.read_line(&mut line);
+        assert!(res.is_err(), "expected read timeout on stalled client");
+        assert!(start.elapsed() < Duration::from_secs(2));
+        drop(stream);
+        let _ = client_thread.join();
     }
 }

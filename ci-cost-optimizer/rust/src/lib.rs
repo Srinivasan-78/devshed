@@ -506,6 +506,20 @@ fn has_path_filter(trig_val: Option<&Yaml>) -> bool {
     hash_contains(m, "paths") || hash_contains(m, "paths-ignore")
 }
 
+fn has_cancel_in_progress(root: &Hash) -> bool {
+    let Some(conc) = hash_get(root, "concurrency").and_then(|v| v.as_hash()) else {
+        return false;
+    };
+    match hash_get(conc, "cancel-in-progress") {
+        Some(Yaml::Boolean(b)) => *b,
+        Some(Yaml::String(s)) => {
+            let trimmed = s.trim();
+            trimmed.eq_ignore_ascii_case("true") || trimmed.contains("${{")
+        }
+        _ => false,
+    }
+}
+
 /// Analyze a single workflow YAML string and return all cost-optimization findings.
 pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
     let Ok(docs) = YamlLoader::load_from_str(content) else {
@@ -540,11 +554,7 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
             "pull_request" | "pull_request_target" | "push"
         )
     });
-    let has_cancel = hash_get(&root, "concurrency")
-        .and_then(|v| v.as_hash())
-        .and_then(|m| hash_get(m, "cancel-in-progress"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let has_cancel = has_cancel_in_progress(&root);
 
     if has_pr_or_push && !has_cancel {
         let saved_min = round1(DEFAULT_RUNS_PER_MONTH * 0.15 * DEFAULT_AVG_JOB_MINUTES);
@@ -650,10 +660,10 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
             let uses = hash_get(step_map, "uses")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let uses_base = uses.split('@').next().unwrap_or("");
+            let uses_base = uses.split('@').next().unwrap_or("").to_ascii_lowercase();
             let with_cfg = hash_get(step_map, "with").and_then(|v| v.as_hash());
 
-            if let Some((default_cache_val, label)) = dependency_setup_info(uses_base) {
+            if let Some((default_cache_val, label)) = dependency_setup_info(&uses_base) {
                 if !has_explicit_cache {
                     let has_cache = with_cfg
                         .and_then(|w| hash_get(w, "cache"))
@@ -901,23 +911,48 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
 
     // 1. Add concurrency block if missing
     if has_pr_or_push {
-        let has_cancel = hash_get(&root, "concurrency")
-            .and_then(|v| v.as_hash())
-            .and_then(|m| hash_get(m, "cancel-in-progress"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let has_cancel = has_cancel_in_progress(&root);
 
         if !has_cancel {
-            let mut conc = Hash::new();
-            conc.insert(
-                Yaml::String("group".to_string()),
-                Yaml::String("${{ github.workflow }}-${{ github.ref }}".to_string()),
-            );
-            conc.insert(
-                Yaml::String("cancel-in-progress".to_string()),
-                Yaml::Boolean(true),
-            );
-            root.insert(Yaml::String("concurrency".to_string()), Yaml::Hash(conc));
+            let conc_key = Yaml::String("concurrency".to_string());
+            match root.get_mut(&conc_key) {
+                Some(Yaml::Hash(existing)) => {
+                    if !hash_contains(existing, "group") {
+                        existing.insert(
+                            Yaml::String("group".to_string()),
+                            Yaml::String("${{ github.workflow }}-${{ github.ref }}".to_string()),
+                        );
+                    }
+                    existing.insert(
+                        Yaml::String("cancel-in-progress".to_string()),
+                        Yaml::Boolean(true),
+                    );
+                }
+                Some(Yaml::String(group_name)) if !group_name.trim().is_empty() => {
+                    let mut conc = Hash::new();
+                    conc.insert(
+                        Yaml::String("group".to_string()),
+                        Yaml::String(group_name.trim().to_string()),
+                    );
+                    conc.insert(
+                        Yaml::String("cancel-in-progress".to_string()),
+                        Yaml::Boolean(true),
+                    );
+                    root.insert(conc_key, Yaml::Hash(conc));
+                }
+                _ => {
+                    let mut conc = Hash::new();
+                    conc.insert(
+                        Yaml::String("group".to_string()),
+                        Yaml::String("${{ github.workflow }}-${{ github.ref }}".to_string()),
+                    );
+                    conc.insert(
+                        Yaml::String("cancel-in-progress".to_string()),
+                        Yaml::Boolean(true),
+                    );
+                    root.insert(conc_key, Yaml::Hash(conc));
+                }
+            }
             changes.push("Added concurrency.cancel-in-progress: true".to_string());
         }
     }
@@ -938,24 +973,29 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
                 changes.push(format!("Added paths-ignore filter to on.{trig_name}"));
             }
             Yaml::Array(seq) => {
-                let mut outer = Hash::new();
-                for item in seq.iter() {
-                    let Some(name) = item.as_str() else {
-                        continue;
-                    };
-                    if name == "push" || name == "pull_request" {
-                        let mut inner = Hash::new();
-                        inner.insert(
-                            Yaml::String("paths-ignore".to_string()),
-                            default_paths_ignore_value(),
-                        );
-                        outer.insert(Yaml::String(name.to_string()), Yaml::Hash(inner));
-                        changes.push(format!("Added paths-ignore filter to on.{name}"));
-                    } else {
-                        outer.insert(Yaml::String(name.to_string()), Yaml::Hash(Hash::new()));
+                let needs_filter = seq
+                    .iter()
+                    .any(|item| matches!(item.as_str(), Some("push" | "pull_request")));
+                if needs_filter {
+                    let mut outer = Hash::new();
+                    for item in seq.iter() {
+                        let Some(name) = item.as_str() else {
+                            continue;
+                        };
+                        if name == "push" || name == "pull_request" {
+                            let mut inner = Hash::new();
+                            inner.insert(
+                                Yaml::String("paths-ignore".to_string()),
+                                default_paths_ignore_value(),
+                            );
+                            outer.insert(Yaml::String(name.to_string()), Yaml::Hash(inner));
+                            changes.push(format!("Added paths-ignore filter to on.{name}"));
+                        } else {
+                            outer.insert(Yaml::String(name.to_string()), Yaml::Hash(Hash::new()));
+                        }
                     }
+                    *on_val = Yaml::Hash(outer);
                 }
-                *on_val = Yaml::Hash(outer);
             }
             Yaml::Hash(on_map) => {
                 for trig in ["push", "pull_request"] {
@@ -1047,7 +1087,7 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
                         .split('@')
                         .next()
                         .unwrap_or("")
-                        .to_string();
+                        .to_ascii_lowercase();
 
                     if let Some((cache_val, _)) = dependency_setup_info(&uses_base) {
                         if !has_explicit_cache {
@@ -1632,5 +1672,44 @@ jobs:
         assert!(!joined.contains("pinned-action"));
         assert!(!joined.contains("actions/checkout@v4"));
         assert!(!joined.contains("./.github/actions/local"));
+    }
+
+    #[test]
+    fn concurrency_preserves_custom_group_and_handles_expressions() {
+        let expr_yaml = r#"
+name: Expr
+on:
+  push:
+    paths-ignore: ['**.md']
+concurrency:
+  group: custom-${{ github.ref }}
+  cancel-in-progress: ${{ !github.event.pull_request.draft }}
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo ok
+"#;
+        assert!(analyze_workflow_str(expr_yaml, ".github/workflows/expr.yml").is_empty());
+
+        let no_cancel_yaml = r#"
+name: CustomGroup
+on:
+  push:
+    paths-ignore: ['**.md']
+concurrency:
+  group: my-custom-group
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo ok
+"#;
+        let (optimized, changes) = optimize_workflow_str(no_cancel_yaml);
+        assert_eq!(changes.len(), 1);
+        assert!(optimized.contains("my-custom-group"));
+        assert!(optimized.contains("cancel-in-progress: true"));
     }
 }

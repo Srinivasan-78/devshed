@@ -45,11 +45,28 @@ def optimize_workflow_dict(
     # 1. Add concurrency block if missing
     if has_pr_or_push:
         conc = wf.get("concurrency")
-        if not (isinstance(conc, dict) and conc.get("cancel-in-progress")):
-            wf["concurrency"] = {
-                "group": "${{ github.workflow }}-${{ github.ref }}",
-                "cancel-in-progress": True,
-            }
+        cancel_val = conc.get("cancel-in-progress") if isinstance(conc, dict) else None
+        has_cancel = (
+            cancel_val is True
+            or (
+                isinstance(cancel_val, str)
+                and (cancel_val.strip().lower() == "true" or "${{" in cancel_val)
+            )
+        )
+        if not has_cancel:
+            if isinstance(conc, dict):
+                conc.setdefault("group", "${{ github.workflow }}-${{ github.ref }}")
+                conc["cancel-in-progress"] = True
+            elif isinstance(conc, str) and conc.strip():
+                wf["concurrency"] = {
+                    "group": conc.strip(),
+                    "cancel-in-progress": True,
+                }
+            else:
+                wf["concurrency"] = {
+                    "group": "${{ github.workflow }}-${{ github.ref }}",
+                    "cancel-in-progress": True,
+                }
             changes.append("Added concurrency.cancel-in-progress: true")
 
     # 2. Add paths-ignore on unfiltered push / pull_request triggers
@@ -59,15 +76,16 @@ def optimize_workflow_dict(
             wf["on"] = {raw_on: {"paths-ignore": list(DEFAULT_PATHS_IGNORE)}}
             changes.append(f"Added paths-ignore filter to on.{raw_on}")
         elif isinstance(raw_on, list):
-            new_on: dict[str, Any] = {}
-            for item in raw_on:
-                name = str(item)
-                if name in ("push", "pull_request"):
-                    new_on[name] = {"paths-ignore": list(DEFAULT_PATHS_IGNORE)}
-                    changes.append(f"Added paths-ignore filter to on.{name}")
-                else:
-                    new_on[name] = {}
-            wf["on"] = new_on
+            if any(str(item) in ("push", "pull_request") for item in raw_on):
+                new_on: dict[str, Any] = {}
+                for item in raw_on:
+                    name = str(item)
+                    if name in ("push", "pull_request"):
+                        new_on[name] = {"paths-ignore": list(DEFAULT_PATHS_IGNORE)}
+                        changes.append(f"Added paths-ignore filter to on.{name}")
+                    else:
+                        new_on[name] = {}
+                wf["on"] = new_on
         elif isinstance(raw_on, dict):
             for trig in ("push", "pull_request"):
                 if trig in raw_on:
@@ -102,7 +120,7 @@ def optimize_workflow_dict(
                 if not isinstance(step, dict):
                     continue
                 uses = str(step.get("uses") or "")
-                uses_base = uses.split("@", 1)[0]
+                uses_base = uses.split("@", 1)[0].lower()
 
                 if uses_base in DEPENDENCY_SETUP_ACTIONS and not has_cache:
                     cache_val, _ = DEPENDENCY_SETUP_ACTIONS[uses_base]

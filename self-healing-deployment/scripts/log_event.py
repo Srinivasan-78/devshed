@@ -14,19 +14,42 @@ try:
 except ImportError:  # Windows does not provide fcntl
     fcntl = None
 
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+
 
 @contextlib.contextmanager
 def _exclusive_lock(lock_path: str):
-    """Acquire an exclusive advisory lock on POSIX; no-op fallback on Windows."""
-    if fcntl is None:
-        yield
+    """Acquire an exclusive advisory lock on POSIX (fcntl) or Windows (msvcrt)."""
+    if fcntl is not None:
+        with open(lock_path, "a+", encoding="utf-8") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
         return
-    with open(lock_path, "a+", encoding="utf-8") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    if msvcrt is not None:
+        with open(lock_path, "a+", encoding="utf-8") as lock_file:
+            lock_file.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                lock_file.seek(0)
+                with contextlib.suppress(OSError):
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+
+    yield
 
 
 def append_event(log_path: str, status: str, version: str, reason: str | None = None) -> None:

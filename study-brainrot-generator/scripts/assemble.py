@@ -151,7 +151,7 @@ def pick_series():
 
 
 def ass_timestamp(seconds):
-    cs = round(seconds * 100)
+    cs = max(0, round(seconds * 100))
     h, cs = divmod(cs, 360000)
     m, cs = divmod(cs, 6000)
     s, cs = divmod(cs, 100)

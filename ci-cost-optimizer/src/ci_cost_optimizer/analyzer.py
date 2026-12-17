@@ -237,7 +237,14 @@ def analyze_workflow_file(
     # 1. Missing concurrency block on push/pull_request workflows
     has_pr_or_push = any(t in triggers for t in ("pull_request", "pull_request_target", "push"))
     concurrency = data.get("concurrency")
-    has_cancel = isinstance(concurrency, dict) and bool(concurrency.get("cancel-in-progress"))
+    cancel_val = concurrency.get("cancel-in-progress") if isinstance(concurrency, dict) else None
+    has_cancel = (
+        cancel_val is True
+        or (
+            isinstance(cancel_val, str)
+            and (cancel_val.strip().lower() == "true" or "${{" in cancel_val)
+        )
+    )
     if has_pr_or_push and not has_cancel:
         # Assume ~15% of PR/push runs are superseded by rapid follow-up commits.
         saved_min = round(runs_per_month * 0.15 * avg_job_min, 1)
@@ -329,7 +336,7 @@ def analyze_workflow_file(
             if not isinstance(step, dict):
                 continue
             uses = str(step.get("uses") or "")
-            uses_base = uses.split("@", 1)[0]
+            uses_base = uses.split("@", 1)[0].lower()
             with_cfg = step.get("with") if isinstance(step.get("with"), dict) else {}
 
             if uses_base in DEPENDENCY_SETUP_ACTIONS and not has_explicit_cache:

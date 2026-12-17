@@ -18,6 +18,7 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s][^@\s.]*\.[^@\s]+$")
 
 _RATE_LIMIT_MAX = 10
 _RATE_LIMIT_WINDOW = 60.0
+_RATE_LIMIT_MAX_KEYS = 10_000
 _LOGIN_ATTEMPTS: dict[tuple[str, str], list[float]] = defaultdict(list)
 _RATE_LIMIT_LOCK = threading.Lock()
 
@@ -27,7 +28,15 @@ def _is_rate_limited(ip: str, email: str) -> bool:
     cutoff = now - _RATE_LIMIT_WINDOW
     key = (ip, email)
     with _RATE_LIMIT_LOCK:
-        recent = [ts for ts in _LOGIN_ATTEMPTS[key] if ts > cutoff]
+        # Periodically prune expired keys to prevent unbounded memory growth.
+        if len(_LOGIN_ATTEMPTS) >= _RATE_LIMIT_MAX_KEYS:
+            stale = [
+                k for k, timestamps in _LOGIN_ATTEMPTS.items()
+                if not timestamps or timestamps[-1] <= cutoff
+            ]
+            for k in stale:
+                del _LOGIN_ATTEMPTS[k]
+        recent = [ts for ts in _LOGIN_ATTEMPTS.get(key, ()) if ts > cutoff]
         if len(recent) >= _RATE_LIMIT_MAX:
             _LOGIN_ATTEMPTS[key] = recent
             return True

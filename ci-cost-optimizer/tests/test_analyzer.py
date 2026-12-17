@@ -185,3 +185,51 @@ jobs:
     assert "pinned-action" not in titles
     assert "actions/checkout@v4" not in titles
     assert "./.github/actions/local" not in titles
+
+
+def test_cancel_in_progress_string_false_and_expression(tmp_path):
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+
+    wf_false = wf_dir / "false_str.yml"
+    wf_false.write_text(
+        """
+name: FalseString
+on:
+  push:
+    paths-ignore: ['**.md']
+concurrency:
+  group: ci
+  cancel-in-progress: "false"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo ok
+""",
+        encoding="utf-8",
+    )
+    findings = analyze_workflow_file(wf_false, tmp_path)
+    assert any(f.rule_id == RuleId.MISSING_CONCURRENCY for f in findings)
+
+    wf_expr = wf_dir / "expr.yml"
+    wf_expr.write_text(
+        """
+name: Expr
+on:
+  push:
+    paths-ignore: ['**.md']
+concurrency:
+  group: ci
+  cancel-in-progress: ${{ !github.event.pull_request.draft }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo ok
+""",
+        encoding="utf-8",
+    )
+    assert analyze_workflow_file(wf_expr, tmp_path) == []

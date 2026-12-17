@@ -247,3 +247,8 @@ def test_main_concurrent_conversion_determinism(tmp_path, monkeypatch):
     llms_positions = [llms_txt.index(name) for name in ("alpha.md", "alpha.txt", "beta.txt", "gamma.txt")]
     assert llms_positions == sorted(llms_positions)
 
+
+
+def test_extract_summary_handles_unclosed_hr():
+    doc = "---\nActual summary line after horizontal rule.\n"
+    assert convert._extract_summary(doc) == "Actual summary line after horizontal rule."
