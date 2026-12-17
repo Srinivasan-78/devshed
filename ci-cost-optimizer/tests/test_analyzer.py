@@ -1,0 +1,88 @@
+"""Tests for static workflow analyzer."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from ci_cost_optimizer.analyzer import analyze_repo, analyze_workflow_file
+from ci_cost_optimizer.models import RuleId
+
+UNOPTIMIZED_YAML = """
+name: Unoptimized CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: docker/build-push-action@v6
+        with:
+          push: false
+      - run: npm test
+  windows-lint:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/setup-python@v5
+      - run: pytest
+  native-ios:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - run: xcodebuild -scheme App test
+"""
+
+OPTIMIZED_YAML = """
+name: Optimized CI
+on:
+  push:
+    paths-ignore: ["**.md"]
+  pull_request:
+    paths-ignore: ["**.md"]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          cache: pip
+      - run: pytest
+"""
+
+
+def test_analyze_detects_all_waste_rules(tmp_path: Path) -> None:
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    wf = wf_dir / "ci.yml"
+    wf.write_text(UNOPTIMIZED_YAML, encoding="utf-8")
+
+    count, findings = analyze_repo(tmp_path)
+    assert count == 1
+
+    rules = {f.rule_id for f in findings}
+    assert RuleId.MISSING_CONCURRENCY in rules
+    assert RuleId.UNFILTERED_TRIGGERS in rules
+    assert RuleId.MISSING_DEPENDENCY_CACHE in rules
+    assert RuleId.MISSING_DOCKER_CACHE in rules
+    assert RuleId.EXPENSIVE_RUNNER_OS in rules
+    assert RuleId.MISSING_TIMEOUT in rules
+
+    # native-ios has xcodebuild so it must NOT be flagged for EXPENSIVE_RUNNER_OS
+    os_jobs = {f.job_id for f in findings if f.rule_id == RuleId.EXPENSIVE_RUNNER_OS}
+    assert os_jobs == {"test", "windows-lint"}
+
+
+def test_analyze_clean_workflow_returns_zero_findings(tmp_path: Path) -> None:
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    wf = wf_dir / "ci.yml"
+    wf.write_text(OPTIMIZED_YAML, encoding="utf-8")
+
+    findings = analyze_workflow_file(wf, tmp_path)
+    assert findings == []

@@ -212,7 +212,7 @@
       <a class="ds-mark" href="https://srinidevops.com/" aria-label="S78: srinidevops.com, home">S78</a>
       <div class="brand-name">
         <h1>DevShed</h1>
-        <span>6 utilities · devshed</span>
+        <span>7 utilities · devshed</span>
       </div>
     </div>
     <div class="nav-controls">
@@ -224,6 +224,7 @@
         <button type="button" class="tab" data-tool="multicloud">04 Cloud</button>
         <button type="button" class="tab" data-tool="brainrot">05 Video</button>
         <button type="button" class="tab" data-tool="minecraft">06 MC GitOps</button>
+        <button type="button" class="tab" data-tool="cicost">07 CI Cost</button>
       </nav>
       <button id="theme-toggle" class="theme-btn" type="button">
         <span class="theme-opt-light"><span aria-hidden="true">&#9632;</span> Dark</span>
@@ -235,8 +236,8 @@
   <main>
     <section id="launcher" class="ds-page">
       <div class="ds-hero">
-        <p class="ds-eyebrow">DevShed Workbench · 06 Tools</p>
-        <h2 class="ds-title">Six utilities under one roof.</h2>
+        <p class="ds-eyebrow">DevShed Workbench · 07 Tools</p>
+        <h2 class="ds-title">Seven utilities under one roof.</h2>
         <p class="ds-lede">Run browser-native document and deployment tools directly in this tab, or inspect Docker, Python, and GitOps workbenches from one unified suite.</p>
       </div>
 
@@ -300,6 +301,16 @@
             <a class="ds-btn" href="./panels/minecraft.html">Fullscreen</a>
           </div>
         </article>
+
+        <article class="launcher-card">
+          <p class="ds-eyebrow">07 // GitHub Actions FinOps</p>
+          <h3>CI Cost Profiler &amp; Optimizer</h3>
+          <p class="desc">Detect wasted runner minutes (caching, triggers, concurrency, macOS/Windows runners) and auto-generate YAML fixes.</p>
+          <div class="ds-actions">
+            <button type="button" class="ds-btn ds-btn-primary" data-launch="cicost">Open Workbench</button>
+            <a class="ds-btn" href="./panels/ci-cost.html">Fullscreen</a>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -324,7 +335,8 @@
       deploy: { label: "03 // Self-Healing Deployment Dashboard", path: "./self-healing-deployment/dashboard/" },
       multicloud: { label: "04 // Multi-Cloud Free Tier Workbench", path: "./panels/multicloud.html" },
       brainrot: { label: "05 // Study Brainrot Generator Workbench", path: "./panels/brainrot.html" },
-      minecraft: { label: "06 // Minecraft Server GitOps Workbench", path: "./panels/minecraft.html" }
+      minecraft: { label: "06 // Minecraft Server GitOps Workbench", path: "./panels/minecraft.html" },
+      cicost: { label: "07 // CI Cost Profiler & Optimizer", path: "./panels/ci-cost.html" }
     };
 
     const launcher = document.getElementById("launcher");

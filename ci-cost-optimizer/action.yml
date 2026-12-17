@@ -1,0 +1,46 @@
+name: CI Cost Profiler & Auto-Optimizer
+description: Scan GitHub Actions workflows for wasted runner minutes and report estimated $/mo savings.
+author: Srinivasan-78
+
+inputs:
+  path:
+    description: Path to repository root
+    required: false
+    default: "."
+  format:
+    description: Output format (markdown, text, json)
+    required: false
+    default: "markdown"
+  fail-on-findings:
+    description: Fail the step if optimization findings are detected
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.13"
+
+    - name: Install ci-cost-optimizer
+      shell: bash
+      run: pip install --quiet "${{ github.action_path }}"
+
+    - name: Run CI Cost Profiler
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_FAIL: ${{ inputs.fail-on-findings }}
+      run: |
+        args=("$INPUT_PATH" --format "$INPUT_FORMAT")
+        if [ "$INPUT_FAIL" = "true" ]; then
+          args+=(--fail-on-findings)
+        fi
+        report="$(ci-cost analyze "${args[@]}")"
+        echo "$report"
+        if [ "$INPUT_FORMAT" = "markdown" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          echo "$report" >> "$GITHUB_STEP_SUMMARY"
+        fi

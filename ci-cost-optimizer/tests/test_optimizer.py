@@ -1,0 +1,49 @@
+"""Tests for YAML auto-optimizer."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+from ci_cost_optimizer.analyzer import analyze_workflow_file
+from ci_cost_optimizer.optimizer import optimize_workflow_file
+
+SAMPLE_WORKFLOW = """
+name: CI
+on: [push, pull_request]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pytest
+"""
+
+
+def test_optimize_workflow_file_applies_all_fixes_and_is_idempotent(tmp_path: Path) -> None:
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    wf = wf_dir / "ci.yml"
+    wf.write_text(SAMPLE_WORKFLOW, encoding="utf-8")
+
+    diff, changes = optimize_workflow_file(wf, apply=True)
+    assert diff
+    assert len(changes) >= 5
+
+    # Re-analyzing the optimized file should yield 0 findings
+    remaining = analyze_workflow_file(wf, tmp_path)
+    assert remaining == []
+
+    # Second run should be a no-op
+    diff2, changes2 = optimize_workflow_file(wf, apply=False)
+    assert diff2 == ""
+    assert changes2 == []
+
+    parsed = yaml.safe_load(wf.read_text(encoding="utf-8"))
+    assert parsed["concurrency"]["cancel-in-progress"] is True
+    assert parsed["jobs"]["build"]["runs-on"] == "ubuntu-latest"
+    assert parsed["jobs"]["build"]["timeout-minutes"] == 20
