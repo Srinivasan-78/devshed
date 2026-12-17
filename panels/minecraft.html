@@ -122,6 +122,34 @@
       border-color: var(--c-signal);
       color: var(--c-body);
     }
+    .quick-edit-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 0.65rem;
+      margin: 0 0 0.85rem;
+      padding: 0.75rem;
+      border: 1px solid var(--c-rule);
+      border-radius: var(--ds-radius-sm);
+      background: var(--c-panel-2);
+    }
+    .qe-toggle {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      color: var(--c-body);
+      cursor: pointer;
+    }
+    .qe-field {
+      display: grid;
+      gap: 0.25rem;
+    }
+    .qe-field label {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--c-mute);
+    }
   </style>
 </head>
 <body>
@@ -180,13 +208,45 @@
         <button type="button" class="ds-btn preset-btn" data-preset="creative" aria-pressed="false">Creative Sandbox</button>
         <button type="button" class="ds-btn preset-btn" data-preset="hardcore" aria-pressed="false">Hardcore</button>
       </div>
+      <div class="quick-edit-grid" aria-label="Quick-edit security and gameplay toggles">
+        <label class="qe-toggle">
+          <input id="qe-online-mode" type="checkbox" checked />
+          online-mode
+        </label>
+        <label class="qe-toggle">
+          <input id="qe-white-list" type="checkbox" checked />
+          white-list
+        </label>
+        <label class="qe-toggle">
+          <input id="qe-enforce-whitelist" type="checkbox" checked />
+          enforce-whitelist
+        </label>
+        <label class="qe-toggle">
+          <input id="qe-pvp" type="checkbox" checked />
+          pvp
+        </label>
+        <div class="qe-field">
+          <label for="qe-difficulty">difficulty</label>
+          <select id="qe-difficulty" class="ds-select" style="padding:0.35rem 0.5rem;font-size:0.82rem">
+            <option value="peaceful">peaceful</option>
+            <option value="easy">easy</option>
+            <option value="normal" selected>normal</option>
+            <option value="hard">hard</option>
+          </select>
+        </div>
+        <div class="qe-field">
+          <label for="qe-max-players">max-players</label>
+          <input id="qe-max-players" class="ds-input" type="number" min="1" max="1000" value="20" style="padding:0.35rem 0.5rem;font-size:0.82rem" />
+        </div>
+      </div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;font-family:var(--font-mono);font-size:0.78rem;color:var(--c-mute)">
         <span id="preset-summary">Survival SMP — balanced multiplayer survival</span>
         <span id="preset-score">Score: 100 / 100</span>
       </div>
       <pre id="preset-preview" class="ds-pre"></pre>
       <div class="ds-actions">
-        <button id="copy-preset-btn" class="ds-btn ds-btn-primary" type="button">Copy Preset</button>
+        <button id="copy-preset-btn" class="ds-btn ds-btn-primary" type="button">Copy server.properties</button>
+        <button id="download-preset-btn" class="ds-btn" type="button">Download server.properties</button>
       </div>
     </section>
   </main>
@@ -477,18 +537,68 @@
     const presetScore = document.getElementById("preset-score");
     const presetPreview = document.getElementById("preset-preview");
     const copyPresetBtn = document.getElementById("copy-preset-btn");
+    const downloadPresetBtn = document.getElementById("download-preset-btn");
+    const qeOnlineMode = document.getElementById("qe-online-mode");
+    const qeWhiteList = document.getElementById("qe-white-list");
+    const qeEnforceWhitelist = document.getElementById("qe-enforce-whitelist");
+    const qePvp = document.getElementById("qe-pvp");
+    const qeDifficulty = document.getElementById("qe-difficulty");
+    const qeMaxPlayers = document.getElementById("qe-max-players");
+    let activePresetKey = "survival";
+
+    function applyQuickEditsToBody(rawBody) {
+      const maxPlayersVal = Math.max(1, Math.min(1000, Number.parseInt(qeMaxPlayers.value, 10) || 20));
+      const overrides = {
+        "online-mode": String(qeOnlineMode.checked),
+        "white-list": String(qeWhiteList.checked),
+        "enforce-whitelist": String(qeEnforceWhitelist.checked),
+        "pvp": String(qePvp.checked),
+        "difficulty": qeDifficulty.value || "normal",
+        "max-players": String(maxPlayersVal),
+      };
+      return rawBody
+        .split("\n")
+        .map(line => {
+          const eq = line.indexOf("=");
+          if (eq === -1) return line;
+          const k = line.slice(0, eq).trim();
+          return Object.prototype.hasOwnProperty.call(overrides, k) ? `${k}=${overrides[k]}` : line;
+        })
+        .join("\n");
+    }
+
+    function renderPresetWithQuickEdits() {
+      const preset = PRESETS[activePresetKey];
+      if (!preset) return;
+      const updated = applyQuickEditsToBody(preset.body);
+      presetPreview.textContent = updated;
+      const sc = scoreServerProperties(parseServerProperties(updated));
+      const tier = sc >= 85 ? "Hardened" : sc >= 60 ? "Moderate" : "At Risk";
+      presetScore.textContent = `Score: ${sc} / 100 (${tier})`;
+    }
 
     function selectPreset(key) {
       const preset = PRESETS[key];
       if (!preset) return;
+      activePresetKey = key;
       presetButtons.forEach(btn => {
         btn.setAttribute("aria-pressed", String(btn.dataset.preset === key));
       });
       presetSummary.textContent = preset.summary;
-      presetPreview.textContent = preset.body;
-      const sc = scoreServerProperties(parseServerProperties(preset.body));
-      presetScore.textContent = `Score: ${sc} / 100`;
+      const parsed = parseServerProperties(preset.body);
+      qeOnlineMode.checked = parsed["online-mode"] === "true";
+      qeWhiteList.checked = parsed["white-list"] === "true";
+      qeEnforceWhitelist.checked = parsed["enforce-whitelist"] === "true";
+      qePvp.checked = parsed["pvp"] === "true";
+      qeDifficulty.value = parsed["difficulty"] || "normal";
+      qeMaxPlayers.value = parsed["max-players"] || "20";
+      renderPresetWithQuickEdits();
     }
+
+    [qeOnlineMode, qeWhiteList, qeEnforceWhitelist, qePvp, qeDifficulty, qeMaxPlayers].forEach(el => {
+      el.addEventListener("input", renderPresetWithQuickEdits);
+      el.addEventListener("change", renderPresetWithQuickEdits);
+    });
 
     presetButtons.forEach(btn => {
       btn.addEventListener("click", () => selectPreset(btn.dataset.preset));
@@ -500,7 +610,18 @@
       } catch (e) {
         copyPresetBtn.textContent = "Copy failed - select the text";
       }
-      setTimeout(() => (copyPresetBtn.textContent = "Copy Preset"), 1500);
+      setTimeout(() => (copyPresetBtn.textContent = "Copy server.properties"), 1500);
+    });
+    downloadPresetBtn.addEventListener("click", () => {
+      const blob = new Blob([presetPreview.textContent + "\n"], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "server.properties";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
     });
     selectPreset("survival");
   </script>

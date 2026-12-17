@@ -14,7 +14,9 @@ def format_terminal(report: RepoReport) -> str:
         f"Workflows scanned: {report.workflows_scanned} | Findings: {len(report.findings)} "
         f"({report.auto_fixable_count} auto-fixable)",
         f"Estimated savings: ~{report.total_monthly_minutes_saved:.1f} min/mo "
-        f"(~${report.total_monthly_dollars_saved:.2f}/mo)",
+        f"(~${report.total_monthly_dollars_saved:.2f}/mo) | "
+        f"~{report.total_annual_hours_saved:.1f} hours/yr "
+        f"(~${report.total_annual_dollars_saved:.2f}/yr)",
         "",
     ]
 
@@ -34,6 +36,22 @@ def format_terminal(report: RepoReport) -> str:
     if not report.findings:
         lines.append("No cost optimization issues found.")
         return "\n".join(lines)
+
+    active_categories = [
+        (cat, stats)
+        for cat, stats in report.savings_by_category.items()
+        if stats["findings_count"] > 0
+    ]
+    if active_categories:
+        lines.append("Savings breakdown by category:")
+        for cat, stats in active_categories:
+            lines.append(
+                f"  - {cat}: {stats['findings_count']} finding(s), "
+                f"~${stats['monthly_dollars_saved']:.2f}/mo "
+                f"(~${stats['annual_dollars_saved']:.2f}/yr, "
+                f"~{stats['annual_hours_saved']:.1f} hours/yr)"
+            )
+        lines.append("")
 
     for idx, f in enumerate(report.findings, 1):
         loc = f"{f.workflow_file}" + (f" [{f.job_id}]" if f.job_id else "")
@@ -55,6 +73,8 @@ def format_markdown(report: RepoReport) -> str:
         f"- **Findings:** {len(report.findings)} ({report.auto_fixable_count} auto-fixable)",
         f"- **Estimated monthly savings:** **~${report.total_monthly_dollars_saved:.2f}/mo** "
         f"(~{report.total_monthly_minutes_saved:.1f} min/mo)",
+        f"- **Estimated annual savings:** **~${report.total_annual_dollars_saved:.2f}/yr** "
+        f"(~{report.total_annual_hours_saved:.1f} hours/yr)",
         "",
     ]
 
@@ -73,6 +93,28 @@ def format_markdown(report: RepoReport) -> str:
     if not report.findings:
         lines.append("All scanned workflows are optimized.")
         return "\n".join(lines)
+
+    active_categories = [
+        (cat, stats)
+        for cat, stats in report.savings_by_category.items()
+        if stats["findings_count"] > 0
+    ]
+    if active_categories:
+        lines.extend(
+            [
+                "### Savings Breakdown by Category",
+                "",
+                "| Category | Findings | Monthly Savings | Annualized Savings |",
+                "| --- | --- | --- | --- |",
+            ]
+        )
+        for cat, stats in active_categories:
+            lines.append(
+                f"| `{cat}` | {stats['findings_count']} | "
+                f"~${stats['monthly_dollars_saved']:.2f}/mo ({stats['monthly_minutes_saved']:.0f}m) | "
+                f"~${stats['annual_dollars_saved']:.2f}/yr ({stats['annual_hours_saved']:.1f}h) |"
+            )
+        lines.append("")
 
     lines.extend(
         [

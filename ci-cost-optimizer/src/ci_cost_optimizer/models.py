@@ -36,6 +36,33 @@ class RuleId(str, Enum):
     UNPINNED_ACTION = "unpinned-action"
 
 
+SAVINGS_CATEGORIES: tuple[str, ...] = (
+    "caching",
+    "triggers",
+    "concurrency",
+    "runner_os",
+    "matrix",
+    "timeout",
+    "security",
+)
+
+RULE_CATEGORY_MAP: dict[RuleId, str] = {
+    RuleId.MISSING_DEPENDENCY_CACHE: "caching",
+    RuleId.MISSING_DOCKER_CACHE: "caching",
+    RuleId.UNFILTERED_TRIGGERS: "triggers",
+    RuleId.MISSING_CONCURRENCY: "concurrency",
+    RuleId.EXPENSIVE_RUNNER_OS: "runner_os",
+    RuleId.REDUNDANT_MATRIX: "matrix",
+    RuleId.MISSING_TIMEOUT: "timeout",
+    RuleId.UNPINNED_ACTION: "security",
+}
+
+
+def category_for_rule(rule_id: RuleId) -> str:
+    """Return the savings breakdown category for a static analysis rule."""
+    return RULE_CATEGORY_MAP[rule_id]
+
+
 def runner_os_family(runs_on: Any) -> str:
     """Classify a GitHub Actions `runs-on` value into ubuntu, windows, or macos."""
     text = str(runs_on or "").lower()
@@ -122,6 +149,42 @@ class RepoReport:
         return round(sum(f.estimated_monthly_dollars_saved for f in self.findings), 2)
 
     @property
+    def total_annual_hours_saved(self) -> float:
+        return round((self.total_monthly_minutes_saved * 12.0) / 60.0, 1)
+
+    @property
+    def total_annual_dollars_saved(self) -> float:
+        return round(self.total_monthly_dollars_saved * 12.0, 2)
+
+    @property
+    def savings_by_category(self) -> dict[str, dict[str, float | int]]:
+        """Aggregate findings count, monthly savings, and annualized savings by category."""
+        totals: dict[str, dict[str, float]] = {
+            cat: {"count": 0.0, "minutes": 0.0, "dollars": 0.0}
+            for cat in SAVINGS_CATEGORIES
+        }
+        for finding in self.findings:
+            cat = category_for_rule(finding.rule_id)
+            bucket = totals[cat]
+            bucket["count"] += 1.0
+            bucket["minutes"] += finding.estimated_monthly_minutes_saved
+            bucket["dollars"] += finding.estimated_monthly_dollars_saved
+
+        breakdown: dict[str, dict[str, float | int]] = {}
+        for cat in SAVINGS_CATEGORIES:
+            bucket = totals[cat]
+            monthly_min = round(bucket["minutes"], 1)
+            monthly_usd = round(bucket["dollars"], 2)
+            breakdown[cat] = {
+                "findings_count": int(bucket["count"]),
+                "monthly_minutes_saved": monthly_min,
+                "monthly_dollars_saved": monthly_usd,
+                "annual_hours_saved": round((monthly_min * 12.0) / 60.0, 1),
+                "annual_dollars_saved": round(monthly_usd * 12.0, 2),
+            }
+        return breakdown
+
+    @property
     def auto_fixable_count(self) -> int:
         return sum(1 for f in self.findings if f.auto_fixable)
 
@@ -133,6 +196,9 @@ class RepoReport:
             "auto_fixable_count": self.auto_fixable_count,
             "estimated_monthly_minutes_saved": self.total_monthly_minutes_saved,
             "estimated_monthly_dollars_saved": self.total_monthly_dollars_saved,
+            "estimated_annual_hours_saved": self.total_annual_hours_saved,
+            "estimated_annual_dollars_saved": self.total_annual_dollars_saved,
+            "savings_by_category": self.savings_by_category,
             "findings": [f.to_dict() for f in self.findings],
             "profile": asdict(self.profile) if self.profile else None,
         }

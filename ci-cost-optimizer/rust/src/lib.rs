@@ -1,7 +1,7 @@
 //! Static analyzer and auto-optimizer for GitHub Actions CI cost waste.
 
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -100,6 +100,42 @@ pub enum RuleId {
     UnpinnedAction,
 }
 
+/// Ordered list of savings breakdown categories.
+pub const SAVINGS_CATEGORIES: &[&str] = &[
+    "caching",
+    "triggers",
+    "concurrency",
+    "runner_os",
+    "matrix",
+    "timeout",
+    "security",
+];
+
+impl RuleId {
+    /// Return the savings breakdown category for this rule.
+    pub fn category(self) -> &'static str {
+        match self {
+            RuleId::MissingDependencyCache | RuleId::MissingDockerCache => "caching",
+            RuleId::UnfilteredTriggers => "triggers",
+            RuleId::MissingConcurrency => "concurrency",
+            RuleId::ExpensiveRunnerOs => "runner_os",
+            RuleId::RedundantMatrix => "matrix",
+            RuleId::MissingTimeout => "timeout",
+            RuleId::UnpinnedAction => "security",
+        }
+    }
+}
+
+/// Savings breakdown for a single optimization category.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CategorySavings {
+    pub findings_count: usize,
+    pub monthly_minutes_saved: f64,
+    pub monthly_dollars_saved: f64,
+    pub annual_hours_saved: f64,
+    pub annual_dollars_saved: f64,
+}
+
 /// A single cost-optimization finding in a workflow file.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Finding {
@@ -124,6 +160,9 @@ pub struct RepoReport {
     pub auto_fixable_count: usize,
     pub estimated_monthly_minutes_saved: f64,
     pub estimated_monthly_dollars_saved: f64,
+    pub estimated_annual_hours_saved: f64,
+    pub estimated_annual_dollars_saved: f64,
+    pub savings_by_category: BTreeMap<String, CategorySavings>,
     pub findings: Vec<Finding>,
 }
 
@@ -148,6 +187,40 @@ impl RepoReport {
                 .map(|f| f.estimated_monthly_dollars_saved)
                 .sum(),
         );
+        let estimated_annual_hours_saved = round1((estimated_monthly_minutes_saved * 12.0) / 60.0);
+        let estimated_annual_dollars_saved = round2(estimated_monthly_dollars_saved * 12.0);
+
+        let mut raw_totals: BTreeMap<&'static str, (usize, f64, f64)> = SAVINGS_CATEGORIES
+            .iter()
+            .map(|&cat| (cat, (0usize, 0.0f64, 0.0f64)))
+            .collect();
+
+        for finding in &findings {
+            let entry = raw_totals
+                .entry(finding.rule_id.category())
+                .or_insert((0, 0.0, 0.0));
+            entry.0 += 1;
+            entry.1 += finding.estimated_monthly_minutes_saved;
+            entry.2 += finding.estimated_monthly_dollars_saved;
+        }
+
+        let savings_by_category = raw_totals
+            .into_iter()
+            .map(|(cat, (count, min_sum, usd_sum))| {
+                let monthly_minutes_saved = round1(min_sum);
+                let monthly_dollars_saved = round2(usd_sum);
+                (
+                    cat.to_string(),
+                    CategorySavings {
+                        findings_count: count,
+                        monthly_minutes_saved,
+                        monthly_dollars_saved,
+                        annual_hours_saved: round1((monthly_minutes_saved * 12.0) / 60.0),
+                        annual_dollars_saved: round2(monthly_dollars_saved * 12.0),
+                    },
+                )
+            })
+            .collect();
 
         Self {
             target: target.into(),
@@ -156,6 +229,9 @@ impl RepoReport {
             auto_fixable_count,
             estimated_monthly_minutes_saved,
             estimated_monthly_dollars_saved,
+            estimated_annual_hours_saved,
+            estimated_annual_dollars_saved,
+            savings_by_category,
             findings,
         }
     }
@@ -1056,8 +1132,11 @@ pub fn format_terminal(report: &RepoReport) -> String {
             report.workflows_scanned, report.total_findings, report.auto_fixable_count
         ),
         format!(
-            "Estimated savings: ~{:.1} min/mo (~${:.2}/mo)",
-            report.estimated_monthly_minutes_saved, report.estimated_monthly_dollars_saved
+            "Estimated savings: ~{:.1} min/mo (~${:.2}/mo) | ~{:.1} hours/yr (~${:.2}/yr)",
+            report.estimated_monthly_minutes_saved,
+            report.estimated_monthly_dollars_saved,
+            report.estimated_annual_hours_saved,
+            report.estimated_annual_dollars_saved
         ),
         String::new(),
     ];
@@ -1065,6 +1144,26 @@ pub fn format_terminal(report: &RepoReport) -> String {
     if report.findings.is_empty() {
         lines.push("No cost optimization issues found.".to_string());
         return lines.join("\n");
+    }
+
+    let active_categories: Vec<(&String, &CategorySavings)> = report
+        .savings_by_category
+        .iter()
+        .filter(|(_, s)| s.findings_count > 0)
+        .collect();
+    if !active_categories.is_empty() {
+        lines.push("Savings breakdown by category:".to_string());
+        for (cat, stats) in active_categories {
+            lines.push(format!(
+                "  - {}: {} finding(s), ~${:.2}/mo (~${:.2}/yr, ~{:.1} hours/yr)",
+                cat,
+                stats.findings_count,
+                stats.monthly_dollars_saved,
+                stats.annual_dollars_saved,
+                stats.annual_hours_saved
+            ));
+        }
+        lines.push(String::new());
     }
 
     for (idx, f) in report.findings.iter().enumerate() {
@@ -1101,12 +1200,40 @@ pub fn format_markdown(report: &RepoReport) -> String {
             "- **Estimated monthly savings:** **~${:.2}/mo** (~{:.1} min/mo)",
             report.estimated_monthly_dollars_saved, report.estimated_monthly_minutes_saved
         ),
+        format!(
+            "- **Estimated annual savings:** **~${:.2}/yr** (~{:.1} hours/yr)",
+            report.estimated_annual_dollars_saved, report.estimated_annual_hours_saved
+        ),
         String::new(),
     ];
 
     if report.findings.is_empty() {
         lines.push("All scanned workflows are optimized.".to_string());
         return lines.join("\n");
+    }
+
+    let active_categories: Vec<(&String, &CategorySavings)> = report
+        .savings_by_category
+        .iter()
+        .filter(|(_, s)| s.findings_count > 0)
+        .collect();
+    if !active_categories.is_empty() {
+        lines.push("### Savings Breakdown by Category".to_string());
+        lines.push(String::new());
+        lines.push("| Category | Findings | Monthly Savings | Annualized Savings |".to_string());
+        lines.push("| --- | --- | --- | --- |".to_string());
+        for (cat, stats) in active_categories {
+            lines.push(format!(
+                "| `{}` | {} | ~${:.2}/mo ({:.0}m) | ~${:.2}/yr ({:.1}h) |",
+                cat,
+                stats.findings_count,
+                stats.monthly_dollars_saved,
+                stats.monthly_minutes_saved,
+                stats.annual_dollars_saved,
+                stats.annual_hours_saved
+            ));
+        }
+        lines.push(String::new());
     }
 
     lines.push("| Severity | Workflow | Job | Issue | Est. Savings/mo |".to_string());
@@ -1385,15 +1512,62 @@ jobs:
         assert_eq!(parsed["target"], "owner/repo");
         assert_eq!(parsed["workflows_scanned"], 1);
         assert_eq!(parsed["total_findings"], 3);
+        assert_eq!(
+            parsed["estimated_annual_dollars_saved"],
+            round2(report.estimated_monthly_dollars_saved * 12.0)
+        );
+        assert_eq!(
+            parsed["estimated_annual_hours_saved"],
+            round1((report.estimated_monthly_minutes_saved * 12.0) / 60.0)
+        );
+        for cat in SAVINGS_CATEGORIES {
+            assert!(
+                parsed["savings_by_category"].get(*cat).is_some(),
+                "Missing category {cat} in JSON"
+            );
+        }
 
         let md = format_markdown(&report);
         assert!(md.contains("## CI Cost Profiler & Auto-Optimizer Report"));
+        assert!(md.contains("Estimated annual savings:"));
+        assert!(md.contains("### Savings Breakdown by Category"));
         assert!(md.contains("| Severity | Workflow | Job | Issue | Est. Savings/mo |"));
         assert!(md.contains(".github/workflows/fmt.yml"));
 
         let term = format_terminal(&report);
         assert!(term.contains("CI Cost Profiler & Auto-Optimizer — owner/repo"));
         assert!(term.contains("Workflows scanned: 1 | Findings: 3"));
+        assert!(term.contains("hours/yr"));
+        assert!(term.contains("Savings breakdown by category:"));
+    }
+
+    #[test]
+    fn report_computes_annualized_savings_and_category_breakdown() {
+        let yaml = r#"
+name: BreakdownTest
+on: push
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v2
+      - uses: actions/setup-node@v4
+      - run: npm test
+"#;
+        let findings = analyze_workflow_str(yaml, ".github/workflows/bd.yml");
+        let report = RepoReport::new("owner/repo", 1, findings);
+
+        assert_eq!(report.savings_by_category.len(), SAVINGS_CATEGORIES.len());
+        assert!(report.estimated_annual_dollars_saved > report.estimated_monthly_dollars_saved);
+        assert!(report.estimated_annual_hours_saved > 0.0);
+
+        assert!(report.savings_by_category["caching"].findings_count >= 1);
+        assert!(report.savings_by_category["triggers"].findings_count >= 1);
+        assert!(report.savings_by_category["concurrency"].findings_count >= 1);
+        assert!(report.savings_by_category["runner_os"].findings_count >= 1);
+        assert!(report.savings_by_category["timeout"].findings_count >= 1);
+        assert!(report.savings_by_category["security"].findings_count >= 1);
+        assert_eq!(report.savings_by_category["matrix"].findings_count, 0);
     }
 
     #[test]
