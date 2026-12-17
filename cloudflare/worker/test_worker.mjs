@@ -1,0 +1,135 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import worker, { validateExternalUrl, renderBadgeSvg } from "./index.js";
+
+test("GET /devshed/api/health returns ok, edge colo, and CORS headers", async () => {
+  const req = new Request("https://srinidevops.com/devshed/api/health");
+  const res = await worker.fetch(req);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("access-control-allow-origin"), "*");
+  const body = await res.json();
+  assert.deepEqual(body, { ok: true, edge: "local" });
+});
+
+test("OPTIONS preflight returns 204 with CORS headers", async () => {
+  const req = new Request("https://srinidevops.com/devshed/api/health", { method: "OPTIONS" });
+  const res = await worker.fetch(req);
+  assert.equal(res.status, 204);
+  assert.equal(res.headers.get("access-control-allow-origin"), "*");
+  assert.match(res.headers.get("access-control-allow-methods") || "", /GET/);
+});
+
+test("SSRF policy blocks private, loopback, metadata, non-https, and local hosts", () => {
+  const blocked = [
+    "http://example.com/file.md",
+    "https://localhost/admin",
+    "https://127.0.0.1/health",
+    "https://[::1]/health",
+    "https://169.254.169.254/latest/meta-data/",
+    "https://10.0.0.1/secret",
+    "https://172.16.0.1/secret",
+    "https://172.31.255.254/secret",
+    "https://192.168.1.10/secret",
+    "https://metadata.google.internal/computeMetadata/v1/",
+    "https://printer.local/status",
+    "https://user:pass@example.com/doc",
+    "https://2130706433/",
+  ];
+
+  for (const url of blocked) {
+    const res = validateExternalUrl(url);
+    assert.equal(res.ok, false, `Expected ${url} to be blocked`);
+  }
+
+  const allowed = validateExternalUrl("https://example.com/docs/readme.md");
+  assert.equal(allowed.ok, true);
+});
+
+test("GET /devshed/api/fetch-url and /health-probe reject SSRF targets with 400", async () => {
+  for (const endpoint of ["fetch-url", "health-probe"]) {
+    const req = new Request(
+      `https://srinidevops.com/devshed/api/${endpoint}?url=${encodeURIComponent("http://127.0.0.1:8080/health")}`
+    );
+    const res = await worker.fetch(req);
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.ok, false);
+  }
+});
+
+test("GET /devshed/api/fetch-url enforces 512KB limit", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response("a".repeat(513 * 1024), {
+      status: 200,
+      headers: { "content-type": "text/plain" },
+    });
+
+  try {
+    const req = new Request(
+      `https://srinidevops.com/devshed/api/fetch-url?url=${encodeURIComponent("https://example.com/large.txt")}`
+    );
+    const res = await worker.fetch(req);
+    assert.equal(res.status, 413);
+    const body = await res.json();
+    assert.equal(body.ok, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("GET /devshed/api/badge escapes XSS payloads and sanitizes colors", async () => {
+  const svg = renderBadgeSvg('<script>alert(1)</script>', '"xss"&<>', 'red" onclick="alert(1)');
+  assert.doesNotMatch(svg, /<script>/);
+  assert.doesNotMatch(svg, /onclick=/);
+  assert.match(svg, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.match(svg, /&quot;xss&quot;&amp;&lt;&gt;/);
+
+  const req = new Request(
+    "https://srinidevops.com/devshed/api/badge?label=CI%20Cost&value=%241%2C200%2Fyr&color=brightgreen"
+  );
+  const res = await worker.fetch(req);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+  const text = await res.text();
+  assert.match(text, /^<svg /);
+  assert.match(text, /CI Cost/);
+});
+
+test("GET /devshed/api/gh-workflows validates repo format and fetches YAML", async () => {
+  const badReq = new Request("https://srinidevops.com/devshed/api/gh-workflows?repo=invalid");
+  const badRes = await worker.fetch(badReq);
+  assert.equal(badRes.status, 400);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/contents/.github/workflows")) {
+      return new Response(
+        JSON.stringify([
+          {
+            name: "ci.yml",
+            path: ".github/workflows/ci.yml",
+            sha: "abc123",
+            type: "file",
+            download_url: "https://raw.githubusercontent.com/owner/repo/main/.github/workflows/ci.yml",
+          },
+        ]),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    return new Response("name: CI\non: [push]\n", { status: 200 });
+  };
+
+  try {
+    const req = new Request("https://srinidevops.com/devshed/api/gh-workflows?repo=owner/repo");
+    const res = await worker.fetch(req);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.count, 1);
+    assert.equal(body.workflows[0].name, "ci.yml");
+    assert.match(body.workflows[0].content, /name: CI/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
