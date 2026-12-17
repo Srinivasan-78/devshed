@@ -96,6 +96,42 @@
             body_format: json
             body:
               text: "Rollback triggered: {{ app_name }} {{ target_version }} failed ({{ failure_reason }})"
+              app_version: "{{ target_version }}"
+              status: "{{ 'rollback' if (rollback_restored | bool) else 'failed' }}"
+              rollback_restored: "{{ rollback_restored | bool }}"
+              timestamp: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+              blocks:
+                - type: section
+                  text:
+                    type: mrkdwn
+                    text: "*Rollback triggered:* `{{ app_name }}` (`{{ target_version }}`) failed (`{{ failure_reason }}`)"
+                - type: section
+                  fields:
+                    - type: mrkdwn
+                      text: "*app_version:*\n{{ target_version }}"
+                    - type: mrkdwn
+                      text: "*status:*\n{{ 'rollback' if (rollback_restored | bool) else 'failed' }}"
+                    - type: mrkdwn
+                      text: "*rollback_restored:*\n{{ rollback_restored | bool }}"
+                    - type: mrkdwn
+                      text: "*timestamp:*\n{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+              embeds:
+                - title: "Deployment Rollback: {{ app_name }}"
+                  description: "Deployment of {{ target_version }} failed ({{ failure_reason }})"
+                  color: 15158332
+                  fields:
+                    - name: app_version
+                      value: "{{ target_version }}"
+                      inline: true
+                    - name: status
+                      value: "{{ 'rollback' if (rollback_restored | bool) else 'failed' }}"
+                      inline: true
+                    - name: rollback_restored
+                      value: "{{ rollback_restored | bool }}"
+                      inline: true
+                    - name: timestamp
+                      value: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+                      inline: false
             status_code: [200, 201, 202]
             timeout: 10
           when: vault_notify_webhook_url | default('') | length > 0
