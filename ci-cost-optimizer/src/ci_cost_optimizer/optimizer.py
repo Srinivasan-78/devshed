@@ -124,13 +124,17 @@ def optimize_workflow_dict(
 
                 if uses_base in DEPENDENCY_SETUP_ACTIONS and not has_cache:
                     cache_val, _ = DEPENDENCY_SETUP_ACTIONS[uses_base]
-                    with_cfg = step.setdefault("with", {})
+                    if step.get("with") is None:
+                        step["with"] = {}
+                    with_cfg = step["with"]
                     if isinstance(with_cfg, dict) and not with_cfg.get("cache"):
                         with_cfg["cache"] = cache_val
                         changes.append(f"Enabled cache: {cache_val} on {uses_base} in {job_id}")
 
                 if uses_base == "docker/build-push-action":
-                    with_cfg = step.setdefault("with", {})
+                    if step.get("with") is None:
+                        step["with"] = {}
+                    with_cfg = step["with"]
                     if isinstance(with_cfg, dict) and not (
                         with_cfg.get("cache-from") or with_cfg.get("cache-to")
                     ):

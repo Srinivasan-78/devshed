@@ -11,6 +11,7 @@ bin/worker.sh). This is the part of app/services/tasks.py that talked to the DB.
 Reads DATABASE_URL from the environment.
 """
 import json
+import math
 import os
 import sys
 
@@ -61,7 +62,7 @@ def set_active(resource_id, outputs_file, hours):
         hours_val = float(hours)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"hours must be a positive number, got {hours!r}") from exc
-    if hours_val <= 0:
+    if not math.isfinite(hours_val) or hours_val <= 0:
         raise ValueError(f"hours must be positive, got {hours!r}")
     with open(outputs_file, encoding="utf-8") as handle:
         outputs = handle.read()

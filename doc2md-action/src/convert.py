@@ -686,7 +686,10 @@ def write_summary(results: list[Result], total_tokens: int, saved_pct: float) ->
 
 
 def _convert_one(source: Path, cfg: Config) -> tuple[Result, str]:
-    display = os.path.relpath(source, Path.cwd())
+    try:
+        display = os.path.relpath(source, Path.cwd())
+    except ValueError:
+        display = str(source)
     result = Result(source=display, source_bytes=source.stat().st_size)
 
     if cfg.max_file_bytes and result.source_bytes > cfg.max_file_bytes:
