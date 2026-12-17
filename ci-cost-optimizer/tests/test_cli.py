@@ -36,3 +36,45 @@ def test_cli_optimize_preview_does_not_modify_file(tmp_path: Path, capsys) -> No
     assert rc == 0
     assert wf.read_text(encoding="utf-8") == original
     assert "PROPOSED:" in capsys.readouterr().out
+
+
+def test_cli_open_pr_dry_run(tmp_path: Path, capsys) -> None:
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    wf = wf_dir / "ci.yml"
+    original = "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"
+    wf.write_text(original, encoding="utf-8")
+
+    rc = main(["open-pr", str(tmp_path), "--dry-run"])
+    assert rc == 0
+    assert wf.read_text(encoding="utf-8") == original
+    out = capsys.readouterr().out
+    assert "[dry-run] Would create branch: chore/ci-cost-optimize" in out
+    assert "## CI Cost Profiler & Auto-Optimizer Report" in out
+
+
+def test_cli_open_pr_dry_run_already_optimized(tmp_path: Path, capsys) -> None:
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    wf = wf_dir / "ci.yml"
+    wf.write_text(
+        """name: Optimized
+on:
+  push:
+    paths-ignore: ["**.md"]
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: echo ok
+""",
+        encoding="utf-8",
+    )
+
+    rc = main(["open-pr", str(tmp_path), "--dry-run"])
+    assert rc == 0
+    assert "already optimized" in capsys.readouterr().out

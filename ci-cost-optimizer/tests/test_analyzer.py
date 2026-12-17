@@ -86,3 +86,57 @@ def test_analyze_clean_workflow_returns_zero_findings(tmp_path: Path) -> None:
 
     findings = analyze_workflow_file(wf, tmp_path)
     assert findings == []
+
+
+def test_analyze_detects_redundant_matrix_waste(tmp_path: Path) -> None:
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    wf = wf_dir / "matrix.yml"
+    wf.write_text(
+        """
+name: Matrix CI
+on:
+  push:
+    paths-ignore: ["**.md"]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  lint:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - run: ruff check .
+  test-no-fail-fast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - run: pytest
+  test-clean-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: true
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - run: pytest
+""",
+        encoding="utf-8",
+    )
+
+    findings = analyze_workflow_file(wf, tmp_path)
+    matrix_findings = [f for f in findings if f.rule_id == RuleId.REDUNDANT_MATRIX]
+    assert {f.job_id for f in matrix_findings} == {"lint", "test-no-fail-fast"}
+
+    lint_finding = next(f for f in matrix_findings if f.job_id == "lint")
+    assert "multi-OS matrix" in lint_finding.description
+    assert "fail-fast: false" in lint_finding.description
+    assert lint_finding.estimated_monthly_dollars_saved > 0
