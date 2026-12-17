@@ -14,10 +14,15 @@ const HTML_EXTS = new Set(["html", "htm", "xml"]);
 // Binary .xls is different: SheetJS reads BIFF directly, so it stays supported.
 const NEEDS_LIBREOFFICE = new Set(["doc", "ppt"]);
 
-// One conversion per core, but pdf.js and Tesseract each run their own threads,
-// so leave headroom rather than saturating the machine.
-const CONCURRENCY = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
+// Bounded async concurrency pool of 4 for file and page conversions.
+const CONCURRENCY = 4;
 const OCR_WORKERS = Math.max(1, Math.min(3, CONCURRENCY - 1));
+
+const MODEL_CONTEXTS = [
+  { name: "GPT-4o", limit: 128_000, label: "128k" },
+  { name: "Claude", limit: 200_000, label: "200k" },
+  { name: "Gemini", limit: 1_000_000, label: "1M" },
+];
 
 const state = { results: [], busy: false };
 
@@ -202,11 +207,13 @@ async function convertPdf(file, cfg, result) {
   result.pages = doc.numPages;
 
   const zoom = cfg.ocrDpi / 72;
-  const pages = [];
+  const pages = new Array(doc.numPages).fill("");
+  const pageNumbers = Array.from({ length: doc.numPages }, (_, i) => i + 1);
   let ocrBroken = false;
+  let ocrWarned = false;
 
   try {
-    for (let index = 1; index <= doc.numPages; index += 1) {
+    await runPool(pageNumbers, CONCURRENCY, async (index) => {
       const page = await doc.getPage(index);
       try {
         const content = await page.getTextContent();
@@ -227,17 +234,20 @@ async function convertPdf(file, cfg, result) {
           } catch (error) {
             // Like the Action without tesseract: warn and keep the text layer.
             ocrBroken = true;
-            result.warnings.push(`OCR unavailable (${error.message}), OCR skipped`);
+            if (!ocrWarned) {
+              ocrWarned = true;
+              result.warnings.push(`OCR unavailable (${error.message}), OCR skipped`);
+            }
           } finally {
             canvas.width = 0;
             canvas.height = 0;
           }
         }
-        pages.push(text);
+        pages[index - 1] = text;
       } finally {
         page.cleanup();
       }
-    }
+    });
   } finally {
     await doc.destroy();
   }
@@ -662,6 +672,9 @@ const resultsSection = document.getElementById("results");
 const tableBody = document.querySelector("#table tbody");
 const statusBox = document.getElementById("status");
 const preview = document.getElementById("preview");
+const contextMeter = document.getElementById("context-meter");
+const remoteUrlInput = document.getElementById("remote-url");
+const fetchUrlButton = document.getElementById("fetch-url");
 const toolbarButtons = document.querySelectorAll(".toolbar button");
 
 function setStatus(text) {
@@ -671,6 +684,7 @@ function setStatus(text) {
 
 function setBusy(busy) {
   for (const button of toolbarButtons) button.disabled = busy;
+  if (fetchUrlButton) fetchUrlButton.disabled = busy;
 }
 
 let renderQueued = false;
@@ -743,6 +757,26 @@ function draw() {
   document.getElementById("totals").textContent =
     `Converted ${converted} of ${state.results.length} files, about ${tokens.toLocaleString()} tokens ` +
     `(${savedPct.toFixed(1)}% smaller than the raw inputs).`;
+  renderContextMeter(tokens);
+}
+
+function renderContextMeter(tokens) {
+  if (!contextMeter) return;
+  if (state.results.length === 0) {
+    contextMeter.replaceChildren();
+    return;
+  }
+  const badges = MODEL_CONTEXTS.map(({ name, limit, label }) => {
+    const pct = (tokens / limit) * 100;
+    const status = pct > 100 ? "Over" : pct > 80 ? "Tight" : "Fits";
+    const cls = pct > 100 ? "fit-over" : pct > 80 ? "fit-tight" : "fit-ok";
+    const badge = document.createElement("span");
+    badge.className = `fit-badge ${cls}`;
+    const pctText = pct < 0.1 && tokens > 0 ? "<0.1%" : `${pct.toFixed(1)}%`;
+    badge.textContent = `${name} (${label}): ${pctText} — ${status}`;
+    return badge;
+  });
+  contextMeter.replaceChildren(...badges);
 }
 
 function cellNode(text, className) {
@@ -983,6 +1017,131 @@ async function filesFromDataTransfer(transfer) {
 
   for (const entry of entries) await walk(entry, "");
   return files;
+}
+
+// ---------------------------------------------------------------------------
+// GitHub Repo / Raw URL-to-Markdown
+// ---------------------------------------------------------------------------
+
+function makeVirtualFile(text, relPath, mime = "text/plain;charset=utf-8") {
+  const file = new File([text], basename(relPath), { type: mime });
+  Object.defineProperty(file, "webkitRelativePath", { value: relPath });
+  return file;
+}
+
+function parseGitHubRepoSpec(raw) {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  const slugMatch = trimmed.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
+  if (slugMatch) return { owner: slugMatch[1], repo: slugMatch[2] };
+  try {
+    const url = new URL(trimmed);
+    if (url.hostname === "github.com" || url.hostname === "www.github.com") {
+      const parts = url.pathname.split("/").filter(Boolean);
+      if (parts.length === 2) return { owner: parts[0], repo: parts[1].replace(/\.git$/, "") };
+    }
+  } catch {
+    // Not a URL; handled by caller.
+  }
+  return null;
+}
+
+function inferFilenameFromUrl(url) {
+  const last = url.pathname.split("/").filter(Boolean).pop() || "remote.md";
+  if (/\.[a-z0-9]+$/i.test(last)) return last;
+  return `${last}.md`;
+}
+
+async function fetchGitHubRepoFiles(owner, repo) {
+  const headers = { Accept: "application/vnd.github+json" };
+  const files = [];
+
+  setStatus(`fetching ${owner}/${repo} README and docs…`);
+  const readmeRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/readme`, {
+    headers: { Accept: "application/vnd.github.raw+json" },
+  });
+  if (readmeRes.ok) {
+    const text = await readmeRes.text();
+    files.push(makeVirtualFile(text, `${repo}/README.md`, "text/markdown"));
+  } else if (readmeRes.status === 404) {
+    // Repo may not have a README; continue to check docs/.
+  } else {
+    throw new Error(`GitHub API returned ${readmeRes.status} for ${owner}/${repo}`);
+  }
+
+  const docsRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/docs`, { headers });
+  if (docsRes.ok) {
+    const entries = await docsRes.json();
+    if (Array.isArray(entries)) {
+      const docEntries = entries
+        .filter((entry) => entry.type === "file" && entry.download_url && /\.(md|markdown|txt|rst|html|htm|csv)$/i.test(entry.name))
+        .slice(0, 25);
+      await runPool(docEntries, CONCURRENCY, async (entry) => {
+        const res = await fetch(entry.download_url);
+        if (!res.ok) return;
+        const text = await res.text();
+        files.push(makeVirtualFile(text, `${repo}/docs/${entry.name}`));
+      });
+    }
+  }
+
+  if (files.length === 0) {
+    throw new Error(`no README or docs/*.md found in ${owner}/${repo}`);
+  }
+  return files;
+}
+
+async function fetchRemoteUrl(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error("enter a GitHub owner/repo or raw file URL");
+
+  const gh = parseGitHubRepoSpec(trimmed);
+  if (gh) return fetchGitHubRepoFiles(gh.owner, gh.repo);
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("enter a valid owner/repo or http(s):// URL");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("only http: and https: URLs are supported");
+  }
+
+  setStatus(`fetching ${parsed.hostname}…`);
+  const res = await fetch(parsed.href);
+  if (!res.ok) throw new Error(`remote server returned ${res.status}`);
+  const text = await res.text();
+  const name = inferFilenameFromUrl(parsed);
+  return [makeVirtualFile(text, name)];
+}
+
+async function handleRemoteFetch() {
+  if (!remoteUrlInput) return;
+  if (state.busy) {
+    setStatus("still converting: wait for the current batch to finish");
+    return;
+  }
+  try {
+    if (fetchUrlButton) fetchUrlButton.disabled = true;
+    const files = await fetchRemoteUrl(remoteUrlInput.value);
+    if (fetchUrlButton) fetchUrlButton.disabled = false;
+    await run(files);
+  } catch (error) {
+    if (fetchUrlButton) fetchUrlButton.disabled = false;
+    setStatus(`could not fetch remote input: ${error.message}`);
+  }
+}
+
+if (fetchUrlButton) {
+  fetchUrlButton.addEventListener("click", handleRemoteFetch);
+}
+if (remoteUrlInput) {
+  remoteUrlInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      handleRemoteFetch();
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
