@@ -226,6 +226,10 @@
         <button type="button" class="tab" data-tool="minecraft">06 MC GitOps</button>
         <button type="button" class="tab" data-tool="cicost">07 CI Cost</button>
       </nav>
+      <button id="cmd-trigger" class="cmd-trigger" type="button" aria-label="Search (Ctrl+K)" aria-haspopup="dialog" aria-controls="cmd-palette">
+        <span>Search</span>
+        <kbd aria-hidden="true">Ctrl+K</kbd>
+      </button>
       <button id="theme-toggle" class="theme-btn" type="button">
         <span class="theme-opt-light"><span aria-hidden="true">&#9632;</span> Dark</span>
         <span class="theme-opt-dark"><span aria-hidden="true">&#9633;</span> Light</span>
@@ -328,6 +332,32 @@
     <span><a href="https://srinidevops.com/garage/">All projects</a> · <a href="https://github.com/Srinivasan-78/devshed">Source</a></span>
   </footer>
 
+  <dialog id="cmd-palette" class="cmd-palette" closedby="any" aria-labelledby="cmd-palette-title">
+    <h2 id="cmd-palette-title" hidden>Command Palette</h2>
+    <div class="cmd-head">
+      <input
+        id="cmd-search"
+        class="cmd-search"
+        type="search"
+        role="combobox"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="Jump to tool or run action…"
+        aria-label="Search tools and actions"
+        aria-autocomplete="list"
+        aria-controls="cmd-results"
+        aria-expanded="true"
+        autofocus
+      />
+      <button id="cmd-close" class="cmd-close" type="button" aria-label="Close command palette">Esc</button>
+    </div>
+    <ul id="cmd-results" class="cmd-results" role="listbox" aria-label="Commands"></ul>
+    <div class="cmd-foot">
+      <span><kbd>↑</kbd> <kbd>↓</kbd> navigate · <kbd>Enter</kbd> select</span>
+      <span><kbd>Esc</kbd> close</span>
+    </div>
+  </dialog>
+
   <script>
     const TOOLS = {
       pdf: { label: "01 // Browser PDF Tools", path: "./browser-pdf-tools/" },
@@ -339,14 +369,42 @@
       cicost: { label: "07 // CI Cost Profiler & Optimizer", path: "./panels/ci-cost.html" }
     };
 
+    const LAST_TOOL_KEY = "devshed-last-tool";
     const launcher = document.getElementById("launcher");
     const workspace = document.getElementById("workspace");
     const frame = document.getElementById("tool-frame");
     const activeLabel = document.getElementById("active-label");
     const fullscreenLink = document.getElementById("fullscreen-link");
     const tabs = document.querySelectorAll(".tab");
+    const themeToggleBtn = document.getElementById("theme-toggle");
 
-    document.getElementById("theme-toggle").addEventListener("click", () => {
+    const cmdTrigger = document.getElementById("cmd-trigger");
+    const cmdPalette = document.getElementById("cmd-palette");
+    const cmdSearch = document.getElementById("cmd-search");
+    const cmdClose = document.getElementById("cmd-close");
+    const cmdResults = document.getElementById("cmd-results");
+
+    let currentTool = "home";
+    let lastTriggerEl = null;
+    let filteredCommands = [];
+    let activeIndex = 0;
+
+    function readLastTool() {
+      try {
+        const saved = localStorage.getItem(LAST_TOOL_KEY);
+        return saved && Object.hasOwn(TOOLS, saved) ? saved : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function saveLastTool(key) {
+      try {
+        localStorage.setItem(LAST_TOOL_KEY, key);
+      } catch (e) {}
+    }
+
+    themeToggleBtn.addEventListener("click", () => {
       if (window.DevShedTheme) window.DevShedTheme.toggleTheme();
     });
 
@@ -357,28 +415,217 @@
     });
 
     function selectTool(key) {
+      const targetKey = Object.hasOwn(TOOLS, key) ? key : "home";
+      currentTool = targetKey;
       tabs.forEach(t => {
-        const active = t.dataset.tool === key;
+        const active = t.dataset.tool === targetKey;
         t.classList.toggle("active", active);
         if (active) t.setAttribute("aria-current", "page");
         else t.removeAttribute("aria-current");
         if (active) t.scrollIntoView({ block: "nearest", inline: "nearest" });
       });
-      if (key === "home" || !Object.hasOwn(TOOLS, key)) {
+      if (targetKey === "home") {
         workspace.classList.remove("open");
         launcher.style.display = "block";
         frame.src = "about:blank";
         history.replaceState(null, "", "#");
         return;
       }
-      const tool = TOOLS[key];
+      const tool = TOOLS[targetKey];
+      saveLastTool(targetKey);
       launcher.style.display = "none";
       workspace.classList.add("open");
       activeLabel.textContent = tool.label;
       fullscreenLink.href = tool.path;
       frame.src = tool.path;
-      history.replaceState(null, "", "#" + key);
+      history.replaceState(null, "", "#" + targetKey);
     }
+
+    function getCommands() {
+      const lastTool = readLastTool();
+      const items = [];
+      if (lastTool) {
+        items.push({
+          id: "resume-last",
+          title: "Resume last tool: " + TOOLS[lastTool].label,
+          subtitle: "Restore previous workspace session",
+          badge: "Resume",
+          keywords: "resume last recent tool " + lastTool,
+          run: () => { location.hash = lastTool; }
+        });
+      }
+      items.push(
+        { id: "tool-home", title: "00 Home", subtitle: "All utilities · DevShed launcher", badge: "Tool", keywords: "00 home all launcher overview", run: () => { location.hash = "home"; } },
+        { id: "tool-pdf", title: "01 Browser PDF Tools", subtitle: "Merge, split, rotate, number PDFs locally", badge: "Tool", keywords: "01 pdf merge split rotate browser", run: () => { location.hash = "pdf"; } },
+        { id: "tool-doc2md", title: "02 Doc2MD", subtitle: "Convert HTML, DOCX, XLSX, PPTX, PDF to Markdown", badge: "Tool", keywords: "02 doc2md markdown converter action", run: () => { location.hash = "doc2md"; } },
+        { id: "tool-deploy", title: "03 Self-Healing Deployment", subtitle: "Blue/green health checks and automated rollbacks", badge: "Tool", keywords: "03 deploy sre blue green rollback", run: () => { location.hash = "deploy"; } },
+        { id: "tool-multicloud", title: "04 Multi-Cloud Free Tier", subtitle: "AWS, GCP, Azure, and Oracle Cloud free-tier workbench", badge: "Tool", keywords: "04 cloud multicloud aws gcp azure oracle terraform ansible", run: () => { location.hash = "multicloud"; } },
+        { id: "tool-brainrot", title: "05 Study Brainrot Generator", subtitle: "Short vertical captioned study videos from Wikipedia", badge: "Tool", keywords: "05 video brainrot python tts ffmpeg", run: () => { location.hash = "brainrot"; } },
+        { id: "tool-minecraft", title: "06 Minecraft Server GitOps", subtitle: "Declarative Git config and automated server backups", badge: "Tool", keywords: "06 minecraft mc gitops server", run: () => { location.hash = "minecraft"; } },
+        { id: "tool-cicost", title: "07 CI Cost Profiler & Optimizer", subtitle: "GitHub Actions runner minutes & YAML fixes", badge: "Tool", keywords: "07 ci cost finops github actions yaml", run: () => { location.hash = "cicost"; } },
+        {
+          id: "action-theme",
+          title: "Toggle Theme",
+          subtitle: "Switch between dark and light appearance",
+          badge: "Action",
+          keywords: "theme dark light appearance color mode",
+          run: () => { if (window.DevShedTheme) window.DevShedTheme.toggleTheme(); }
+        },
+        {
+          id: "action-fullscreen",
+          title: "Open Fullscreen",
+          subtitle: currentTool !== "home" ? "Open active tool in a dedicated tab" : "Enter browser fullscreen mode",
+          badge: "Action",
+          keywords: "fullscreen expand new tab standalone",
+          run: () => {
+            if (currentTool !== "home" && Object.hasOwn(TOOLS, currentTool)) {
+              window.open(TOOLS[currentTool].path, "_blank", "noopener");
+            } else if (document.documentElement.requestFullscreen) {
+              document.documentElement.requestFullscreen().catch(() => {});
+            }
+          }
+        }
+      );
+      return items;
+    }
+
+    function renderPaletteResults() {
+      const query = cmdSearch.value.trim().toLowerCase();
+      const all = getCommands();
+      filteredCommands = query
+        ? all.filter(item => (item.title + " " + item.subtitle + " " + item.keywords).toLowerCase().includes(query))
+        : all;
+
+      if (activeIndex >= filteredCommands.length) activeIndex = 0;
+      cmdResults.innerHTML = "";
+
+      if (filteredCommands.length === 0) {
+        cmdSearch.removeAttribute("aria-activedescendant");
+        const empty = document.createElement("li");
+        empty.className = "cmd-empty";
+        empty.setAttribute("role", "presentation");
+        empty.textContent = "No matching tools or actions.";
+        cmdResults.appendChild(empty);
+        return;
+      }
+
+      filteredCommands.forEach((item, idx) => {
+        const li = document.createElement("li");
+        li.id = "cmd-opt-" + idx;
+        li.className = "cmd-item" + (idx === activeIndex ? " is-active" : "");
+        li.setAttribute("role", "option");
+        li.setAttribute("aria-selected", idx === activeIndex ? "true" : "false");
+
+        const main = document.createElement("div");
+        main.className = "cmd-item-main";
+        const title = document.createElement("span");
+        title.className = "cmd-item-title";
+        title.textContent = item.title;
+        const sub = document.createElement("span");
+        sub.className = "cmd-item-sub";
+        sub.textContent = item.subtitle;
+        main.append(title, sub);
+
+        const badge = document.createElement("span");
+        badge.className = "cmd-item-badge";
+        badge.textContent = item.badge;
+
+        li.append(main, badge);
+        li.addEventListener("mouseenter", () => {
+          if (activeIndex !== idx) {
+            activeIndex = idx;
+            syncActiveOption();
+          }
+        });
+        li.addEventListener("click", () => executeCommand(idx));
+        cmdResults.appendChild(li);
+      });
+
+      syncActiveOption();
+    }
+
+    function syncActiveOption() {
+      const options = cmdResults.querySelectorAll('[role="option"]');
+      options.forEach((opt, idx) => {
+        const selected = idx === activeIndex;
+        opt.classList.toggle("is-active", selected);
+        opt.setAttribute("aria-selected", selected ? "true" : "false");
+        if (selected) {
+          cmdSearch.setAttribute("aria-activedescendant", opt.id);
+          opt.scrollIntoView({ block: "nearest" });
+        }
+      });
+    }
+
+    function executeCommand(idx) {
+      const item = filteredCommands[idx];
+      if (!item) return;
+      cmdPalette.close();
+      item.run();
+    }
+
+    function openPalette(triggerEl) {
+      if (cmdPalette.open) return;
+      lastTriggerEl = triggerEl || document.activeElement;
+      cmdSearch.value = "";
+      activeIndex = 0;
+      renderPaletteResults();
+      cmdPalette.showModal();
+      cmdSearch.focus();
+    }
+
+    cmdTrigger.addEventListener("click", () => openPalette(cmdTrigger));
+    cmdClose.addEventListener("click", () => cmdPalette.close());
+
+    cmdPalette.addEventListener("close", () => {
+      cmdPalette.returnValue = "";
+      const target = lastTriggerEl;
+      lastTriggerEl = null;
+      if (target && typeof target.focus === "function" && target.isConnected) {
+        target.focus();
+      }
+    });
+
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      let pressedOutside = false;
+      const isOutside = (e) => {
+        const r = cmdPalette.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      cmdPalette.addEventListener("pointerdown", (e) => { pressedOutside = isOutside(e); });
+      cmdPalette.addEventListener("pointerup", (e) => {
+        if (pressedOutside && isOutside(e)) cmdPalette.close();
+      });
+    }
+
+    cmdSearch.addEventListener("input", () => {
+      activeIndex = 0;
+      renderPaletteResults();
+    });
+
+    cmdSearch.addEventListener("keydown", (e) => {
+      if (filteredCommands.length === 0) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        activeIndex = (activeIndex + 1) % filteredCommands.length;
+        syncActiveOption();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        activeIndex = (activeIndex - 1 + filteredCommands.length) % filteredCommands.length;
+        syncActiveOption();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        executeCommand(activeIndex);
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (cmdPalette.open) cmdPalette.close();
+        else openPalette(document.activeElement);
+      }
+    });
 
     // Clicks set the hash so each tool gets a history entry; hashchange does the switching.
     tabs.forEach(t => t.addEventListener("click", () => { location.hash = t.dataset.tool; }));
@@ -389,7 +636,12 @@
     });
 
     const initial = location.hash.replace("#", "");
-    if (Object.hasOwn(TOOLS, initial)) selectTool(initial);
+    if (Object.hasOwn(TOOLS, initial)) {
+      selectTool(initial);
+    } else if (!initial) {
+      const savedTool = readLastTool();
+      if (savedTool) selectTool(savedTool);
+    }
   </script>
 </body>
 </html>
