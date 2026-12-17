@@ -21,6 +21,40 @@ PRICING_USD_PER_HOUR = {
     "oracle": {"compute": 0.0},      # always-free shape has no paid equivalent tier
 }
 
+PROVIDER_DEFAULT_REGION = {
+    "aws": "us-east-1",
+    "gcp": "us-west1",
+    "azure": "eastus",
+    "oracle": "us-ashburn-1",
+}
+
+# Approximate grid carbon intensity (gCO2eq/kWh) for common free-tier regions
+REGION_CARBON_GCO2_KWH = {
+    "us-east-1": 380,
+    "us-west-2": 92,
+    "us-west1": 89,
+    "us-central1": 410,
+    "eastus": 370,
+    "westeurope": 255,
+    "us-ashburn-1": 380,
+    "eu-north-1": 24,
+}
+
+# Monthly free-tier outbound data transfer allowance (GB) and overage rate (USD/GB)
+EGRESS_FREE_GB = {
+    "aws": 100,
+    "gcp": 1,
+    "azure": 100,
+    "oracle": 10240,
+}
+
+EGRESS_RATE_PER_GB = {
+    "aws": 0.09,
+    "gcp": 0.12,
+    "azure": 0.087,
+    "oracle": 0.0085,
+}
+
 _CACHE_LOCK = threading.Lock()
 _CACHE: dict[str, tuple[float, object]] = {}
 
@@ -51,19 +85,46 @@ def clear_cache() -> None:
         _CACHE.clear()
 
 
-def _compute_estimate(provider: str, resource_type: str) -> dict:
+def _compute_estimate(
+    provider: str,
+    resource_type: str,
+    region: str | None = None,
+) -> dict:
     hourly = PRICING_USD_PER_HOUR.get(provider, {}).get(resource_type, 0.0)
+    resolved_region = region or PROVIDER_DEFAULT_REGION.get(provider)
+    carbon_gco2_kwh = (
+        REGION_CARBON_GCO2_KWH.get(resolved_region)
+        if resolved_region is not None
+        else None
+    )
+    free_egress_gb = EGRESS_FREE_GB.get(provider, 0)
+    egress_rate_per_gb = EGRESS_RATE_PER_GB.get(provider, 0.0)
     return {
         "provider": provider,
         "resource_type": resource_type,
+        "region": resolved_region,
         "hourly_usd": hourly,
         "monthly_usd_if_paid": round(hourly * 730, 2),
+        "carbon_gco2_kwh": carbon_gco2_kwh,
+        "free_egress_gb": free_egress_gb,
+        "egress_rate_per_gb": egress_rate_per_gb,
     }
 
 
-def estimate(provider: str, resource_type: str, ttl_seconds: float = DEFAULT_CACHE_TTL_SECONDS) -> dict:
-    return get_or_set(
-        f"estimate:{provider}:{resource_type}",
-        lambda: _compute_estimate(provider, resource_type),
-        ttl_seconds=ttl_seconds,
+def estimate(
+    provider: str,
+    resource_type: str,
+    ttl_seconds: float = DEFAULT_CACHE_TTL_SECONDS,
+    region: str | None = None,
+) -> dict:
+    cache_key = (
+        f"estimate:{provider}:{resource_type}"
+        if region is None
+        else f"estimate:{provider}:{resource_type}:{region}"
     )
+    loader = (
+        (lambda: _compute_estimate(provider, resource_type))
+        if region is None
+        else (lambda: _compute_estimate(provider, resource_type, region))
+    )
+    return get_or_set(cache_key, loader, ttl_seconds=ttl_seconds)

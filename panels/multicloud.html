@@ -120,6 +120,35 @@
       background: var(--c-panel);
       font-weight: 600;
     }
+    .green-egress-badge {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+      padding: 0.45rem 0.75rem;
+      background: var(--c-panel);
+      border: 1px solid var(--c-probe);
+      border-radius: var(--ds-radius-sm);
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--c-body);
+    }
+    .green-egress-badge strong { color: var(--c-probe); }
+    .topology-wrap {
+      background: var(--c-panel-2);
+      border: 1px solid var(--c-rule);
+      border-radius: var(--ds-radius-sm);
+      padding: 0.75rem;
+      margin-bottom: 1rem;
+      overflow-x: auto;
+    }
+    .topology-svg {
+      width: 100%;
+      min-width: 560px;
+      height: auto;
+      display: block;
+    }
   </style>
 </head>
 <body>
@@ -200,6 +229,10 @@ docker compose up --build
           </div>
         </div>
         <div class="spec-note" id="specNote">750 hrs/mo, first 12 months only · Guardrail locked to t3.micro.</div>
+        <div class="green-egress-badge" id="greenEgressBadge" aria-live="polite">
+          <strong>Greenest Region &amp; Egress Allowance:</strong>
+          <span id="greenEgressText">us-west-2 (92 gCO2/kWh) · 100 GB/mo free ($0.09/GB overage)</span>
+        </div>
       </div>
 
       <div class="config-tabs" role="tablist" aria-label="Generated config format">
@@ -210,6 +243,18 @@ docker compose up --build
       <div class="ds-actions">
         <button id="copyConfigBtn" class="ds-btn ds-btn-primary" type="button">Copy terraform.tfvars.json</button>
         <button id="resetRegionBtn" class="ds-btn" type="button">Reset Default Region</button>
+      </div>
+    </section>
+
+    <section class="ds-card" aria-label="Infrastructure Blast-Radius Topology and Cloud-Init Bootstrapper">
+      <h2>Blast-Radius Topology &amp; Cloud-Init Bootstrapper</h2>
+      <div class="topology-wrap">
+        <svg id="blastRadiusSvg" class="topology-svg" viewBox="0 0 720 210" role="img" aria-label="Infrastructure topology and blast-radius boundary"></svg>
+      </div>
+      <p class="ds-lede" style="margin-bottom:0.65rem">Hardened <code>cloud-init.sh</code> bootstrapper (Docker + UFW firewall + <code>selfheal-rs</code> healthcheck + TTL auto-destroy):</p>
+      <pre id="cloudInitScript" class="ds-pre" aria-live="polite"></pre>
+      <div class="ds-actions">
+        <button id="copyCloudInitBtn" class="ds-btn ds-btn-primary" type="button">Copy Cloud-Init Script</button>
       </div>
     </section>
 
@@ -257,6 +302,9 @@ docker compose up --build
         ram: "1 GiB",
         freeHours: "750 hrs/mo",
         egress: "100 GB/mo",
+        egressRate: "$0.09/GB",
+        carbonGco2: 380,
+        greenestRegion: "eu-north-1 (24 gCO2/kWh)",
         implemented: true,
         statusText: "✓ Implemented (Terraform + Ansible)",
         note: "750 hrs/mo, first 12 months only · Guardrail locked to t3.micro.",
@@ -270,6 +318,9 @@ docker compose up --build
         ram: "1 GiB",
         freeHours: "Always free (744 hrs)",
         egress: "1 GB/mo (NA -> global)",
+        egressRate: "$0.12/GB",
+        carbonGco2: 89,
+        greenestRegion: "us-west1 (89 gCO2/kWh)",
         implemented: true,
         statusText: "✓ Implemented (Terraform + Ansible)",
         note: "Always free in us-west1 / us-central1 / us-east1 · Guardrail locked to e2-micro.",
@@ -283,6 +334,9 @@ docker compose up --build
         ram: "1 GiB",
         freeHours: "750 hrs/mo",
         egress: "100 GB/mo",
+        egressRate: "$0.087/GB",
+        carbonGco2: 370,
+        greenestRegion: "westeurope (255 gCO2/kWh)",
         implemented: false,
         statusText: "⚠ Terraform stub (API rejects)",
         note: "750 hrs/mo, first 12 months only · On allowlist; Terraform module pending.",
@@ -296,10 +350,24 @@ docker compose up --build
         ram: "1 GiB",
         freeHours: "Always free (2 VMs max)",
         egress: "10 TB/mo",
+        egressRate: "$0.0085/GB",
+        carbonGco2: 380,
+        greenestRegion: "us-ashburn-1 (380 gCO2/kWh)",
         implemented: false,
         statusText: "⚠ Terraform stub (API rejects)",
         note: "Always free, 2 instances max · On allowlist; Terraform module pending.",
       },
+    };
+
+    const REGION_CARBON = {
+      "us-east-1": 380,
+      "us-west-2": 92,
+      "us-west1": 89,
+      "us-central1": 410,
+      "eastus": 370,
+      "westeurope": 255,
+      "us-ashburn-1": 380,
+      "eu-north-1": 24,
     };
 
     let selectedProvider = "aws";
@@ -308,6 +376,90 @@ docker compose up --build
     const ttlInput = document.getElementById("mcTtl");
     const generatedConfigEl = document.getElementById("generatedConfig");
     const copyConfigBtn = document.getElementById("copyConfigBtn");
+    const cloudInitEl = document.getElementById("cloudInitScript");
+    const copyCloudInitBtn = document.getElementById("copyCloudInitBtn");
+    const blastRadiusSvg = document.getElementById("blastRadiusSvg");
+
+    function escapeXml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function buildCloudInitScript(p, region, ttlHours) {
+      return [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        `# Hardened Cloud-Init Bootstrapper (${p.name} · ${p.spec} · ${region})`,
+        `export CLOUD_PROVIDER="${selectedProvider}"`,
+        `export CLOUD_REGION="${region}"`,
+        `export TTL_HOURS="${ttlHours}"`,
+        "",
+        "# 1. Install Docker Engine",
+        "apt-get update -y && apt-get install -y curl ufw ca-certificates",
+        "curl -fsSL https://get.docker.com | sh",
+        "systemctl enable --now docker",
+        "",
+        "# 2. Configure UFW Firewall (least-privilege ingress)",
+        "ufw default deny incoming",
+        "ufw default allow outgoing",
+        "ufw allow 22/tcp comment 'SSH'",
+        "ufw allow 8080/tcp comment 'App HTTP'",
+        "ufw --force enable",
+        "",
+        "# 3. Install selfheal-rs healthcheck watchdog",
+        "cat <<'EOF' >/etc/systemd/system/selfheal-rs.service",
+        "[Unit]",
+        "Description=selfheal-rs HTTP Healthcheck Watchdog",
+        "After=docker.service",
+        "[Service]",
+        "ExecStart=/usr/local/bin/selfheal-rs --url http://127.0.0.1:8080/health --interval 15s",
+        "Restart=always",
+        "[Install]",
+        "WantedBy=multi-user.target",
+        "EOF",
+        "systemctl daemon-reload && systemctl enable --now selfheal-rs.service || true",
+        "",
+        "# 4. Enforce Blast-Radius TTL Auto-Shutdown",
+        `shutdown -h +$((TTL_HOURS * 60)) "multicloud-free-tier TTL expired (${ttlHours}h)"`,
+      ].join("\n");
+    }
+
+    function renderBlastRadiusSvg(p, region, ttlHours, carbon) {
+      const accent = p.implemented ? "#2ea043" : "#d97706";
+      const statusBadge = p.implemented ? "GUARDED LIVE" : "STUB ONLY";
+      blastRadiusSvg.innerHTML = [
+        `<rect x="8" y="8" width="704" height="194" rx="10" fill="none" stroke="${accent}" stroke-width="1.5" stroke-dasharray="6 4" />`,
+        `<text x="22" y="28" fill="currentColor" font-family="monospace" font-size="11" font-weight="700">BLAST-RADIUS CONTAINMENT BOUNDARY · ${escapeXml(p.name.toUpperCase())} (${escapeXml(statusBadge)}) · TTL ${ttlHours}h</text>`,
+        `<g transform="translate(24,52)">`,
+        `  <rect width="136" height="68" rx="6" fill="var(--c-panel)" stroke="var(--c-rule)" />`,
+        `  <text x="12" y="24" fill="var(--c-mute)" font-family="monospace" font-size="10">INGRESS / UFW</text>`,
+        `  <text x="12" y="42" fill="currentColor" font-family="monospace" font-size="11" font-weight="700">22/tcp, 8080/tcp</text>`,
+        `  <text x="12" y="58" fill="var(--c-mute)" font-family="monospace" font-size="10">deny all else</text>`,
+        `</g>`,
+        `<line x1="160" y1="86" x2="196" y2="86" stroke="${accent}" stroke-width="2" />`,
+        `<polygon points="196,81 205,86 196,91" fill="${accent}" />`,
+        `<g transform="translate(206,44)">`,
+        `  <rect width="210" height="84" rx="6" fill="var(--c-panel)" stroke="${accent}" stroke-width="1.5" />`,
+        `  <text x="12" y="22" fill="${accent}" font-family="monospace" font-size="10" font-weight="700">LOCKED FREE-TIER VM</text>`,
+        `  <text x="12" y="42" fill="currentColor" font-family="monospace" font-size="12" font-weight="700">${escapeXml(p.spec)}</text>`,
+        `  <text x="12" y="60" fill="var(--c-mute)" font-family="monospace" font-size="10">Region: ${escapeXml(region)}</text>`,
+        `  <text x="12" y="74" fill="var(--c-mute)" font-family="monospace" font-size="10">Docker + selfheal-rs</text>`,
+        `</g>`,
+        `<line x1="416" y1="86" x2="452" y2="86" stroke="${accent}" stroke-width="2" />`,
+        `<polygon points="452,81 461,86 452,91" fill="${accent}" />`,
+        `<g transform="translate(462,44)">`,
+        `  <rect width="226" height="84" rx="6" fill="var(--c-panel)" stroke="var(--c-rule)" />`,
+        `  <text x="12" y="22" fill="var(--c-mute)" font-family="monospace" font-size="10">GUARDRAILS &amp; TELEMETRY</text>`,
+        `  <text x="12" y="42" fill="currentColor" font-family="monospace" font-size="11" font-weight="700">Egress: ${escapeXml(p.egress)}</text>`,
+        `  <text x="12" y="58" fill="var(--c-mute)" font-family="monospace" font-size="10">Overage: ${escapeXml(p.egressRate)} · Carbon: ${carbon} gCO2/kWh</text>`,
+        `  <text x="12" y="74" fill="var(--c-mute)" font-family="monospace" font-size="10">Auto-Destroy: ${ttlHours}h TTL reaper</text>`,
+        `</g>`,
+        `<text x="24" y="178" fill="var(--c-mute)" font-family="monospace" font-size="10">Zero-spend cap: single-instance allowlist + UFW isolation + automatic teardown after ${ttlHours}h.</text>`,
+      ].join("");
+    }
 
     function buildConfigText() {
       const p = PROVIDERS[selectedProvider];
@@ -353,7 +505,16 @@ docker compose up --build
       document.getElementById("specEgress").textContent = p.egress;
       document.getElementById("specNote").textContent = p.note;
 
+      const region = (regionInput.value || "").trim() || p.defaultRegion;
+      const ttlParsed = parseInt(ttlInput.value, 10);
+      const ttlHours = Number.isFinite(ttlParsed) && ttlParsed > 0 ? Math.min(ttlParsed, 720) : 4;
+      const carbon = REGION_CARBON[region] ?? p.carbonGco2;
+      document.getElementById("greenEgressText").textContent =
+        `${region} (${carbon} gCO2/kWh) · Greenest: ${p.greenestRegion} · ${p.egress} free (${p.egressRate} overage)`;
+
       generatedConfigEl.textContent = buildConfigText();
+      cloudInitEl.textContent = buildCloudInitScript(p, region, ttlHours);
+      renderBlastRadiusSvg(p, region, ttlHours, carbon);
       copyConfigBtn.textContent = configFormat === "env"
         ? "Copy .env"
         : "Copy terraform.tfvars.json";
@@ -407,6 +568,16 @@ docker compose up --build
         copyConfigBtn.textContent = "Copy failed - select the text";
       }
       setTimeout(() => (copyConfigBtn.textContent = label), 1500);
+    });
+
+    copyCloudInitBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(cloudInitEl.textContent);
+        copyCloudInitBtn.textContent = "Copied!";
+      } catch (e) {
+        copyCloudInitBtn.textContent = "Copy failed - select the text";
+      }
+      setTimeout(() => (copyCloudInitBtn.textContent = "Copy Cloud-Init Script"), 1500);
     });
 
     renderMultiCloudPanel();

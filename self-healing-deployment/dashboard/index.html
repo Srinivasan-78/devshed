@@ -262,6 +262,23 @@
     border: 1px solid var(--c-rule);
     color: var(--c-mute);
   }
+  .probe-panel {
+    margin-top: 0.85rem;
+    padding: 0.85rem 1rem;
+    background: var(--c-panel-2);
+    border: 1px solid var(--c-rule);
+    border-radius: var(--ds-radius-sm);
+  }
+  .probe-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+  }
+  .probe-row .ds-input {
+    flex: 1 1 240px;
+    min-width: 180px;
+  }
   @keyframes sparkPop {
     0% { transform: scale(0.3); opacity: 0.2; }
     60% { transform: scale(1.45); opacity: 1; }
@@ -321,6 +338,14 @@
         <div class="kpi-label">MTTR (s)</div>
         <div id="kpiMttr" class="kpi-value">&mdash;</div>
       </li>
+      <li class="kpi-card">
+        <div class="kpi-label">SLO Error Budget (99.9%)</div>
+        <div id="kpiErrorBudget" class="kpi-value">&mdash;</div>
+      </li>
+      <li class="kpi-card">
+        <div class="kpi-label">DORA Change Failure Rate</div>
+        <div id="kpiChangeFailureRate" class="kpi-value">&mdash;</div>
+      </li>
     </ul>
 
     <div class="sparkline-wrap" id="sparklineWrap">
@@ -346,6 +371,18 @@
         <button type="button" id="simLatencyBtn" class="ds-btn sim-btn-warn">Simulate Latency Spike</button>
         <button type="button" id="simFailRollbackBtn" class="ds-btn sim-btn-fail">Simulate Failed Deploy -&gt; Auto-Rollback</button>
         <button type="button" id="simResetBtn" class="ds-btn" disabled>Reset to Loaded Log</button>
+      </div>
+    </div>
+
+    <div class="probe-panel" role="region" aria-label="Live Edge Health Prober">
+      <div class="sim-head">
+        <span class="sim-title">Live Edge Health Prober</span>
+        <span id="probeStatus" class="sim-status" aria-live="polite">Enter a /health endpoint to measure real latency</span>
+      </div>
+      <div class="probe-row">
+        <label for="probeUrlInput" class="visually-hidden">Live health endpoint URL</label>
+        <input type="url" id="probeUrlInput" class="ds-input" value="https://httpbin.org/status/200" placeholder="https://example.com/health" />
+        <button type="button" id="probeBtn" class="ds-btn ds-btn-primary">Probe Live /health URL</button>
       </div>
     </div>
   </section>
@@ -444,7 +481,16 @@ function computeMetrics(events) {
     ? (recoveryDurations.reduce((a, b) => a + b, 0) / recoveryDurations.length).toFixed(1)
     : "—";
 
-  return { total, successRate, avgLatency, rollbacks, mttr };
+  const failures = list.filter((e) => e.status === "failed" || e.status === "rollback").length;
+  const allowedErrorRate = 0.001; // 99.9% SLO
+  const errorBudgetRemaining = total > 0
+    ? Math.max(0, Math.min(100, (1 - (failures / total) / allowedErrorRate) * 100)).toFixed(1) + "%"
+    : "—";
+  const changeFailureRate = total > 0
+    ? ((failures / total) * 100).toFixed(1) + "%"
+    : "—";
+
+  return { total, successRate, avgLatency, rollbacks, mttr, errorBudgetRemaining, changeFailureRate };
 }
 
 function renderMetrics(events) {
@@ -454,6 +500,8 @@ function renderMetrics(events) {
   document.getElementById("kpiAvgLatency").textContent = metrics.avgLatency;
   document.getElementById("kpiRollbacks").textContent = String(metrics.rollbacks);
   document.getElementById("kpiMttr").textContent = metrics.mttr;
+  document.getElementById("kpiErrorBudget").textContent = metrics.errorBudgetRemaining;
+  document.getElementById("kpiChangeFailureRate").textContent = metrics.changeFailureRate;
 }
 
 function getEventLatency(event) {
@@ -762,6 +810,85 @@ function appendSimulatedEvents(newEvents, label) {
   updateSimulatorUi(`Injected ${label} (${simAddedCount} simulated event${simAddedCount === 1 ? "" : "s"} active)`);
 }
 
+async function probeLiveHealth() {
+  const input = document.getElementById("probeUrlInput");
+  const btn = document.getElementById("probeBtn");
+  const statusEl = document.getElementById("probeStatus");
+  const targetUrl = (input.value || "").trim();
+  if (!targetUrl) {
+    statusEl.textContent = "Enter a valid http(s) or relative /health URL";
+    return;
+  }
+
+  let hostLabel = targetUrl;
+  try {
+    const parsed = new URL(targetUrl, window.location.href);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      statusEl.textContent = "Only http:// or https:// URLs are supported";
+      return;
+    }
+    hostLabel = parsed.host || targetUrl;
+  } catch (err) {
+    statusEl.textContent = "Invalid URL format";
+    return;
+  }
+
+  btn.disabled = true;
+  statusEl.textContent = `Probing ${targetUrl}...`;
+
+  let ok = false;
+  let statusCode = 0;
+  let latencyMs = 0;
+  let probeSource = "edge";
+  let errorReason = null;
+
+  try {
+    const edgeUrl = `/devshed/api/health-probe?url=${encodeURIComponent(targetUrl)}`;
+    const t0 = performance.now();
+    const edgeResp = await fetch(edgeUrl, { cache: "no-store" });
+    if (!edgeResp.ok) throw new Error(`edge_http_${edgeResp.status}`);
+    const data = await edgeResp.json();
+    statusCode = Number(data.status ?? data.status_code ?? 200);
+    ok = typeof data.ok === "boolean" ? data.ok : (statusCode >= 200 && statusCode < 400);
+    const rawLatency = data.latency_ms ?? data.elapsed_ms ?? (performance.now() - t0);
+    latencyMs = Math.max(0, Math.round(Number(rawLatency)));
+    if (!ok && data.error) errorReason = String(data.error);
+  } catch (edgeErr) {
+    probeSource = "direct";
+    const t0 = performance.now();
+    try {
+      const directResp = await fetch(targetUrl, { cache: "no-store" });
+      latencyMs = Math.max(0, Math.round(performance.now() - t0));
+      statusCode = directResp.status;
+      ok = directResp.ok;
+    } catch (directErr) {
+      latencyMs = Math.max(0, Math.round(performance.now() - t0));
+      ok = false;
+      errorReason = directErr && directErr.message ? directErr.message : "network_error";
+    }
+  } finally {
+    btn.disabled = false;
+  }
+
+  const probeEvent = {
+    timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+    version: `probe@${hostLabel}`,
+    status: ok ? "success" : "failed",
+    latency_ms: latencyMs,
+    reason: ok ? null : (errorReason || `health_probe_${statusCode || "error"}`),
+    simulated: false,
+    probed: true,
+  };
+
+  const updated = loadedEvents.concat([probeEvent]);
+  simAddedCount += 1;
+  render(updated, { isSimulation: true, animateCount: 1 });
+  const outcome = ok ? `HTTP ${statusCode || 200} OK` : (errorReason || `HTTP ${statusCode}`);
+  const msg = `Live ${probeSource} probe: ${outcome} (${latencyMs} ms)`;
+  statusEl.textContent = msg;
+  updateSimulatorUi(msg);
+}
+
 function runSimulation(kind) {
   const verNum = baselineEvents.length + simSeq;
   simSeq += 1;
@@ -900,6 +1027,14 @@ document.getElementById("simFailRollbackBtn").addEventListener("click", () => ru
 document.getElementById("simResetBtn").addEventListener("click", () => {
   render(baselineEvents, { isSimulation: false });
   updateSimulatorUi("Reset to loaded deployment log");
+});
+
+document.getElementById("probeBtn").addEventListener("click", probeLiveHealth);
+document.getElementById("probeUrlInput").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    probeLiveHealth();
+  }
 });
 
 loadFromUrl(urlInput.value);
