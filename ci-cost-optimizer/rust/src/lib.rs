@@ -97,6 +97,7 @@ pub enum RuleId {
     ExpensiveRunnerOs,
     MissingTimeout,
     RedundantMatrix,
+    UnpinnedAction,
 }
 
 /// A single cost-optimization finding in a workflow file.
@@ -244,6 +245,89 @@ fn get_triggers(root: &Hash) -> Vec<(String, Option<&Yaml>)> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+fn is_commit_sha(ref_str: &str) -> bool {
+    (ref_str.len() == 40 || ref_str.len() == 64) && ref_str.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn parse_major_version(ref_str: &str) -> Option<u32> {
+    let trimmed = ref_str.trim_start_matches(['v', 'V']);
+    let major = trimmed.split('.').next()?;
+    if major.is_empty() || !major.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    major.parse::<u32>().ok()
+}
+
+fn stale_action_min_major(action_lower: &str) -> Option<u32> {
+    match action_lower {
+        "actions/checkout" => Some(4),
+        "actions/setup-node" => Some(4),
+        "actions/setup-python" => Some(5),
+        "actions/setup-go" => Some(5),
+        "actions/setup-java" => Some(4),
+        "actions/cache" => Some(4),
+        "actions/upload-artifact" => Some(4),
+        "actions/download-artifact" => Some(4),
+        "docker/build-push-action" => Some(5),
+        _ => None,
+    }
+}
+
+fn check_unpinned_action(uses: &str) -> Option<(String, String)> {
+    if uses.is_empty() || uses.starts_with("./") || uses.starts_with("docker://") {
+        return None;
+    }
+    let Some((action_name, ref_part)) = uses.split_once('@') else {
+        return Some((
+            "has no version tag or commit SHA".to_string(),
+            format!("Pin `{uses}` to a full 40-character commit SHA."),
+        ));
+    };
+    let ref_clean = ref_part.trim();
+    if ref_clean.is_empty() {
+        return Some((
+            "has an empty version ref".to_string(),
+            format!("Pin `{action_name}` to a full 40-character commit SHA."),
+        ));
+    }
+    if is_commit_sha(ref_clean) {
+        return None;
+    }
+    let ref_lower = ref_clean.to_lowercase();
+    if matches!(
+        ref_lower.as_str(),
+        "main" | "master" | "head" | "latest" | "dev" | "develop"
+    ) {
+        return Some((
+            format!("uses mutable branch ref `@{ref_clean}`"),
+            format!(
+                "Pin `{action_name}` to a full 40-character commit SHA instead of `@{ref_clean}`."
+            ),
+        ));
+    }
+    let action_lower = action_name.to_lowercase();
+    if action_lower.starts_with("actions/")
+        || action_lower.starts_with("github/")
+        || action_lower.starts_with("docker/")
+    {
+        if let Some(min_major) = stale_action_min_major(&action_lower) {
+            if let Some(major) = parse_major_version(ref_clean) {
+                if major < min_major {
+                    return Some((
+                        format!("uses outdated major version `@{ref_clean}` (`@v{min_major}`+ recommended)"),
+                        format!("Upgrade `{action_name}` to `@v{min_major}` or pin to a full commit SHA."),
+                    ));
+                }
+            }
+        }
+        return None;
+    }
+    Some((
+        format!("uses mutable tag `@{ref_clean}` instead of a commit SHA"),
+        format!("Pin `{action_name}` to a full 40-character commit SHA (e.g., `{action_name}@<sha> # {ref_clean}`)."),
+    ))
 }
 
 fn dependency_setup_info(uses_base: &str) -> Option<(&'static str, &'static str)> {
@@ -542,6 +626,23 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
                         fix_hint: "Add `cache-from: type=gha` and `cache-to: type=gha,mode=max`.".to_string(),
                     });
                 }
+            }
+
+            if let Some((reason, fix_hint)) = check_unpinned_action(uses) {
+                findings.push(Finding {
+                    rule_id: RuleId::UnpinnedAction,
+                    severity: Severity::Medium,
+                    workflow_file: rel_path.to_string(),
+                    job_id: Some(job_id.to_string()),
+                    title: format!("Unpinned or stale action `{uses}` in `{job_id}`"),
+                    description: format!(
+                        "Step `uses: {uses}` {reason}. Mutable tags and outdated major versions risk supply-chain drift and runner deprecation failures."
+                    ),
+                    estimated_monthly_minutes_saved: 0.0,
+                    estimated_monthly_dollars_saved: 0.0,
+                    auto_fixable: false,
+                    fix_hint,
+                });
             }
         }
 
@@ -1293,5 +1394,52 @@ jobs:
         let term = format_terminal(&report);
         assert!(term.contains("CI Cost Profiler & Auto-Optimizer — owner/repo"));
         assert!(term.contains("Workflows scanned: 1 | Findings: 3"));
+    }
+
+    #[test]
+    fn detects_unpinned_and_stale_actions() {
+        let yaml = r#"
+name: PinningTest
+on:
+  push:
+    paths-ignore: ['**.md']
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v2
+      - uses: actions/setup-node@v2
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - uses: some-org/custom-action@v3
+      - uses: third-party/tool@main
+      - uses: some-org/pinned-action@0123456789abcdef0123456789abcdef01234567
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/local
+"#;
+        let findings = analyze_workflow_str(yaml, ".github/workflows/actions.yml");
+        let unpinned: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.rule_id == RuleId::UnpinnedAction)
+            .collect();
+        assert_eq!(
+            unpinned.len(),
+            4,
+            "Expected 4 unpinned/stale findings, got: {unpinned:?}"
+        );
+        let titles: Vec<&str> = unpinned.iter().map(|f| f.title.as_str()).collect();
+        let joined = titles.join(" | ");
+        assert!(joined.contains("actions/checkout@v2"));
+        assert!(joined.contains("actions/setup-node@v2"));
+        assert!(joined.contains("some-org/custom-action@v3"));
+        assert!(joined.contains("third-party/tool@main"));
+        assert!(!joined.contains("pinned-action"));
+        assert!(!joined.contains("actions/checkout@v4"));
+        assert!(!joined.contains("./.github/actions/local"));
     }
 }

@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -101,36 +102,71 @@ def profile_from_runs_data(
     )
 
 
+def _fetch_runs_page(
+    repo: str,
+    since: str,
+    page: int,
+    token: str | None,
+    opener: urllib.request.OpenerDirector | None = None,
+) -> dict[str, Any]:
+    """Fetch a single page of workflow runs from GitHub."""
+    endpoint = f"repos/{repo}/actions/runs?per_page=100&page={page}&created=%3E%3D{since}"
+    if token:
+        req = urllib.request.Request(
+            f"https://api.github.com/{endpoint}",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {token}",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        open_fn = opener.open if opener is not None else urllib.request.urlopen
+        with open_fn(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    res = subprocess.run(
+        ["gh", "api", endpoint],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    return json.loads(res.stdout)
+
+
 def fetch_github_runs(repo: str, days: int = 30, max_pages: int = 3) -> list[dict[str, Any]]:
     """Fetch recent workflow runs for `owner/repo` via `gh api` or `GITHUB_TOKEN`."""
+    if max_pages < 1:
+        return []
+
     since = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    runs: list[dict[str, Any]] = []
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    opener = urllib.request.build_opener() if token else None
 
-    for page in range(1, max_pages + 1):
-        endpoint = f"repos/{repo}/actions/runs?per_page=100&page={page}&created=%3E%3D{since}"
-        payload: dict[str, Any]
-        if token:
-            req = urllib.request.Request(
-                f"https://api.github.com/{endpoint}",
-                headers={
-                    "Accept": "application/vnd.github+json",
-                    "Authorization": f"Bearer {token}",
-                    "X-GitHub-Api-Version": "2022-11-28",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
-        else:
-            res = subprocess.run(
-                ["gh", "api", endpoint],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=20,
-            )
-            payload = json.loads(res.stdout)
+    first_payload = _fetch_runs_page(repo, since, 1, token, opener=opener)
+    runs: list[dict[str, Any]] = list(first_payload.get("workflow_runs") or [])
+    if len(runs) < 100 or max_pages == 1:
+        return runs
 
+    total_count = first_payload.get("total_count")
+    if isinstance(total_count, int) and total_count > 0:
+        needed_pages = min(max_pages, (total_count + 99) // 100)
+    else:
+        needed_pages = max_pages
+
+    remaining_pages = list(range(2, needed_pages + 1))
+    if not remaining_pages:
+        return runs
+
+    with ThreadPoolExecutor(max_workers=min(4, len(remaining_pages))) as executor:
+        payloads = list(
+            executor.map(
+                lambda p: _fetch_runs_page(repo, since, p, token, opener=opener),
+                remaining_pages,
+            )
+        )
+
+    for payload in payloads:
         batch = payload.get("workflow_runs") or []
         runs.extend(batch)
         if len(batch) < 100:

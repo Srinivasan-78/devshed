@@ -48,6 +48,38 @@
     .sev-med { color: var(--c-signal); font-family: var(--font-mono); font-size: 0.78rem; }
     .sev-ok { color: var(--c-probe); font-family: var(--font-mono); font-size: 0.78rem; }
     .finding-meta { color: var(--c-mute); font-size: 0.85rem; }
+    .opt-preview-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.75rem;
+    }
+    .opt-changes-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin: 0 0 0.85rem;
+      padding: 0;
+      list-style: none;
+    }
+    .opt-change-pill {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      padding: 0.2rem 0.55rem;
+      border-radius: 999px;
+      border: 1px solid var(--c-rule);
+      background: var(--c-panel-2);
+      color: var(--c-probe);
+    }
+    pre.ds-pre.opt-code {
+      max-height: 360px;
+      overflow: auto;
+      margin: 0;
+      font-size: 0.8rem;
+      line-height: 1.45;
+    }
   </style>
 </head>
 <body>
@@ -96,6 +128,7 @@ jobs:
       - run: npm test</textarea>
         <div class="ds-actions" style="margin-top:0.85rem">
           <button id="analyze-btn" class="ds-btn ds-btn-primary" type="button">Analyze Workflow</button>
+          <button id="optimize-btn" class="ds-btn" type="button">Auto-Optimize YAML</button>
           <button id="copy-cli-btn" class="ds-btn" type="button">Copy CLI Commands</button>
         </div>
       </section>
@@ -108,6 +141,29 @@ jobs:
         <ul id="findings" class="finding-list" aria-live="polite"></ul>
       </section>
     </div>
+
+    <section id="optimized-section" class="ds-card" hidden style="margin-top:1rem">
+      <div class="opt-preview-head">
+        <h2 style="margin:0">Auto-Optimized YAML Preview</h2>
+        <div class="ds-actions" style="margin:0">
+          <button id="copy-opt-btn" class="ds-btn ds-btn-primary" type="button">Copy Optimized YAML</button>
+          <button id="download-opt-btn" class="ds-btn" type="button">Download .yml</button>
+          <button id="apply-opt-btn" class="ds-btn" type="button">Apply to Input</button>
+          <button id="close-opt-btn" class="ds-btn" type="button">Hide</button>
+        </div>
+      </div>
+      <ul id="opt-changes" class="opt-changes-list" aria-live="polite"></ul>
+      <div class="grid-2">
+        <div>
+          <p class="ds-label" style="margin-top:0">Original</p>
+          <pre id="opt-original-pre" class="ds-pre opt-code"></pre>
+        </div>
+        <div>
+          <p class="ds-label" style="margin-top:0">Optimized</p>
+          <pre id="opt-result-pre" class="ds-pre opt-code"></pre>
+        </div>
+      </div>
+    </section>
 
     <section class="ds-card">
       <h2>CLI &amp; GitHub Action</h2>
@@ -128,12 +184,23 @@ ci-cost optimize ..</pre>
 
     const wfInput = document.getElementById("wf-input");
     const analyzeBtn = document.getElementById("analyze-btn");
+    const optimizeBtn = document.getElementById("optimize-btn");
     const roiSummary = document.getElementById("roi-summary");
     const findingsEl = document.getElementById("findings");
     const copyCliBtn = document.getElementById("copy-cli-btn");
     const ghRepoInput = document.getElementById("gh-repo-input");
     const scanRepoBtn = document.getElementById("scan-repo-btn");
     const ghScanStatus = document.getElementById("gh-scan-status");
+    const optimizedSection = document.getElementById("optimized-section");
+    const optChangesEl = document.getElementById("opt-changes");
+    const optOriginalPre = document.getElementById("opt-original-pre");
+    const optResultPre = document.getElementById("opt-result-pre");
+    const copyOptBtn = document.getElementById("copy-opt-btn");
+    const downloadOptBtn = document.getElementById("download-opt-btn");
+    const applyOptBtn = document.getElementById("apply-opt-btn");
+    const closeOptBtn = document.getElementById("close-opt-btn");
+    let lastOptimizedText = "";
+    let activeWorkflowFilename = "ci.yml";
 
     function analyzeYamlText(text) {
       const results = [];
@@ -170,7 +237,198 @@ ci-cost optimize ..</pre>
         const min = 72;
         results.push({ sev: "MED", title: "Matrix strategy lacks fail-fast: true", min, usd: min * rate, fix: "Set strategy.fail-fast: true (and avoid multi-OS matrices on lint/docs jobs)." });
       }
+      const usesMatches = text.match(/uses:\s*([^\s#]+)/gi) || [];
+      for (const raw of usesMatches) {
+        const ref = raw.replace(/^uses:\s*/i, "").trim();
+        if (ref.startsWith("./") || ref.startsWith("docker://")) continue;
+        const [name, tag = ""] = ref.split("@");
+        const isSha = /^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(tag);
+        if (isSha) continue;
+        const lower = name.toLowerCase();
+        const isFirstParty = lower.startsWith("actions/") || lower.startsWith("github/") || lower.startsWith("docker/");
+        const minMajor = { "actions/checkout": 4, "actions/setup-node": 4, "actions/setup-python": 5, "actions/setup-go": 5, "actions/setup-java": 4, "actions/cache": 4, "docker/build-push-action": 5 }[lower];
+        const parsedMajor = /^v?(\d+)/i.exec(tag);
+        if (/^(main|master|head|latest|dev|develop)$/i.test(tag) || !tag) {
+          results.push({ sev: "MED", title: `Unpinned branch/tag ref: ${ref}`, min: 0, usd: 0, fix: `Pin ${name} to a full 40-char commit SHA.` });
+        } else if (isFirstParty && minMajor && parsedMajor && Number(parsedMajor[1]) < minMajor) {
+          results.push({ sev: "MED", title: `Outdated action version: ${ref}`, min: 0, usd: 0, fix: `Upgrade ${name} to @v${minMajor} or pin to a commit SHA.` });
+        } else if (!isFirstParty) {
+          results.push({ sev: "MED", title: `Unpinned third-party action: ${ref}`, min: 0, usd: 0, fix: `Pin ${name} to a full 40-char commit SHA instead of @${tag}.` });
+        }
+      }
       return results;
+    }
+
+    function optimizeYamlText(rawText) {
+      const changes = [];
+      let text = rawText.replace(/\r\n/g, "\n");
+      const hasMacReq = /xcode|xcodebuild|xcrun|cocoapods|brew |codesign|notarytool|darwin/i.test(text);
+      const hasWinReq = /powershell|pwsh|\.ps1|choco |winget|msbuild|msvc|vswhere|wix/i.test(text);
+
+      // 1. Switch unjustified macos/windows runners to ubuntu-latest
+      text = text.replace(/^(\s*runs-on:\s*)(["']?)(macos|windows)-[^\s"']+\2/gim, (match, prefix, _q, os) => {
+        if (os.toLowerCase() === "macos" && hasMacReq) return match;
+        if (os.toLowerCase() === "windows" && hasWinReq) return match;
+        changes.push(`Switched ${os} runner to ubuntu-latest`);
+        return `${prefix}ubuntu-latest`;
+      });
+
+      // 2. Add paths-ignore on push / pull_request if missing
+      if (!/paths(-ignore)?:/i.test(text)) {
+        if (/^on:\s*(push|pull_request)\s*$/m.test(text)) {
+          text = text.replace(/^on:\s*(push|pull_request)\s*$/m, (_, trig) => {
+            changes.push(`Added paths-ignore to on.${trig}`);
+            return `on:\n  ${trig}:\n    paths-ignore: ['**.md', 'docs/**']`;
+          });
+        } else if (/^on:\s*\[([^\]]+)\]\s*$/m.test(text)) {
+          text = text.replace(/^on:\s*\[([^\]]+)\]\s*$/m, (_, list) => {
+            const trigs = list.split(",").map(s => s.trim()).filter(Boolean);
+            const lines = ["on:"];
+            for (const t of trigs) {
+              if (t === "push" || t === "pull_request") {
+                lines.push(`  ${t}:`, "    paths-ignore: ['**.md', 'docs/**']");
+                changes.push(`Added paths-ignore to on.${t}`);
+              } else {
+                lines.push(`  ${t}:`);
+              }
+            }
+            return lines.join("\n");
+          });
+        } else if (/^on:\s*$/m.test(text)) {
+          let addedFilter = false;
+          text = text.replace(/^(\s{2}(?:push|pull_request):\s*)$/gm, (m, p1) => {
+            addedFilter = true;
+            return `${p1}\n    paths-ignore: ['**.md', 'docs/**']`;
+          });
+          if (addedFilter) changes.push("Added paths-ignore to push/pull_request triggers");
+        }
+      }
+
+      // 3. Add concurrency block if missing
+      if (!/^concurrency:/m.test(text) || !/cancel-in-progress:\s*true/i.test(text)) {
+        if (!/^concurrency:/m.test(text)) {
+          const concurrencyBlock = "concurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: true\n";
+          if (/^jobs:/m.test(text)) {
+            text = text.replace(/^jobs:/m, `${concurrencyBlock}jobs:`);
+          } else {
+            text = `${text.trimEnd()}\n${concurrencyBlock}`;
+          }
+          changes.push("Added concurrency cancel-in-progress");
+        }
+      }
+
+      // 4. Add timeout-minutes: 20 to jobs missing it, and dependency cache on setup-* actions
+      const lines = text.split("\n");
+      const outLines = [];
+      const setupCacheMap = {
+        "actions/setup-node": "'npm'",
+        "actions/setup-python": "'pip'",
+        "actions/setup-go": "true",
+        "actions/setup-java": "'maven'",
+      };
+      const hasActionsCache = /actions\/cache/i.test(text);
+
+      // First pass: find jobs missing timeout-minutes
+      const jobsWithoutTimeout = new Set();
+      let inJobs = false;
+      let currentJob = null;
+      let currentJobHasTimeout = false;
+      for (const line of lines) {
+        if (/^jobs:\s*$/.test(line)) {
+          inJobs = true;
+          continue;
+        }
+        if (inJobs && /^\S/.test(line) && !/^\s*#/.test(line)) {
+          if (currentJob && !currentJobHasTimeout) jobsWithoutTimeout.add(currentJob);
+          inJobs = false;
+          currentJob = null;
+          continue;
+        }
+        if (inJobs) {
+          const jobMatch = /^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$/.exec(line);
+          if (jobMatch) {
+            if (currentJob && !currentJobHasTimeout) jobsWithoutTimeout.add(currentJob);
+            currentJob = jobMatch[1];
+            currentJobHasTimeout = false;
+          } else if (currentJob && /^\s{4}timeout-minutes:/i.test(line)) {
+            currentJobHasTimeout = true;
+          }
+        }
+      }
+      if (currentJob && !currentJobHasTimeout) jobsWithoutTimeout.add(currentJob);
+
+      inJobs = false;
+      currentJob = null;
+      let insertedTimeoutForJob = false;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        outLines.push(line);
+
+        if (/^jobs:\s*$/.test(line)) {
+          inJobs = true;
+          continue;
+        }
+        if (inJobs && /^\S/.test(line) && !/^\s*#/.test(line)) {
+          inJobs = false;
+          currentJob = null;
+        }
+        if (inJobs) {
+          const jobMatch = /^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$/.exec(line);
+          if (jobMatch) {
+            currentJob = jobMatch[1];
+            insertedTimeoutForJob = false;
+          } else if (
+            currentJob &&
+            jobsWithoutTimeout.has(currentJob) &&
+            !insertedTimeoutForJob &&
+            /^\s{4}runs-on:/i.test(line)
+          ) {
+            outLines.push("    timeout-minutes: 20");
+            insertedTimeoutForJob = true;
+            changes.push(`Added timeout-minutes: 20 to ${currentJob}`);
+          }
+        }
+
+        // Check setup-* action for missing cache
+        if (!hasActionsCache) {
+          const usesMatch = /^(\s*)(?:-\s*)?uses:\s*([^\s@#]+)@/i.exec(line);
+          if (usesMatch) {
+            const indent = usesMatch[1];
+            const actionName = usesMatch[2].toLowerCase();
+            const cacheVal = setupCacheMap[actionName];
+            if (cacheVal) {
+              const stepBaseIndent = line.includes("- uses:") ? `${indent}  ` : indent;
+              let hasWith = false;
+              let hasCache = false;
+              let withLineIdx = -1;
+              for (let j = i + 1; j < lines.length; j++) {
+                const nxt = lines[j];
+                if (/^\s*-\s/.test(nxt) || (nxt.trim() && !nxt.startsWith(stepBaseIndent))) break;
+                if (new RegExp(`^${stepBaseIndent}with:\\s*$`).test(nxt)) {
+                  hasWith = true;
+                  withLineIdx = j;
+                }
+                if (/^\s+cache:/i.test(nxt)) {
+                  hasCache = true;
+                  break;
+                }
+              }
+              if (!hasCache) {
+                if (!hasWith) {
+                  outLines.push(`${stepBaseIndent}with:`, `${stepBaseIndent}  cache: ${cacheVal}`);
+                  changes.push(`Enabled cache: ${cacheVal} on ${actionName}`);
+                } else if (withLineIdx === i + 1) {
+                  outLines.push(lines[++i]);
+                  outLines.push(`${stepBaseIndent}  cache: ${cacheVal}`);
+                  changes.push(`Enabled cache: ${cacheVal} on ${actionName}`);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      return { optimized: outLines.join("\n"), changes: [...new Set(changes)] };
     }
 
     function renderFindingsList(items, summaryText, emptyText) {
@@ -251,6 +509,7 @@ ci-cost optimize ..</pre>
 
         if (downloaded[0]) {
           wfInput.value = downloaded[0].text;
+          activeWorkflowFilename = downloaded[0].name;
         }
         const allItems = [];
         for (const wf of downloaded) {
@@ -277,6 +536,64 @@ ci-cost optimize ..</pre>
     scanRepoBtn.addEventListener("click", scanGitHubRepo);
     ghRepoInput.addEventListener("keydown", e => {
       if (e.key === "Enter") scanGitHubRepo();
+    });
+
+    function showOptimizedPreview() {
+      const original = wfInput.value || "";
+      const { optimized, changes } = optimizeYamlText(original);
+      lastOptimizedText = optimized;
+      optOriginalPre.textContent = original;
+      optResultPre.textContent = optimized;
+      optChangesEl.replaceChildren();
+      if (!changes.length) {
+        const li = document.createElement("li");
+        li.className = "opt-change-pill";
+        li.textContent = "No safe auto-fixes needed — workflow is already optimized";
+        optChangesEl.appendChild(li);
+      } else {
+        for (const ch of changes) {
+          const li = document.createElement("li");
+          li.className = "opt-change-pill";
+          li.textContent = `+ ${ch}`;
+          optChangesEl.appendChild(li);
+        }
+      }
+      optimizedSection.hidden = false;
+      optimizedSection.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    optimizeBtn.addEventListener("click", showOptimizedPreview);
+    closeOptBtn.addEventListener("click", () => {
+      optimizedSection.hidden = true;
+    });
+    applyOptBtn.addEventListener("click", () => {
+      if (!lastOptimizedText) return;
+      wfInput.value = lastOptimizedText;
+      renderAnalysis();
+      showOptimizedPreview();
+    });
+    copyOptBtn.addEventListener("click", async () => {
+      if (!lastOptimizedText) return;
+      try {
+        await navigator.clipboard.writeText(lastOptimizedText);
+        copyOptBtn.textContent = "Copied!";
+      } catch (e) {
+        copyOptBtn.textContent = "Copy failed";
+      }
+      setTimeout(() => (copyOptBtn.textContent = "Copy Optimized YAML"), 1500);
+    });
+    downloadOptBtn.addEventListener("click", () => {
+      if (!lastOptimizedText) return;
+      const base = activeWorkflowFilename.replace(/\.ya?ml$/i, "") || "ci";
+      const blob = new Blob([lastOptimizedText], { type: "text/yaml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${base}.optimized.yml`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
     });
 
     analyzeBtn.addEventListener("click", renderAnalysis);

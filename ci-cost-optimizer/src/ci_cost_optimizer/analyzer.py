@@ -26,6 +26,20 @@ DEPENDENCY_SETUP_ACTIONS: dict[str, tuple[str, str]] = {
     "actions/setup-java": ("maven", "Maven/Gradle"),
 }
 
+STALE_ACTION_MIN_MAJOR: dict[str, int] = {
+    "actions/checkout": 4,
+    "actions/setup-node": 4,
+    "actions/setup-python": 5,
+    "actions/setup-go": 5,
+    "actions/setup-java": 4,
+    "actions/cache": 4,
+    "actions/upload-artifact": 4,
+    "actions/download-artifact": 4,
+    "docker/build-push-action": 5,
+}
+
+MUTABLE_BRANCH_REFS = frozenset({"main", "master", "head", "latest", "dev", "develop"})
+
 MACOS_SIGNALS = ("xcode", "xcodebuild", "xcrun", "pod ", "cocoapods", "brew ", "codesign", "notarytool", "macos", "darwin", ".dmg", ".app")
 WINDOWS_SIGNALS = ("powershell", "pwsh", ".ps1", "choco ", "winget", "msbuild", "msvc", "vswhere", "wix", "candle.exe", "light.exe", ".msi", "windows")
 NON_MATRIX_JOB_KEYWORDS = (
@@ -60,6 +74,63 @@ def get_triggers(workflow: dict[str, Any]) -> dict[str, Any]:
     if isinstance(raw, dict):
         return raw
     return {}
+
+
+def _is_commit_sha(ref: str) -> bool:
+    return len(ref) in (40, 64) and all(c in "0123456789abcdefABCDEF" for c in ref)
+
+
+def _parse_major_version(ref: str) -> int | None:
+    stripped = ref.lstrip("vV")
+    major_part = stripped.split(".", 1)[0]
+    if major_part.isdigit():
+        return int(major_part)
+    return None
+
+
+def _check_unpinned_action(uses: str) -> tuple[str, str] | None:
+    """Return (reason, fix_hint) if `uses` is an unpinned third-party or stale action."""
+    if not uses or uses.startswith("./") or uses.startswith("docker://"):
+        return None
+    if "@" not in uses:
+        return (
+            "has no version tag or commit SHA",
+            f"Pin `{uses}` to a full 40-character commit SHA.",
+        )
+
+    action_name, ref_part = uses.split("@", 1)
+    ref_clean = ref_part.strip()
+    if not ref_clean:
+        return (
+            "has an empty version ref",
+            f"Pin `{action_name}` to a full 40-character commit SHA.",
+        )
+
+    if _is_commit_sha(ref_clean):
+        return None
+
+    if ref_clean.lower() in MUTABLE_BRANCH_REFS:
+        return (
+            f"uses mutable branch ref `@{ref_clean}`",
+            f"Pin `{action_name}` to a full 40-character commit SHA instead of `@{ref_clean}`.",
+        )
+
+    action_lower = action_name.lower()
+    if action_lower.startswith(("actions/", "github/", "docker/")):
+        min_major = STALE_ACTION_MIN_MAJOR.get(action_lower)
+        if min_major is not None:
+            major = _parse_major_version(ref_clean)
+            if major is not None and major < min_major:
+                return (
+                    f"uses outdated major version `@{ref_clean}` (`@v{min_major}`+ recommended)",
+                    f"Upgrade `{action_name}` to `@v{min_major}` or pin to a full commit SHA.",
+                )
+        return None
+
+    return (
+        f"uses mutable tag `@{ref_clean}` instead of a commit SHA",
+        f"Pin `{action_name}` to a full 40-character commit SHA (e.g., `{action_name}@<sha> # {ref_clean}`).",
+    )
 
 
 def _job_uses_actions_cache(steps: list[dict[str, Any]]) -> bool:
@@ -306,6 +377,28 @@ def analyze_workflow_file(
                             fix_hint="Add `cache-from: type=gha` and `cache-to: type=gha,mode=max`.",
                         )
                     )
+
+            # 3c-bis. Unpinned third-party action or stale major version
+            unpinned = _check_unpinned_action(uses)
+            if unpinned is not None:
+                reason, fix_hint = unpinned
+                findings.append(
+                    Finding(
+                        rule_id=RuleId.UNPINNED_ACTION,
+                        severity=Severity.MEDIUM,
+                        workflow_file=rel_path,
+                        job_id=job_id,
+                        title=f"Unpinned or stale action `{uses}` in `{job_id}`",
+                        description=(
+                            f"Step `uses: {uses}` {reason}. "
+                            "Mutable tags and outdated major versions risk supply-chain drift and runner deprecation failures."
+                        ),
+                        estimated_monthly_minutes_saved=0.0,
+                        estimated_monthly_dollars_saved=0.0,
+                        auto_fixable=False,
+                        fix_hint=fix_hint,
+                    )
+                )
 
         # 3d. Missing timeout-minutes (defaults to 360 min = 6h!)
         if "timeout-minutes" not in job:
