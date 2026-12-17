@@ -634,10 +634,14 @@
       const a = document.createElement("a");
       a.href = url;
       a.download = "server.properties";
+      a.rel = "noopener";
+      a.style.display = "none";
       document.body.appendChild(a);
       a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => {
+        if (a.isConnected) a.remove();
+      }, 100);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
     });
     selectPreset("survival");
 

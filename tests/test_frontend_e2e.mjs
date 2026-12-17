@@ -1,0 +1,98 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+
+function readRel(relPath) {
+  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
+}
+
+function extractInlineScripts(html) {
+  const scripts = [];
+  const regex = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
+  let match;
+  while ((match = regex.exec(html)) !== null) {
+    if (match[1].trim()) scripts.push(match[1]);
+  }
+  return scripts;
+}
+
+test("all inline <script> blocks compile cleanly with vm.Script", () => {
+  const htmlFiles = [
+    "index.html",
+    "browser-pdf-tools/index.html",
+    "doc2md-action/site/index.html",
+    "self-healing-deployment/dashboard/index.html",
+    "panels/multicloud.html",
+    "panels/brainrot.html",
+    "panels/minecraft.html",
+    "panels/ci-cost.html",
+  ];
+  for (const file of htmlFiles) {
+    const html = readRel(file);
+    const scripts = extractInlineScripts(html);
+    assert.ok(scripts.length > 0, `Expected inline scripts in ${file}`);
+    scripts.forEach((code, idx) => {
+      assert.doesNotThrow(
+        () => new vm.Script(code, { filename: `${file}#inline-${idx}` }),
+        `Syntax error in ${file} inline script #${idx}`
+      );
+    });
+  }
+});
+
+test("browser-pdf-tools/app.js has bulletproof downloads, worker fallback, and double-click guard", () => {
+  const code = readRel("browser-pdf-tools/app.js");
+  assert.doesNotThrow(() => new vm.Script(code, { filename: "browser-pdf-tools/app.js" }));
+
+  // Detached <a> fix in showResult
+  assert.match(code, /document\.body\.appendChild\(a\)/);
+  assert.match(code, /a\.rel\s*=\s*['"]noopener['"]/);
+  assert.match(code, /setTimeout\(\(\)\s*=>\s*URL\.revokeObjectURL/);
+
+  // PDF.js worker fallback
+  assert.match(code, /function openPdfJsDoc\(bytes\)/);
+  assert.match(code, /disableWorker:\s*true/);
+
+  // Double-click guard on processBtn
+  assert.match(code, /processBtn\.disabled\s*=\s*true/);
+  assert.match(code, /processBtn\.disabled\s*=\s*false/);
+
+  // Error screen recovery in handleFiles
+  assert.match(code, /catch\(err\)\{\s*showScreen\('screen-upload'\)/);
+});
+
+test("doc2md-action/site/app.js has bulletproof saveBlob, worker fallback, and edge content-type guard", () => {
+  const code = readRel("doc2md-action/site/app.js");
+  assert.match(code, /document\.body\.appendChild\(link\)/);
+  assert.match(code, /link\.rel\s*=\s*"noopener"/);
+  assert.match(code, /setTimeout\(\(\)\s*=>\s*URL\.revokeObjectURL\(url\),\s*60_000\)/);
+  assert.match(code, /disableWorker:\s*true/);
+  assert.match(code, /!\/text\\\/html\/i\.test\(contentType\)/);
+});
+
+test("self-healing-deployment/dashboard/index.html has no duplicate sim listeners", () => {
+  const html = readRel("self-healing-deployment/dashboard/index.html");
+  const simHealthyMatches = html.match(/getElementById\("simHealthyBtn"\)\.addEventListener/g) || [];
+  assert.equal(simHealthyMatches.length, 1, "simHealthyBtn should only be bound once");
+  assert.match(html, /!\/application\\\/json\/i\.test\(edgeCt\)/);
+});
+
+test("panels/ci-cost.html and panels/minecraft.html delay revokeObjectURL and sync DAG", () => {
+  const ciCost = readRel("panels/ci-cost.html");
+  assert.match(ciCost, /setTimeout\(\(\)\s*=>\s*URL\.revokeObjectURL\(url\),\s*5000\)/);
+  assert.match(ciCost, /renderWorkflowDag\(wfInput\.value \|\| ""\)/);
+
+  const mc = readRel("panels/minecraft.html");
+  assert.match(mc, /setTimeout\(\(\)\s*=>\s*URL\.revokeObjectURL\(url\),\s*5000\)/);
+});
+
+test("cloudflare/_headers CSP permits blob workers and same-origin framing", () => {
+  const headers = readRel("cloudflare/_headers");
+  assert.match(headers, /worker-src[^;\n]*blob:/);
+  assert.match(headers, /script-src[^;\n]*blob:/);
+  assert.match(headers, /frame-ancestors\s+'self'/);
+});

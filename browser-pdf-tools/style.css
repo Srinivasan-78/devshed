@@ -23,6 +23,7 @@
   padding: 1.25rem 1.3rem;
   text-align: left;
   cursor: pointer;
+  touch-action: manipulation;
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
@@ -91,11 +92,12 @@
   font-size: 0.875rem;
   font-weight: 550;
   cursor: pointer;
+  touch-action: manipulation;
 }
 .btn:hover { opacity: 0.9; }
 .btn.secondary { background: var(--c-panel); color: var(--c-body); border-color: var(--c-rule-strong); font-weight: 500; }
 .btn.secondary:hover { border-color: var(--c-body); background: var(--c-panel-2); }
-.btn.small { padding: 0.3rem 0.65rem; font-size: 0.72rem; }
+.btn.small { min-height: 1.9rem; padding: 0.3rem 0.65rem; font-size: 0.72rem; }
 
 .toolbar-row { display: flex; gap: 0.6rem; align-items: center; margin: 1rem 0; flex-wrap: wrap; }
 
@@ -250,6 +252,7 @@
   cursor: crosshair;
   touch-action: none;
   max-width: 100%;
+  height: auto;
 }
 .sig-actions,
 .sig-text-row,

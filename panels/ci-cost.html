@@ -800,10 +800,14 @@ ci-cost optimize ..</pre>
       const a = document.createElement("a");
       a.href = url;
       a.download = `${safeName}-roi-report.md`;
+      a.rel = "noopener";
+      a.style.display = "none";
       document.body.appendChild(a);
       a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => {
+        if (a.isConnected) a.remove();
+      }, 100);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
 
     function renderFindingsList(items, summaryText, emptyText) {
@@ -1154,6 +1158,7 @@ ci-cost optimize ..</pre>
           `${repo} (${downloaded.length} workflows): Estimated savings ~$${totalUsd.toFixed(2)}/mo (~${totalMin} min/mo) across ${allItems.length} findings`,
           `${repo}: No obvious CI cost waste detected across ${downloaded.length} workflow(s).`
         );
+        renderWorkflowDag(wfInput.value || "");
       } catch (err) {
         ghScanStatus.textContent = err instanceof Error ? err.message : "Failed to scan repository.";
       } finally {
@@ -1218,10 +1223,14 @@ ci-cost optimize ..</pre>
       const a = document.createElement("a");
       a.href = url;
       a.download = `${base}.optimized.yml`;
+      a.rel = "noopener";
+      a.style.display = "none";
       document.body.appendChild(a);
       a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => {
+        if (a.isConnected) a.remove();
+      }, 100);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
     });
 
     downloadMdBtn.addEventListener("click", downloadMarkdownReport);

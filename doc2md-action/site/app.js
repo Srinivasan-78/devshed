@@ -201,9 +201,21 @@ async function ocrImage(source) {
 // Per format converters
 // ---------------------------------------------------------------------------
 
+async function openPdfDoc(buffer) {
+  try {
+    return await pdfjs.getDocument({ data: buffer.slice(0) }).promise;
+  } catch (err) {
+    const msg = err && err.message ? err.message : "";
+    if (/worker|security|network|importScripts|script/i.test(msg)) {
+      return await pdfjs.getDocument({ data: buffer.slice(0), disableWorker: true }).promise;
+    }
+    throw err;
+  }
+}
+
 async function convertPdf(file, cfg, result) {
   const buffer = await file.arrayBuffer();
-  const doc = await pdfjs.getDocument({ data: buffer }).promise;
+  const doc = await openPdfDoc(buffer);
   result.pages = doc.numPages;
 
   const zoom = cfg.ocrDpi / 72;
@@ -1113,7 +1125,13 @@ function saveBlob(name, blob) {
   const link = document.createElement("a");
   link.href = url;
   link.download = name;
+  link.rel = "noopener";
+  link.style.display = "none";
+  document.body.appendChild(link);
   link.click();
+  setTimeout(() => {
+    if (link.isConnected) link.remove();
+  }, 100);
   // Revoking immediately can cancel the download in some browsers.
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
@@ -1446,10 +1464,11 @@ async function fetchRemoteUrl(raw) {
         const data = await edgeRes.json();
         text = data.markdown ?? data.content ?? data.html ?? data.text ?? JSON.stringify(data);
         contentType = data.contentType || (data.html ? "text/html" : "text/plain");
-      } else {
+        fetchedViaEdge = true;
+      } else if (!/text\/html/i.test(contentType)) {
         text = await edgeRes.text();
+        fetchedViaEdge = true;
       }
-      fetchedViaEdge = true;
     }
   } catch {
     // Edge worker unavailable locally or blocked; fall back to direct fetch.
