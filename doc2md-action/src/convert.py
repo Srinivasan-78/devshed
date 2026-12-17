@@ -7,6 +7,7 @@ Markdown instead of raw binary documents.
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import os
@@ -70,6 +71,8 @@ class Config:
     compact: bool
     merge_into: str
     fail_on_error: bool
+    llms_txt: bool = False
+    token_budget: int = 0
 
 
 @dataclass
@@ -487,7 +490,115 @@ def front_matter(source: Path, result: Result) -> str:
     )
 
 
-def load_config() -> Config:
+def _extract_summary(document: str, max_chars: int = 120) -> str:
+    """Return the first non-heading prose line of a converted document as a summary."""
+    lines = document.replace("\r\n", "\n").split("\n")
+    idx = 0
+    if lines and lines[0].strip() == "---":
+        idx = 1
+        while idx < len(lines) and lines[idx].strip() != "---":
+            idx += 1
+        idx += 1
+
+    for raw_line in lines[idx:]:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line == "---":
+            continue
+        if len(line) > max_chars:
+            return line[: max_chars - 3].rstrip() + "..."
+        return line
+    return ""
+
+
+TRUNCATION_NOTICE = "\n\n[... truncated to fit token budget ...]"
+
+
+def build_llms_txt(
+    entries: list[tuple[Result, str]],
+    output_dir: Path | None = None,
+    title: str = "Docs to Markdown",
+) -> str:
+    """Build an llms.txt index with title, file summaries, and approximate token counts."""
+    total_tokens = sum(r.approx_tokens for r, _ in entries)
+    lines = [
+        f"# {title}",
+        "",
+        f"> Converted {len(entries)} file(s), ~{total_tokens:,} tokens total.",
+        "",
+        "## Files",
+        "",
+    ]
+    for result, document in entries:
+        rel_path = result.output or result.source
+        if output_dir is not None and result.output:
+            try:
+                rel_path = Path(result.output).relative_to(output_dir).as_posix()
+            except ValueError:
+                rel_path = Path(result.output).as_posix()
+        summary = _extract_summary(document)
+        meta = (
+            f"~{result.approx_tokens} tokens, {result.kind}"
+            if result.kind
+            else f"~{result.approx_tokens} tokens"
+        )
+        if summary:
+            lines.append(f"- [{result.source}]({rel_path}) ({meta}): {summary}")
+        else:
+            lines.append(f"- [{result.source}]({rel_path}) ({meta})")
+    return "\n".join(lines) + "\n"
+
+
+def build_llms_full_txt(documents: list[str], token_budget: int = 0) -> str:
+    """Concatenate converted Markdown documents, trimming to token_budget if positive."""
+    if not documents:
+        return ""
+    if token_budget <= 0:
+        return "\n\n---\n\n".join(documents)
+
+    max_chars = token_budget * 4
+    separator = "\n\n---\n\n"
+    parts: list[str] = []
+    current_len = 0
+
+    for doc in documents:
+        prefix = separator if parts else ""
+        needed = len(prefix) + len(doc)
+        if current_len + needed <= max_chars:
+            parts.append(prefix + doc)
+            current_len += needed
+            continue
+
+        remaining = max_chars - current_len - len(prefix) - len(TRUNCATION_NOTICE)
+        if remaining >= 40:
+            snippet = doc[:remaining]
+            cut = max(snippet.rfind("\n"), snippet.rfind(" "))
+            if cut > remaining // 2:
+                snippet = snippet[:cut]
+            parts.append(prefix + snippet.rstrip() + TRUNCATION_NOTICE)
+        elif not parts:
+            budget_chars = max_chars - len(TRUNCATION_NOTICE)
+            if budget_chars > 0:
+                parts.append(doc[:budget_chars].rstrip() + TRUNCATION_NOTICE)
+            else:
+                parts.append(doc[:max_chars])
+        break
+
+    result = "".join(parts)
+    if result and approx_tokens(result) > token_budget:
+        result = result[:max_chars]
+    return result
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--llms-txt", action="store_true", default=None)
+    parser.add_argument("--token-budget", type=int, default=None)
+    args, _ = parser.parse_known_args(argv)
+    return args
+
+
+def load_config(argv: list[str] | None = None) -> Config:
+    args = parse_args(argv)
     raw_patterns = env("INPUT_FILES") or DEFAULT_PATTERN
     patterns = split_patterns(raw_patterns)
     ocr = env("INPUT_OCR", "auto").lower()
@@ -495,6 +606,10 @@ def load_config() -> Config:
         print(f"::warning::unknown ocr mode '{escape_data(ocr)}', falling back to auto")
         ocr = "auto"
     max_mb = env_int("INPUT_MAX_FILE_MB", 100)
+    llms_txt = args.llms_txt if args.llms_txt is not None else env_bool("INPUT_LLMS_TXT", False)
+    token_budget = (
+        args.token_budget if args.token_budget is not None else env_int("INPUT_TOKEN_BUDGET", 0)
+    )
     return Config(
         patterns=patterns,
         output_dir=Path(env("INPUT_OUTPUT_DIR", "markdown") or "markdown"),
@@ -506,6 +621,8 @@ def load_config() -> Config:
         compact=env_bool("INPUT_COMPACT", True),
         merge_into=env("INPUT_MERGE_INTO"),
         fail_on_error=env_bool("INPUT_FAIL_ON_ERROR", False),
+        llms_txt=llms_txt,
+        token_budget=max(0, token_budget),
     )
 
 
@@ -562,8 +679,8 @@ def write_summary(results: list[Result], total_tokens: int, saved_pct: float) ->
         handle.write("\n".join(lines) + "\n")
 
 
-def main() -> int:
-    cfg = load_config()
+def main(argv: list[str] | None = None) -> int:
+    cfg = load_config(argv)
     sources = discover(cfg.patterns, cfg.output_dir, cfg.merge_into)
     if not sources:
         print(f"::warning::no input files matched {escape_data(cfg.patterns)}")
@@ -574,6 +691,7 @@ def main() -> int:
     if cfg.merge_into:
         used_paths.add(Path(cfg.merge_into))
     merged_sections: list[str] = []
+    llms_entries: list[tuple[Result, str]] = []
 
     for source in sources:
         display = os.path.relpath(source, Path.cwd())
@@ -617,6 +735,7 @@ def main() -> int:
         results.append(result)
         if result.status == "converted":
             merged_sections.append(document)
+            llms_entries.append((result, document))
 
     manifest_path = cfg.output_dir / "manifest.json"
     total_tokens = sum(r.approx_tokens for r in results if r.status == "converted")
@@ -658,6 +777,22 @@ def main() -> int:
         merged_path.write_text("\n\n---\n\n".join(merged_sections), encoding="utf-8")
         merged_file = str(merged_path)
 
+    llms_txt_file = ""
+    llms_full_txt_file = ""
+    if cfg.llms_txt:
+        llms_txt_path = cfg.output_dir / "llms.txt"
+        llms_full_path = cfg.output_dir / "llms-full.txt"
+        llms_txt_path.write_text(
+            build_llms_txt(llms_entries, output_dir=cfg.output_dir),
+            encoding="utf-8",
+        )
+        llms_full_path.write_text(
+            build_llms_full_txt([doc for _, doc in llms_entries], token_budget=cfg.token_budget),
+            encoding="utf-8",
+        )
+        llms_txt_file = str(llms_txt_path)
+        llms_full_txt_file = str(llms_full_path)
+
     failed = sum(1 for r in results if r.status == "failed")
     converted = sum(1 for r in results if r.status == "converted")
 
@@ -668,6 +803,8 @@ def main() -> int:
             "files-failed": failed,
             "manifest": str(manifest_path),
             "merged-file": merged_file,
+            "llms-txt": llms_txt_file,
+            "llms-full-txt": llms_full_txt_file,
             "total-tokens": total_tokens,
             "tokens-saved-pct": round(saved_pct, 2),
         }
