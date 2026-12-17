@@ -1,0 +1,12 @@
+# DevShed Edge Companion Worker
+# Mounts /devshed/api/* behind srinidevops-router or runs standalone on workers.dev.
+name = "devshed-edge-api"
+main = "index.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# Uncomment when binding directly to the srinidevops.com zone instead of
+# dispatching from srinidevops-router:
+# routes = [
+#   { pattern = "srinidevops.com/devshed/api/*", zone_name = "srinidevops.com" }
+# ]

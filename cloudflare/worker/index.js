@@ -1,0 +1,420 @@
+/**
+ * DevShed Edge Companion Worker
+ * Zero-dependency ES Module Cloudflare Worker for /devshed/api/*.
+ */
+
+const MAX_FETCH_BYTES = 512 * 1024; // 512 KB
+const GH_CACHE_TTL_SECONDS = 300; // 5 minutes
+const PROBE_TIMEOUT_MS = 8000;
+
+export const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Accept",
+  "Access-Control-Max-Age": "86400",
+};
+
+const BADGE_COLORS = {
+  brightgreen: "#4c1",
+  green: "#97ca00",
+  yellowgreen: "#a4a61d",
+  yellow: "#dfb317",
+  orange: "#fe7d37",
+  red: "#e05d44",
+  blue: "#007ec6",
+  teal: "#0d9488",
+  lightgrey: "#9f9f9f",
+  gray: "#555",
+};
+
+function jsonResponse(data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...CORS_HEADERS,
+      ...extraHeaders,
+    },
+  });
+}
+
+export function escapeXml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function sanitizeBadgeColor(rawColor) {
+  const c = (rawColor || "blue").trim().toLowerCase();
+  if (BADGE_COLORS[c]) return BADGE_COLORS[c];
+  if (/^#?[0-9a-f]{3}([0-9a-f]{3})?$/i.test(c)) {
+    return c.startsWith("#") ? c : `#${c}`;
+  }
+  return BADGE_COLORS.blue;
+}
+
+export function renderBadgeSvg(label, value, color) {
+  const safeLabel = escapeXml(label || "devshed");
+  const safeValue = escapeXml(value || "ok");
+  const safeColor = sanitizeBadgeColor(color);
+
+  const labelWidth = Math.max(40, String(label || "devshed").length * 7 + 16);
+  const valueWidth = Math.max(40, String(value || "ok").length * 7 + 16);
+  const totalWidth = labelWidth + valueWidth;
+  const labelX = Math.round(labelWidth / 2);
+  const valueX = Math.round(labelWidth + valueWidth / 2);
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="20" role="img" aria-label="${safeLabel}: ${safeValue}">
+  <title>${safeLabel}: ${safeValue}</title>
+  <linearGradient id="s" x2="0" y2="100%">
+    <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>
+    <stop offset="1" stop-opacity=".1"/>
+  </linearGradient>
+  <clipPath id="r">
+    <rect width="${totalWidth}" height="20" rx="3" fill="#fff"/>
+  </clipPath>
+  <g clip-path="url(#r)">
+    <rect width="${labelWidth}" height="20" fill="#555"/>
+    <rect x="${labelWidth}" width="${valueWidth}" height="20" fill="${safeColor}"/>
+    <rect width="${totalWidth}" height="20" fill="url(#s)"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="11">
+    <text x="${labelX}" y="14">${safeLabel}</text>
+    <text x="${valueX}" y="14">${safeValue}</text>
+  </g>
+</svg>`;
+}
+
+function isBlockedIpv4(host) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  const octets = match.slice(1).map(Number);
+  if (octets.some((n) => n < 0 || n > 255)) return true;
+  const [a, b] = octets;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+function isBlockedHostname(rawHost) {
+  const host = rawHost.toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    return true;
+  }
+  if (host === "::1" || host === "::" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
+    return true;
+  }
+  if (host.startsWith("::ffff:")) {
+    const mapped = host.slice("::ffff:".length);
+    if (isBlockedIpv4(mapped)) return true;
+  }
+  // Block integer / hex IPv4 literals (e.g. 2130706433 or 0x7f000001)
+  if (/^(0x[0-9a-f]+|\d+)$/i.test(host)) {
+    return true;
+  }
+  if (isBlockedIpv4(host)) {
+    return true;
+  }
+  return false;
+}
+
+export function validateExternalUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") {
+    return { ok: false, error: "Missing url parameter" };
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { ok: false, error: "Invalid URL" };
+  }
+  if (parsed.protocol !== "https:") {
+    return { ok: false, error: "Only https: URLs are allowed" };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: "URLs with embedded credentials are blocked" };
+  }
+  if (isBlockedHostname(parsed.hostname)) {
+    return { ok: false, error: "Target host is blocked by SSRF policy" };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
+async function readBodyWithLimit(response, maxBytes) {
+  const contentLength = Number(response.headers.get("content-length") || "0");
+  if (contentLength > maxBytes) {
+    return { ok: false, status: 413, error: `Response exceeds ${maxBytes} byte limit` };
+  }
+  if (!response.body) {
+    const text = await response.text();
+    const size = new TextEncoder().encode(text).byteLength;
+    if (size > maxBytes) {
+      return { ok: false, status: 413, error: `Response exceeds ${maxBytes} byte limit` };
+    }
+    return { ok: true, text };
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      return { ok: false, status: 413, error: `Response exceeds ${maxBytes} byte limit` };
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: new TextDecoder().decode(merged) };
+}
+
+async function handleFetchUrl(urlParam) {
+  const check = validateExternalUrl(urlParam);
+  if (!check.ok) {
+    return jsonResponse({ ok: false, error: check.error }, 400);
+  }
+
+  let upstream;
+  try {
+    upstream = await fetch(check.url, {
+      method: "GET",
+      redirect: "manual",
+      headers: {
+        "User-Agent": "devshed-edge-api/1.0",
+        Accept: "text/html,text/markdown,text/plain,application/json;q=0.9,*/*;q=0.8",
+      },
+    });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: `Upstream fetch failed: ${err.message}` }, 502);
+  }
+
+  if (upstream.status >= 300 && upstream.status < 400) {
+    return jsonResponse({ ok: false, error: "Redirects are not followed by edge proxy" }, 400);
+  }
+
+  const bodyResult = await readBodyWithLimit(upstream, MAX_FETCH_BYTES);
+  if (!bodyResult.ok) {
+    return jsonResponse({ ok: false, error: bodyResult.error }, bodyResult.status);
+  }
+
+  const contentType = upstream.headers.get("content-type") || "text/plain; charset=utf-8";
+  return new Response(bodyResult.text, {
+    status: upstream.status,
+    headers: {
+      "Content-Type": contentType,
+      "X-Edge-Proxy": "devshed-edge-api",
+      ...CORS_HEADERS,
+    },
+  });
+}
+
+async function handleGhWorkflows(request, repoParam, env, ctx) {
+  const repo = (repoParam || "").trim();
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    return jsonResponse({ ok: false, error: "Invalid repo parameter; expected owner/repo" }, 400);
+  }
+
+  const cache = typeof caches !== "undefined" ? caches.default : null;
+  const cacheKey = new Request(request.url, { method: "GET" });
+  if (cache) {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      return cached;
+    }
+  }
+
+  const headers = {
+    "User-Agent": "devshed-edge-api/1.0",
+    Accept: "application/vnd.github+json",
+  };
+  if (env?.GITHUB_TOKEN) {
+    headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+  }
+
+  const listUrl = `https://api.github.com/repos/${repo}/contents/.github/workflows`;
+  let listRes;
+  try {
+    listRes = await fetch(listUrl, { headers });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: `GitHub API error: ${err.message}` }, 502);
+  }
+
+  if (!listRes.ok) {
+    return jsonResponse(
+      { ok: false, error: `GitHub API returned ${listRes.status}`, repo },
+      listRes.status === 404 ? 404 : 502
+    );
+  }
+
+  const entries = await listRes.json();
+  const yamlEntries = Array.isArray(entries)
+    ? entries.filter((e) => e.type === "file" && /\.(ya?ml)$/i.test(e.name))
+    : [];
+
+  const workflows = await Promise.all(
+    yamlEntries.map(async (entry) => {
+      let content = "";
+      if (entry.download_url) {
+        const rawRes = await fetch(entry.download_url, {
+          headers: { "User-Agent": "devshed-edge-api/1.0" },
+        });
+        if (rawRes.ok) {
+          content = await rawRes.text();
+        }
+      }
+      return {
+        name: entry.name,
+        path: entry.path,
+        sha: entry.sha,
+        content,
+      };
+    })
+  );
+
+  const response = jsonResponse(
+    {
+      ok: true,
+      repo,
+      count: workflows.length,
+      workflows,
+      cached_at: new Date().toISOString(),
+    },
+    200,
+    { "Cache-Control": `public, max-age=${GH_CACHE_TTL_SECONDS}` }
+  );
+
+  if (cache) {
+    const putPromise = cache.put(cacheKey, response.clone());
+    if (ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(putPromise);
+    } else {
+      await putPromise;
+    }
+  }
+
+  return response;
+}
+
+async function handleHealthProbe(request, urlParam) {
+  const check = validateExternalUrl(urlParam);
+  if (!check.ok) {
+    return jsonResponse({ ok: false, error: check.error }, 400);
+  }
+
+  const start = Date.now();
+  let upstream;
+  try {
+    const init = {
+      method: "GET",
+      redirect: "manual",
+      headers: {
+        "User-Agent": "devshed-edge-api/1.0",
+        Accept: "application/json",
+      },
+    };
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+      init.signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
+    }
+    upstream = await fetch(check.url, init);
+  } catch (err) {
+    return jsonResponse(
+      {
+        ok: false,
+        url: check.url,
+        elapsed_ms: Date.now() - start,
+        edge: request.cf?.colo || "local",
+        error: err.message,
+      },
+      502
+    );
+  }
+
+  const elapsedMs = Date.now() - start;
+  const rawText = await upstream.text();
+  let payload;
+  try {
+    payload = JSON.parse(rawText);
+  } catch {
+    payload = { raw: rawText.slice(0, 2048) };
+  }
+
+  return jsonResponse({
+    ok: upstream.ok,
+    url: check.url,
+    status: upstream.status,
+    elapsed_ms: elapsedMs,
+    edge: request.cf?.colo || "local",
+    payload,
+  });
+}
+
+export async function handleRequest(request, env = {}, ctx = {}) {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+  if (request.method !== "GET") {
+    return jsonResponse({ ok: false, error: "Method not allowed" }, 405);
+  }
+
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "");
+
+  if (path === "/devshed/api/health") {
+    return jsonResponse({
+      ok: true,
+      edge: request.cf?.colo || "local",
+    });
+  }
+
+  if (path === "/devshed/api/fetch-url") {
+    return handleFetchUrl(url.searchParams.get("url"));
+  }
+
+  if (path === "/devshed/api/gh-workflows") {
+    return handleGhWorkflows(request, url.searchParams.get("repo"), env, ctx);
+  }
+
+  if (path === "/devshed/api/health-probe") {
+    return handleHealthProbe(request, url.searchParams.get("url"));
+  }
+
+  if (path === "/devshed/api/badge") {
+    const label = url.searchParams.get("label") || "devshed";
+    const value = url.searchParams.get("value") || "ok";
+    const color = url.searchParams.get("color") || "blue";
+    const svg = renderBadgeSvg(label, value, color);
+    return new Response(svg, {
+      status: 200,
+      headers: {
+        "Content-Type": "image/svg+xml; charset=utf-8",
+        "Cache-Control": "public, max-age=300",
+        ...CORS_HEADERS,
+      },
+    });
+  }
+
+  return jsonResponse({ ok: false, error: "Not found" }, 404);
+}
+
+export default {
+  fetch: handleRequest,
+};
