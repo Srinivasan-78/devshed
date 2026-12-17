@@ -20,6 +20,10 @@
       <p class="flash {{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}">{{ message }}</p>
     {% endfor %}
 
+    <div class="flash ok" role="note">
+      <strong>Cost Guard Active:</strong> Only free-tier instances are permitted, and resources with a TTL (up to 168h) are automatically torn down on expiry.
+    </div>
+
     <section class="card">
       <h2>Cloud credentials</h2>
       <p class="muted">Stored Fernet-encrypted. Only the provisioner decrypts them, at run time.</p>
@@ -52,6 +56,13 @@
               {{ p }}{% if not meta.implemented %} (module not built yet){% endif %}
             </option>
           {% endfor %}
+        </select>
+        <select name="ttl_hours" aria-label="Auto-destroy TTL">
+          <option value="24" selected>TTL: 24 hours</option>
+          <option value="2">TTL: 2 hours</option>
+          <option value="72">TTL: 72 hours</option>
+          <option value="168">TTL: 168 hours (7 days max)</option>
+          <option value="0">TTL: Never</option>
         </select>
         <button type="submit">Spin up compute</button>
       </form>

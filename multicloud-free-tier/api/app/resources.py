@@ -7,6 +7,7 @@ no field in which a hacked page could ask for a paid instance.
 """
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 
@@ -25,10 +26,33 @@ bp = Blueprint("resources", __name__)
 # Counts against the per-provider cap (mirrors the old ResourceStatus set).
 _CAP_STATES = ("pending", "provisioning", "active")
 
+MAX_TTL_HOURS = 168
+
 _RESOURCE_COLUMNS = """
     id, provider, resource_type, status, spec, outputs,
-    error_message, auto_destroy_at, created_at
+    error_message, auto_destroy_at, expires_at, created_at
 """
+
+
+def parse_ttl_hours(raw_ttl) -> int:
+    """Parse and clamp ``ttl_hours`` (0 = never, positive clamped to <= 168h)."""
+    if raw_ttl is None or str(raw_ttl).strip() == "":
+        return 0
+    try:
+        ttl_hours = int(str(raw_ttl).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError("ttl_hours must be an integer") from exc
+    if ttl_hours < 0:
+        raise ValueError("ttl_hours must be non-negative")
+    return min(ttl_hours, MAX_TTL_HOURS)
+
+
+def compute_expires_at(ttl_hours: int, now: datetime | None = None) -> datetime | None:
+    """Return UTC expiry timestamp for ``ttl_hours``, or ``None`` when 0."""
+    if ttl_hours <= 0:
+        return None
+    base = now or datetime.now(UTC)
+    return base + timedelta(hours=ttl_hours)
 
 
 def _catalog():
@@ -125,9 +149,12 @@ def create_resource(user):
 
     try:
         spec = validate_request(provider, resource_type)
+        ttl_hours = parse_ttl_hours(request.form.get("ttl_hours"))
     except ValueError as exc:
         flash(str(exc), "error")
         return redirect(url_for("resources.dashboard"))
+
+    expires_at = compute_expires_at(ttl_hours)
 
     has_creds = db.query_one(
         "SELECT 1 FROM cloud_credentials WHERE user_id = %(uid)s AND provider = %(p)s",
@@ -146,8 +173,8 @@ def create_resource(user):
         """
         SELECT pg_advisory_xact_lock(hashtext(%(uid)s::text), hashtext(%(p)s));
         INSERT INTO resources
-            (id, user_id, provider, resource_type, status, terraform_workspace, spec)
-        SELECT %(id)s::uuid, %(uid)s::uuid, %(p)s, %(rt)s, 'pending', %(ws)s, %(spec)s::jsonb
+            (id, user_id, provider, resource_type, status, terraform_workspace, spec, expires_at)
+        SELECT %(id)s::uuid, %(uid)s::uuid, %(p)s, %(rt)s, 'pending', %(ws)s, %(spec)s::jsonb, %(expires_at)s
         WHERE (SELECT count(*) FROM resources
                WHERE user_id = %(uid)s AND provider = %(p)s
                  AND status = ANY(%(states)s)) < %(cap)s
@@ -159,6 +186,7 @@ def create_resource(user):
             "rt": resource_type,
             "ws": f'{user["id"]}/{provider}/{resource_id}',
             "spec": json.dumps(spec),
+            "expires_at": expires_at,
             "states": list(_CAP_STATES),
             "cap": MAX_RESOURCES_PER_PROVIDER,
         },
