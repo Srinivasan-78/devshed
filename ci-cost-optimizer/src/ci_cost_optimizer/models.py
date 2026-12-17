@@ -32,6 +32,7 @@ class RuleId(str, Enum):
     MISSING_CONCURRENCY = "missing-concurrency"
     EXPENSIVE_RUNNER_OS = "expensive-runner-os"
     MISSING_TIMEOUT = "missing-timeout"
+    REDUNDANT_MATRIX = "redundant-matrix"
 
 
 def runner_os_family(runs_on: Any) -> str:

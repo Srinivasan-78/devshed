@@ -28,6 +28,24 @@ DEPENDENCY_SETUP_ACTIONS: dict[str, tuple[str, str]] = {
 
 MACOS_SIGNALS = ("xcode", "xcodebuild", "xcrun", "pod ", "cocoapods", "brew ", "codesign", "notarytool", "macos", "darwin", ".dmg", ".app")
 WINDOWS_SIGNALS = ("powershell", "pwsh", ".ps1", "choco ", "winget", "msbuild", "msvc", "vswhere", "wix", "candle.exe", "light.exe", ".msi", "windows")
+NON_MATRIX_JOB_KEYWORDS = (
+    "lint",
+    "typecheck",
+    "type-check",
+    "mypy",
+    "pyright",
+    "ruff",
+    "eslint",
+    "flake8",
+    "pylint",
+    "prettier",
+    "black",
+    "docs",
+    "mkdocs",
+    "sphinx",
+    "typedoc",
+    "javadoc",
+)
 
 
 def get_triggers(workflow: dict[str, Any]) -> dict[str, Any]:
@@ -62,6 +80,42 @@ def _job_has_os_requirement(steps: list[dict[str, Any]], os_family: str) -> bool
         if any(sig in blob for sig in signals):
             return True
     return False
+
+
+def _is_lint_typecheck_docs_job(job_id: str, job: dict[str, Any], steps: list[dict[str, Any]]) -> bool:
+    """Return True if the job appears to be a lint, typecheck, or docs job."""
+    header = f"{job_id} {job.get('name') or ''}".lower()
+    if any(kw in header for kw in NON_MATRIX_JOB_KEYWORDS):
+        return True
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        blob = f"{step.get('name') or ''} {step.get('run') or ''}".lower()
+        if any(kw in blob for kw in NON_MATRIX_JOB_KEYWORDS):
+            return True
+    return False
+
+
+def _matrix_expensive_oses(matrix: dict[str, Any]) -> set[str]:
+    """Collect expensive OS families ('macos', 'windows') referenced in a matrix."""
+    found: set[str] = set()
+
+    def _scan(val: Any) -> None:
+        if isinstance(val, str):
+            low = val.lower()
+            if "macos" in low:
+                found.add("macos")
+            if "windows" in low:
+                found.add("windows")
+        elif isinstance(val, list):
+            for item in val:
+                _scan(item)
+        elif isinstance(val, dict):
+            for v in val.values():
+                _scan(v)
+
+    _scan(matrix)
+    return found
 
 
 def _estimate_job_baseline(
@@ -275,6 +329,58 @@ def analyze_workflow_file(
                     fix_hint=f"Set `timeout-minutes: 20` on `jobs.{job_id}`.",
                 )
             )
+
+        # 3e. Redundant matrix waste (missing fail-fast: true, or multi-OS on lint/typecheck/docs)
+        strategy = job.get("strategy")
+        if isinstance(strategy, dict) and isinstance(strategy.get("matrix"), dict) and strategy["matrix"]:
+            matrix = strategy["matrix"]
+            fail_fast = strategy.get("fail-fast")
+            lacks_fail_fast = fail_fast is not True
+            expensive_oses = _matrix_expensive_oses(matrix)
+            is_multi_os_non_runtime = bool(expensive_oses) and _is_lint_typecheck_docs_job(job_id, job, steps)
+
+            if is_multi_os_non_runtime or lacks_fail_fast:
+                reasons: list[str] = []
+                hints: list[str] = []
+                if is_multi_os_non_runtime:
+                    os_list = ", ".join(sorted(expensive_oses))
+                    reasons.append(
+                        f"runs a multi-OS matrix ({os_list}) on a lint/typecheck/docs job"
+                    )
+                    hints.append("restrict `runs-on` / matrix to `ubuntu-latest`")
+                if lacks_fail_fast:
+                    reasons.append(
+                        "sets `fail-fast: false`" if fail_fast is False else "omits explicit `fail-fast: true`"
+                    )
+                    hints.append("set `strategy.fail-fast: true`")
+
+                if is_multi_os_non_runtime:
+                    saved_min = round(runs_per_month * avg_job_min * 0.5, 1)
+                    max_os_rate = max(RUNNER_RATES_USD[o] for o in expensive_oses)
+                    saved_usd = round(saved_min * max_os_rate, 2)
+                    severity = Severity.HIGH if "macos" in expensive_oses else Severity.MEDIUM
+                else:
+                    saved_min = round(runs_per_month * 0.10 * avg_job_min, 1)
+                    saved_usd = round(saved_min * job_rate, 2)
+                    severity = Severity.MEDIUM
+
+                findings.append(
+                    Finding(
+                        rule_id=RuleId.REDUNDANT_MATRIX,
+                        severity=severity,
+                        workflow_file=rel_path,
+                        job_id=job_id,
+                        title=f"Matrix waste in `{job_id}` ({'; '.join(reasons)})",
+                        description=(
+                            f"Job `{job_id}` has a `strategy.matrix` that {' and '.join(reasons)}, "
+                            "multiplying runner minutes unnecessarily."
+                        ),
+                        estimated_monthly_minutes_saved=saved_min,
+                        estimated_monthly_dollars_saved=saved_usd,
+                        auto_fixable=False,
+                        fix_hint=f"In `jobs.{job_id}.strategy`, {' and '.join(hints)}.",
+                    )
+                )
 
     return findings
 

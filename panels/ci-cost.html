@@ -66,8 +66,18 @@
     <div class="ds-hero">
       <p class="ds-eyebrow">07 // GitHub Actions FinOps</p>
       <h1 class="ds-title">CI Cost Profiler &amp; Auto-Optimizer</h1>
-      <p class="ds-lede">Paste a GitHub Actions workflow YAML to estimate monthly runner waste (caching, unfiltered triggers, missing concurrency, expensive macOS/Windows runners, and timeouts), or run the CLI locally.</p>
+      <p class="ds-lede">Scan any public GitHub repository or paste a workflow YAML to estimate monthly runner waste (caching, unfiltered triggers, missing concurrency, expensive macOS/Windows runners, matrix waste, and timeouts), or run the CLI locally.</p>
     </div>
+
+    <section class="ds-card" style="margin-bottom:1rem">
+      <h2>Live GitHub Public Repo Scanner</h2>
+      <label class="ds-label" for="gh-repo-input">Repository (<code>owner/repo</code>)</label>
+      <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center">
+        <input id="gh-repo-input" class="ds-input" type="text" placeholder="e.g. pallets/flask" spellcheck="false" style="flex:1;min-width:220px" />
+        <button id="scan-repo-btn" class="ds-btn ds-btn-primary" type="button">Scan GitHub Repo</button>
+      </div>
+      <p id="gh-scan-status" class="finding-meta" aria-live="polite" style="margin:0.5rem 0 0"></p>
+    </section>
 
     <div class="grid-2">
       <section class="ds-card">
@@ -121,6 +131,9 @@ ci-cost optimize ..</pre>
     const roiSummary = document.getElementById("roi-summary");
     const findingsEl = document.getElementById("findings");
     const copyCliBtn = document.getElementById("copy-cli-btn");
+    const ghRepoInput = document.getElementById("gh-repo-input");
+    const scanRepoBtn = document.getElementById("scan-repo-btn");
+    const ghScanStatus = document.getElementById("gh-scan-status");
 
     function analyzeYamlText(text) {
       const results = [];
@@ -153,30 +166,31 @@ ci-cost optimize ..</pre>
         const min = 60;
         results.push({ sev: "LOW", title: "Missing timeout-minutes (defaults to 360m)", min, usd: min * rate, fix: "Set timeout-minutes: 20 on jobs." });
       }
+      if (/matrix:/i.test(text) && !/fail-fast:\s*true/i.test(text)) {
+        const min = 72;
+        results.push({ sev: "MED", title: "Matrix strategy lacks fail-fast: true", min, usd: min * rate, fix: "Set strategy.fail-fast: true (and avoid multi-OS matrices on lint/docs jobs)." });
+      }
       return results;
     }
 
-    function renderAnalysis() {
-      const items = analyzeYamlText(wfInput.value || "");
+    function renderFindingsList(items, summaryText, emptyText) {
       findingsEl.replaceChildren();
       if (!items.length) {
-        roiSummary.textContent = "No obvious CI cost waste detected.";
+        roiSummary.textContent = emptyText;
         const li = document.createElement("li");
         li.className = "finding-item";
         li.innerHTML = '<span class="sev-ok">ALL CLEAR</span> — Workflow already includes caching, concurrency, path filters, and timeouts.';
         findingsEl.appendChild(li);
         return;
       }
-      const totalMin = items.reduce((a, b) => a + b.min, 0);
-      const totalUsd = items.reduce((a, b) => a + b.usd, 0);
-      roiSummary.textContent = `Estimated savings: ~$${totalUsd.toFixed(2)}/mo (~${totalMin} min/mo) across ${items.length} findings`;
+      roiSummary.textContent = summaryText;
       items.forEach(item => {
         const li = document.createElement("li");
         li.className = "finding-item";
         const head = document.createElement("div");
         head.className = "finding-head";
         const titleSpan = document.createElement("span");
-        titleSpan.textContent = item.title;
+        titleSpan.textContent = item.workflow ? `[${item.workflow}] ${item.title}` : item.title;
         const badge = document.createElement("span");
         badge.className = item.sev === "HIGH" ? "sev-high" : "sev-med";
         badge.textContent = `${item.sev} · ~$${item.usd.toFixed(2)}/mo`;
@@ -188,6 +202,82 @@ ci-cost optimize ..</pre>
         findingsEl.appendChild(li);
       });
     }
+
+    function renderAnalysis() {
+      const items = analyzeYamlText(wfInput.value || "");
+      const totalMin = items.reduce((a, b) => a + b.min, 0);
+      const totalUsd = items.reduce((a, b) => a + b.usd, 0);
+      renderFindingsList(
+        items,
+        `Estimated savings: ~$${totalUsd.toFixed(2)}/mo (~${totalMin} min/mo) across ${items.length} findings`,
+        "No obvious CI cost waste detected."
+      );
+    }
+
+    async function scanGitHubRepo() {
+      const repo = (ghRepoInput.value || "").trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\/+$/, "");
+      if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+        ghScanStatus.textContent = "Enter a valid public GitHub repository in owner/repo format (e.g. pallets/flask).";
+        return;
+      }
+      scanRepoBtn.disabled = true;
+      ghScanStatus.textContent = `Fetching .github/workflows from ${repo}...`;
+      try {
+        const apiUrl = `https://api.github.com/repos/${repo}/contents/.github/workflows`;
+        const res = await fetch(apiUrl, { headers: { Accept: "application/vnd.github+json" } });
+        if (!res.ok) {
+          throw new Error(res.status === 404
+            ? `No .github/workflows directory found in ${repo} (or repo is private).`
+            : `GitHub API returned ${res.status} ${res.statusText}`);
+        }
+        const entries = await res.json();
+        const wfFiles = (Array.isArray(entries) ? entries : []).filter(
+          e => e.type === "file" && /\.ya?ml$/i.test(e.name) && e.download_url
+        );
+        if (!wfFiles.length) {
+          ghScanStatus.textContent = `No .yml/.yaml workflow files found in ${repo}.`;
+          renderFindingsList([], "", `No workflow files found in ${repo}.`);
+          return;
+        }
+
+        ghScanStatus.textContent = `Downloading ${wfFiles.length} workflow(s) from ${repo}...`;
+        const downloaded = await Promise.all(
+          wfFiles.map(async f => {
+            const r = await fetch(f.download_url);
+            if (!r.ok) throw new Error(`Failed to fetch ${f.name} (${r.status})`);
+            return { name: f.name, text: await r.text() };
+          })
+        );
+
+        if (downloaded[0]) {
+          wfInput.value = downloaded[0].text;
+        }
+        const allItems = [];
+        for (const wf of downloaded) {
+          const items = analyzeYamlText(wf.text);
+          for (const item of items) {
+            allItems.push({ ...item, workflow: wf.name });
+          }
+        }
+        const totalMin = allItems.reduce((a, b) => a + b.min, 0);
+        const totalUsd = allItems.reduce((a, b) => a + b.usd, 0);
+        ghScanStatus.textContent = `Scanned ${downloaded.length} workflow(s) in ${repo}.`;
+        renderFindingsList(
+          allItems,
+          `${repo} (${downloaded.length} workflows): Estimated savings ~$${totalUsd.toFixed(2)}/mo (~${totalMin} min/mo) across ${allItems.length} findings`,
+          `${repo}: No obvious CI cost waste detected across ${downloaded.length} workflow(s).`
+        );
+      } catch (err) {
+        ghScanStatus.textContent = err instanceof Error ? err.message : "Failed to scan repository.";
+      } finally {
+        scanRepoBtn.disabled = false;
+      }
+    }
+
+    scanRepoBtn.addEventListener("click", scanGitHubRepo);
+    ghRepoInput.addEventListener("keydown", e => {
+      if (e.key === "Enter") scanGitHubRepo();
+    });
 
     analyzeBtn.addEventListener("click", renderAnalysis);
     renderAnalysis();

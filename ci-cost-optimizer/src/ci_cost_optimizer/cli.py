@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 from pathlib import Path
 
@@ -40,6 +41,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_opt.add_argument("path", nargs="?", default=".", help="Repository root path")
     p_opt.add_argument("--apply", action="store_true", help="Write optimized YAML files in-place")
     p_opt.add_argument("--no-os-switch", action="store_true", help="Do not switch windows/macos jobs to ubuntu-latest")
+
+    # open-pr
+    p_pr = sub.add_parser("open-pr", help="Create a branch, apply optimizations, and open a PR")
+    p_pr.add_argument("path", nargs="?", default=".", help="Repository root path")
+    p_pr.add_argument("--branch", default="chore/ci-cost-optimize", help="Branch name (default: chore/ci-cost-optimize)")
+    p_pr.add_argument("--base", default=None, help="Optional base branch for gh pr create")
+    p_pr.add_argument(
+        "--title",
+        default="chore(ci): optimize GitHub Actions workflows for cost",
+        help="Pull request title",
+    )
+    p_pr.add_argument("--no-os-switch", action="store_true", help="Do not switch windows/macos jobs to ubuntu-latest")
+    p_pr.add_argument("--dry-run", action="store_true", help="Preview PR body and actions without calling git/gh")
 
     return parser
 
@@ -106,6 +120,94 @@ def main(argv: list[str] | None = None) -> int:
         if total_changes == 0:
             print("All workflows are already optimized.")
         return 0
+
+    if args.command == "open-pr":
+        root = Path(args.path).resolve()
+        wf_dir = root / ".github" / "workflows"
+        if not wf_dir.is_dir():
+            print(f"No .github/workflows directory found at {root}", file=sys.stderr)
+            return 1
+
+        files = sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml")))
+        if not files:
+            print(f"No workflow YAML files found in {wf_dir}", file=sys.stderr)
+            return 1
+
+        count, findings = analyze_repo(root)
+        report = RepoReport(
+            target=root.name,
+            workflows_scanned=count,
+            findings=findings,
+        )
+        pr_body = format_markdown(report)
+
+        if args.dry_run:
+            changed_files: list[str] = []
+            for wf in files:
+                _, changes = optimize_workflow_file(
+                    wf,
+                    apply=False,
+                    include_os_switch=not args.no_os_switch,
+                )
+                if changes:
+                    changed_files.append(wf.relative_to(root).as_posix())
+            if not changed_files:
+                print("All workflows are already optimized; no PR needed.")
+                return 0
+            print(f"[dry-run] Would create branch: {args.branch}")
+            print(f"[dry-run] Would optimize {len(changed_files)} file(s): {', '.join(changed_files)}")
+            print(f"[dry-run] Would commit, push, and run: gh pr create --title {args.title!r}")
+            print("\n--- PR Body ---\n")
+            print(pr_body)
+            return 0
+
+        try:
+            subprocess.run(
+                ["git", "checkout", "-b", args.branch],
+                cwd=root,
+                check=True,
+                text=True,
+                capture_output=True,
+            )
+            changed_paths: list[str] = []
+            for wf in files:
+                _, changes = optimize_workflow_file(
+                    wf,
+                    apply=True,
+                    include_os_switch=not args.no_os_switch,
+                )
+                if changes:
+                    changed_paths.append(wf.relative_to(root).as_posix())
+
+            if not changed_paths:
+                print("All workflows are already optimized; no PR needed.")
+                return 0
+
+            subprocess.run(["git", "add", *changed_paths], cwd=root, check=True, text=True, capture_output=True)
+            subprocess.run(
+                ["git", "commit", "-m", args.title],
+                cwd=root,
+                check=True,
+                text=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["git", "push", "-u", "origin", args.branch],
+                cwd=root,
+                check=True,
+                text=True,
+                capture_output=True,
+            )
+            gh_cmd = ["gh", "pr", "create", "--title", args.title, "--body", pr_body]
+            if args.base:
+                gh_cmd.extend(["--base", args.base])
+            pr_proc = subprocess.run(gh_cmd, cwd=root, check=True, text=True, capture_output=True)
+            print(pr_proc.stdout.strip())
+            return 0
+        except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+            err = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
+            print(f"open-pr failed: {err}", file=sys.stderr)
+            return 1
 
     return 1
 
