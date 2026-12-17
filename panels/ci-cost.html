@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <script>try{document.querySelector('meta[name="color-scheme"]').content=localStorage.getItem("devshed-color-scheme")??"dark";}catch(e){}</script>
+  <title>CI Cost Profiler &amp; Auto-Optimizer — DevShed</title>
+  <link rel="icon" href="../shared/favicon.png" type="image/png" />
+  <link rel="stylesheet" href="../shared/devshed-theme.css" />
+  <script src="../shared/devshed-theme.js"></script>
+  <style>
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1rem;
+    }
+    @media (max-width: 720px) { .grid-2 { grid-template-columns: 1fr; } }
+    textarea.ds-input {
+      min-height: 240px;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      line-height: 1.45;
+      resize: vertical;
+    }
+    .finding-list {
+      list-style: none;
+      margin: 0.75rem 0 0;
+      padding: 0;
+      display: grid;
+      gap: 0.6rem;
+    }
+    .finding-item {
+      border: 1px solid var(--c-rule);
+      border-radius: var(--ds-radius);
+      padding: 0.75rem 0.9rem;
+      background: var(--c-panel-2);
+    }
+    .finding-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      font-weight: 600;
+      margin-bottom: 0.25rem;
+    }
+    .sev-high { color: var(--c-alarm); font-family: var(--font-mono); font-size: 0.78rem; }
+    .sev-med { color: var(--c-signal); font-family: var(--font-mono); font-size: 0.78rem; }
+    .sev-ok { color: var(--c-probe); font-family: var(--font-mono); font-size: 0.78rem; }
+    .finding-meta { color: var(--c-mute); font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <div class="ds-standalone-bar ds-standalone-only">
+    <a href="../#cicost">&larr; Back to DevShed</a>
+    <div style="display:flex;align-items:center;gap:0.75rem">
+      <span>07 // CI COST PROFILER &amp; OPTIMIZER</span>
+      <button id="theme-toggle" class="ds-btn" type="button">
+        <span class="theme-opt-light"><span aria-hidden="true">&#9632;</span> Dark</span>
+        <span class="theme-opt-dark"><span aria-hidden="true">&#9633;</span> Light</span>
+      </button>
+    </div>
+  </div>
+
+  <main class="ds-page">
+    <div class="ds-hero">
+      <p class="ds-eyebrow">07 // GitHub Actions FinOps</p>
+      <h1 class="ds-title">CI Cost Profiler &amp; Auto-Optimizer</h1>
+      <p class="ds-lede">Paste a GitHub Actions workflow YAML to estimate monthly runner waste (caching, unfiltered triggers, missing concurrency, expensive macOS/Windows runners, and timeouts), or run the CLI locally.</p>
+    </div>
+
+    <div class="grid-2">
+      <section class="ds-card">
+        <h2>Workflow YAML Input</h2>
+        <label class="ds-label" for="wf-input">Paste <code>.github/workflows/ci.yml</code></label>
+        <textarea id="wf-input" class="ds-input" spellcheck="false">name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm test</textarea>
+        <div class="ds-actions" style="margin-top:0.85rem">
+          <button id="analyze-btn" class="ds-btn ds-btn-primary" type="button">Analyze Workflow</button>
+          <button id="copy-cli-btn" class="ds-btn" type="button">Copy CLI Commands</button>
+        </div>
+      </section>
+
+      <section class="ds-card">
+        <h2>Estimated Monthly ROI</h2>
+        <p id="roi-summary" aria-live="polite" style="font-size:1rem;font-weight:600;margin:0.25rem 0 0.5rem">
+          Click "Analyze Workflow" to calculate savings.
+        </p>
+        <ul id="findings" class="finding-list" aria-live="polite"></ul>
+      </section>
+    </div>
+
+    <section class="ds-card">
+      <h2>CLI &amp; GitHub Action</h2>
+      <pre id="cli-cmd" class="ds-pre">cd ci-cost-optimizer
+pip install -e .
+ci-cost analyze .. --format markdown
+ci-cost optimize ..</pre>
+      <div class="ds-actions" style="margin-top:0.75rem">
+        <a class="ds-btn" href="https://github.com/Srinivasan-78/devshed/tree/main/ci-cost-optimizer" target="_blank" rel="noopener">Browse Source ↗</a>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    document.getElementById("theme-toggle")?.addEventListener("click", () => {
+      if (window.DevShedTheme) window.DevShedTheme.toggleTheme();
+    });
+
+    const wfInput = document.getElementById("wf-input");
+    const analyzeBtn = document.getElementById("analyze-btn");
+    const roiSummary = document.getElementById("roi-summary");
+    const findingsEl = document.getElementById("findings");
+    const copyCliBtn = document.getElementById("copy-cli-btn");
+
+    function analyzeYamlText(text) {
+      const results = [];
+      const hasMac = /runs-on:\s*["']?macos-/i.test(text) && !/xcode|xcodebuild|brew|darwin/i.test(text);
+      const hasWin = /runs-on:\s*["']?windows-/i.test(text) && !/powershell|pwsh|choco|winget|msbuild|wix/i.test(text);
+      const rate = hasMac ? 0.08 : (hasWin ? 0.016 : 0.008);
+
+      if (!/concurrency:/i.test(text) || !/cancel-in-progress:\s*true/i.test(text)) {
+        const min = 108;
+        results.push({ sev: "HIGH", title: "Missing concurrency cancel-in-progress", min, usd: min * rate, fix: "Add concurrency: { group: ..., cancel-in-progress: true }." });
+      }
+      if (/on:\s*(\[?\s*(push|pull_request)|\n[\s\S]*?(push|pull_request):)/i.test(text) && !/paths(-ignore)?:/i.test(text)) {
+        const min = 72;
+        results.push({ sev: "MED", title: "Unfiltered push/pull_request triggers", min, usd: min * rate, fix: "Add paths-ignore: ['**.md', 'docs/**'] so README edits skip full CI." });
+      }
+      if (hasMac) {
+        results.push({ sev: "HIGH", title: "Expensive macos-latest runner without macOS-specific steps", min: 0, usd: 720 * (0.08 - 0.008), fix: "Switch runs-on to ubuntu-latest (10x cheaper)." });
+      } else if (hasWin) {
+        results.push({ sev: "MED", title: "Expensive windows-latest runner without Windows-specific steps", min: 0, usd: 720 * (0.016 - 0.008), fix: "Switch runs-on to ubuntu-latest (2x cheaper)." });
+      }
+      if (/actions\/setup-(node|python|go|java)/i.test(text) && !/cache:/i.test(text) && !/actions\/cache/i.test(text)) {
+        const min = 252;
+        results.push({ sev: "HIGH", title: "Missing dependency cache on setup action", min, usd: min * rate, fix: "Enable with.cache (e.g. 'pip' or 'npm')." });
+      }
+      if (/docker\/build-push-action/i.test(text) && !/cache-from:/i.test(text)) {
+        const min = 324;
+        results.push({ sev: "HIGH", title: "Missing Docker layer cache (type=gha)", min, usd: min * rate, fix: "Set cache-from: type=gha and cache-to: type=gha,mode=max." });
+      }
+      if (!/timeout-minutes:/i.test(text)) {
+        const min = 60;
+        results.push({ sev: "LOW", title: "Missing timeout-minutes (defaults to 360m)", min, usd: min * rate, fix: "Set timeout-minutes: 20 on jobs." });
+      }
+      return results;
+    }
+
+    function renderAnalysis() {
+      const items = analyzeYamlText(wfInput.value || "");
+      findingsEl.replaceChildren();
+      if (!items.length) {
+        roiSummary.textContent = "No obvious CI cost waste detected.";
+        const li = document.createElement("li");
+        li.className = "finding-item";
+        li.innerHTML = '<span class="sev-ok">ALL CLEAR</span> — Workflow already includes caching, concurrency, path filters, and timeouts.';
+        findingsEl.appendChild(li);
+        return;
+      }
+      const totalMin = items.reduce((a, b) => a + b.min, 0);
+      const totalUsd = items.reduce((a, b) => a + b.usd, 0);
+      roiSummary.textContent = `Estimated savings: ~$${totalUsd.toFixed(2)}/mo (~${totalMin} min/mo) across ${items.length} findings`;
+      items.forEach(item => {
+        const li = document.createElement("li");
+        li.className = "finding-item";
+        const head = document.createElement("div");
+        head.className = "finding-head";
+        const titleSpan = document.createElement("span");
+        titleSpan.textContent = item.title;
+        const badge = document.createElement("span");
+        badge.className = item.sev === "HIGH" ? "sev-high" : "sev-med";
+        badge.textContent = `${item.sev} · ~$${item.usd.toFixed(2)}/mo`;
+        head.append(titleSpan, badge);
+        const meta = document.createElement("div");
+        meta.className = "finding-meta";
+        meta.textContent = item.fix;
+        li.append(head, meta);
+        findingsEl.appendChild(li);
+      });
+    }
+
+    analyzeBtn.addEventListener("click", renderAnalysis);
+    renderAnalysis();
+
+    copyCliBtn.addEventListener("click", async () => {
+      const text = document.getElementById("cli-cmd").textContent;
+      try {
+        await navigator.clipboard.writeText(text);
+        copyCliBtn.textContent = "Copied!";
+      } catch (e) {
+        copyCliBtn.textContent = "Copy failed - select the text";
+      }
+      setTimeout(() => (copyCliBtn.textContent = "Copy CLI Commands"), 1500);
+    });
+  </script>
+</body>
+</html>
