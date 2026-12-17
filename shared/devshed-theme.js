@@ -94,4 +94,100 @@
   }
 
   window.DevShedTheme = { applyContent, toggleTheme, readStored, isRenderedDark };
+
+  /* Accessible bottom-right toast stack */
+  const TOAST_KINDS = ["info", "ok", "error"];
+  const MAX_TOASTS = 5;
+  let toastStack = null;
+
+  function ensureToastStack() {
+    if (toastStack && toastStack.isConnected) return toastStack;
+    toastStack = document.getElementById("ds-toast-stack");
+    if (!toastStack) {
+      toastStack = document.createElement("div");
+      toastStack.id = "ds-toast-stack";
+      toastStack.className = "ds-toast-stack";
+      toastStack.setAttribute("role", "status");
+      toastStack.setAttribute("aria-live", "polite");
+      toastStack.setAttribute("aria-relevant", "additions text");
+      if (document.body) {
+        document.body.appendChild(toastStack);
+      } else {
+        document.addEventListener("DOMContentLoaded", () => {
+          if (toastStack && !toastStack.isConnected && document.body) {
+            document.body.appendChild(toastStack);
+          }
+        }, { once: true });
+      }
+    }
+    return toastStack;
+  }
+
+  function dismissToast(el) {
+    if (!el || !el.isConnected || el.dataset.leaving === "1") return;
+    el.dataset.leaving = "1";
+    const reduced = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    if (reduced) {
+      el.remove();
+      return;
+    }
+    el.classList.add("is-leaving");
+    window.setTimeout(() => {
+      if (el.isConnected) el.remove();
+    }, 170);
+  }
+
+  function showToast(message, kind, duration) {
+    if (!message) return null;
+    const safeKind = TOAST_KINDS.includes(kind) ? kind : "info";
+    const ttl = typeof duration === "number" && duration > 0 ? duration : (safeKind === "error" ? 5000 : 3500);
+    const stack = ensureToastStack();
+
+    while (stack.children.length >= MAX_TOASTS) {
+      stack.firstElementChild.remove();
+    }
+
+    const toast = document.createElement("div");
+    toast.className = "ds-toast ds-toast-" + safeKind;
+
+    const msg = document.createElement("span");
+    msg.className = "ds-toast-msg";
+    msg.textContent = String(message);
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "ds-toast-close";
+    closeBtn.setAttribute("aria-label", "Dismiss notification");
+    closeBtn.textContent = "×";
+
+    let timerId = 0;
+    const close = () => {
+      if (timerId) window.clearTimeout(timerId);
+      dismissToast(toast);
+    };
+    closeBtn.addEventListener("click", close);
+
+    toast.append(msg, closeBtn);
+    stack.appendChild(toast);
+    timerId = window.setTimeout(close, ttl);
+    return toast;
+  }
+
+  window.DevShedToast = { show: showToast };
+
+  /* Cross-tool BroadcastChannel handoff helper */
+  const HANDOFF_CHANNEL = "devshed-handoff";
+  function openToolHandoff(tool, extra) {
+    if (!tool || typeof BroadcastChannel !== "function") return false;
+    try {
+      const ch = new BroadcastChannel(HANDOFF_CHANNEL);
+      ch.postMessage(Object.assign({}, extra || {}, { type: "devshed-open-tool", tool: String(tool) }));
+      ch.close();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  window.DevShedHandoff = { channelName: HANDOFF_CHANNEL, openTool: openToolHandoff };
 })();
