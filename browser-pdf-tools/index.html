@@ -62,6 +62,40 @@
 
   <section class="screen" id="screen-workspace">
     <div class="toolbar-row" id="workspaceToolbar"></div>
+    <div id="signaturePanel" class="signature-panel ds-card hidden" role="region" aria-label="Signature and stamp pad">
+      <div class="sig-pad-row">
+        <div class="sig-canvas-col">
+          <p class="sig-label">Draw signature</p>
+          <canvas id="sigCanvas" width="360" height="120" aria-label="Draw signature pad"></canvas>
+          <div class="sig-actions">
+            <label class="tool-control" for="sigColor">Ink
+              <input type="color" id="sigColor" value="#111827" aria-label="Signature ink color">
+            </label>
+            <button type="button" class="btn secondary small" id="sigClearBtn">Clear</button>
+          </div>
+        </div>
+        <div class="sig-text-col">
+          <label class="sig-label" for="sigTextInput">Or text stamp fallback</label>
+          <div class="sig-text-row">
+            <input type="text" id="sigTextInput" placeholder="Type name or stamp text..." aria-label="Text stamp fallback">
+            <button type="button" class="btn secondary small" id="sigTextRenderBtn">Use Text Stamp</button>
+          </div>
+          <div class="sig-coords-row">
+            <label class="tool-control" for="sigWidthPt">Width (pt)
+              <input type="number" id="sigWidthPt" min="24" max="500" step="4" value="140" aria-label="Signature width in points">
+            </label>
+            <label class="tool-control" for="sigX">X
+              <input type="number" id="sigX" min="0" step="1" value="72" aria-label="Signature X coordinate in points">
+            </label>
+            <label class="tool-control" for="sigY">Y
+              <input type="number" id="sigY" min="0" step="1" value="72" aria-label="Signature Y coordinate in points">
+            </label>
+            <button type="button" class="btn secondary small" id="sigPlaceCoordsBtn">Stamp at X, Y</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="metadataPanel" class="metadata-panel ds-card hidden" role="region" aria-label="PDF metadata inspector"></div>
     <div id="thumbs"></div>
     <ul class="file-list hidden" id="fileList"></ul>
     <div id="editorCanvasWrap" class="hidden"><canvas id="editorCanvas"></canvas><div id="textLayer"></div></div>

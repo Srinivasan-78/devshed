@@ -219,6 +219,101 @@
 .file-list li.dragging { opacity: 0.4; }
 .file-list li .file-actions { display: flex; gap: 0.35rem; align-items: center; }
 
+.signature-panel,
+.metadata-panel {
+  margin: 1rem 0;
+  padding: 1.1rem 1.25rem;
+}
+.sig-pad-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  align-items: flex-start;
+}
+.sig-canvas-col,
+.sig-text-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.sig-text-col { flex: 1 1 260px; }
+.sig-label {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--c-body);
+}
+#sigCanvas {
+  background: #ffffff;
+  border: 1px solid var(--c-rule-strong);
+  border-radius: var(--ds-radius-sm);
+  cursor: crosshair;
+  touch-action: none;
+  max-width: 100%;
+}
+.sig-actions,
+.sig-text-row,
+.sig-coords-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.sig-text-row input[type="text"] {
+  flex: 1 1 180px;
+  min-width: 0;
+  background: var(--c-panel);
+  color: var(--c-body);
+  border: 1px solid var(--c-rule-strong);
+  border-radius: var(--ds-radius-sm);
+  padding: 0.35rem 0.55rem;
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+}
+.sig-text-row input[type="text"]:focus-visible {
+  outline: 2px solid var(--c-signal);
+  outline-offset: 2px;
+}
+
+.meta-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.9rem;
+}
+.meta-badge {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--c-mute);
+}
+.meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.75rem 1rem;
+}
+.meta-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.78rem;
+  color: var(--c-mute);
+}
+.meta-field input {
+  background: var(--c-ground);
+  color: var(--c-body);
+  border: 1px solid var(--c-rule-strong);
+  border-radius: var(--ds-radius-sm);
+  padding: 0.42rem 0.6rem;
+  font-family: var(--font-sans);
+  font-size: 0.86rem;
+}
+.meta-field input:focus-visible {
+  outline: 2px solid var(--c-signal);
+  outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .tool-card,
   #dropzone {
