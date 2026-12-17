@@ -49,7 +49,12 @@ while true; do
   case "$status" in
     pending)    playbook=provision.yml ;;
     destroying) playbook=destroy.yml ;;
-    *)          echo "[worker] unexpected status '$status' for $id"; continue ;;
+    *)
+      echo "[worker] unexpected status '$status' for $id" >&2
+      psql -Xq -v id="$id" -c "UPDATE resources SET claimed_at = NULL WHERE id = :'id';" || true
+      sleep 3
+      continue
+      ;;
   esac
 
   echo "[worker] $status $id -> ansible-playbook $playbook"

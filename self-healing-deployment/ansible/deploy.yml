@@ -89,7 +89,7 @@
                    else failure_reason ~ '; no last-known-good restored' }}
           changed_when: false
 
-        - name: Notify webhook of rollback (Teams/Slack-style)
+        - name: Notify webhook of rollback (Slack-compatible)
           ansible.builtin.uri:
             url: "{{ vault_notify_webhook_url }}"
             method: POST
@@ -115,24 +115,7 @@
                       text: "*rollback_restored:*\n{{ rollback_restored | bool }}"
                     - type: mrkdwn
                       text: "*timestamp:*\n{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
-              embeds:
-                - title: "Deployment Rollback: {{ app_name }}"
-                  description: "Deployment of {{ target_version }} failed ({{ failure_reason }})"
-                  color: 15158332
-                  fields:
-                    - name: app_version
-                      value: "{{ target_version }}"
-                      inline: true
-                    - name: status
-                      value: "{{ 'rollback' if (rollback_restored | bool) else 'failed' }}"
-                      inline: true
-                    - name: rollback_restored
-                      value: "{{ rollback_restored | bool }}"
-                      inline: true
-                    - name: timestamp
-                      value: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
-                      inline: false
-            status_code: [200, 201, 202]
+            status_code: [200, 201, 202, 204]
             timeout: 10
           when: vault_notify_webhook_url | default('') | length > 0
           no_log: true

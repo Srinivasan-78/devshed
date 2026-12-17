@@ -31,23 +31,35 @@ variable "region" {
 }
 
 variable "compartment_id" {
-  type    = string
-  default = ""
+  type = string
+  validation {
+    condition     = length(trimspace(var.compartment_id)) > 0
+    error_message = "compartment_id must be a non-empty OCI compartment OCID."
+  }
 }
 
 variable "availability_domain" {
-  type    = string
-  default = ""
+  type = string
+  validation {
+    condition     = length(trimspace(var.availability_domain)) > 0
+    error_message = "availability_domain must be a non-empty OCI availability domain."
+  }
 }
 
 variable "subnet_id" {
-  type    = string
-  default = ""
+  type = string
+  validation {
+    condition     = length(trimspace(var.subnet_id)) > 0
+    error_message = "subnet_id must be a non-empty OCI subnet OCID."
+  }
 }
 
 variable "image_id" {
-  type    = string
-  default = ""
+  type = string
+  validation {
+    condition     = length(trimspace(var.image_id)) > 0
+    error_message = "image_id must be a non-empty OCI image OCID."
+  }
 }
 
 variable "deployment_name" {
