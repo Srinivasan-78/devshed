@@ -1,11 +1,12 @@
 //! Static analyzer and auto-optimizer for GitHub Actions CI cost waste.
 
 use serde::Serialize;
-use serde_yml::{Mapping, Value};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use yaml_rust2::yaml::Hash;
+use yaml_rust2::{Yaml, YamlEmitter, YamlLoader};
 
 /// Standard GitHub-hosted runner per-minute USD rates.
 pub const UBUNTU_RATE_USD: f64 = 0.008;
@@ -14,7 +15,7 @@ pub const MACOS_RATE_USD: f64 = 0.080;
 
 const DEFAULT_RUNS_PER_MONTH: f64 = 120.0;
 const DEFAULT_AVG_JOB_MINUTES: f64 = 6.0;
-const DEFAULT_TIMEOUT_MINUTES: u64 = 20;
+const DEFAULT_TIMEOUT_MINUTES: i64 = 20;
 
 const MACOS_SIGNALS: &[&str] = &[
     "xcode",
@@ -167,8 +168,8 @@ enum RunnerOs {
 }
 
 impl RunnerOs {
-    fn from_runs_on(val: Option<&Value>) -> Self {
-        let text = value_to_lower_string(val);
+    fn from_runs_on(val: Option<&Yaml>) -> Self {
+        let text = yaml_to_lower_string(val);
         if text.contains("macos") {
             RunnerOs::Macos
         } else if text.contains("windows") {
@@ -203,10 +204,10 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-fn value_to_lower_string(val: Option<&Value>) -> String {
+fn yaml_to_lower_string(val: Option<&Yaml>) -> String {
     match val {
-        Some(Value::String(s)) => s.to_lowercase(),
-        Some(Value::Sequence(seq)) => seq
+        Some(Yaml::String(s)) => s.to_lowercase(),
+        Some(Yaml::Array(seq)) => seq
             .iter()
             .filter_map(|v| v.as_str())
             .collect::<Vec<_>>()
@@ -216,24 +217,28 @@ fn value_to_lower_string(val: Option<&Value>) -> String {
     }
 }
 
-fn mapping_get<'a>(map: &'a Mapping, key: &str) -> Option<&'a Value> {
-    map.get(Value::String(key.to_string()))
+fn hash_get<'a>(map: &'a Hash, key: &str) -> Option<&'a Yaml> {
+    map.get(&Yaml::String(key.to_string()))
 }
 
-fn mapping_contains(map: &Mapping, key: &str) -> bool {
-    map.contains_key(Value::String(key.to_string()))
+fn hash_contains(map: &Hash, key: &str) -> bool {
+    map.contains_key(&Yaml::String(key.to_string()))
+}
+
+fn is_yaml_null(val: &Yaml) -> bool {
+    matches!(val, Yaml::Null | Yaml::BadValue)
 }
 
 /// Extract the `on:` trigger mapping, handling string, sequence, mapping, or YAML 1.1 `true` key.
-fn get_triggers(root: &Mapping) -> Vec<(String, Option<&Value>)> {
-    let raw = mapping_get(root, "on").or_else(|| root.get(Value::Bool(true)));
+fn get_triggers(root: &Hash) -> Vec<(String, Option<&Yaml>)> {
+    let raw = hash_get(root, "on").or_else(|| root.get(&Yaml::Boolean(true)));
     match raw {
-        Some(Value::String(s)) => vec![(s.clone(), None)],
-        Some(Value::Sequence(seq)) => seq
+        Some(Yaml::String(s)) => vec![(s.clone(), None)],
+        Some(Yaml::Array(seq)) => seq
             .iter()
             .filter_map(|v| v.as_str().map(|s| (s.to_string(), None)))
             .collect(),
-        Some(Value::Mapping(m)) => m
+        Some(Yaml::Hash(m)) => m
             .iter()
             .filter_map(|(k, v)| k.as_str().map(|s| (s.to_string(), Some(v))))
             .collect(),
@@ -251,12 +256,12 @@ fn dependency_setup_info(uses_base: &str) -> Option<(&'static str, &'static str)
     }
 }
 
-fn job_uses_explicit_cache(steps: &[Value]) -> bool {
+fn job_uses_explicit_cache(steps: &[Yaml]) -> bool {
     steps.iter().any(|step| {
-        let Some(m) = step.as_mapping() else {
+        let Some(m) = step.as_hash() else {
             return false;
         };
-        let uses = mapping_get(m, "uses")
+        let uses = hash_get(m, "uses")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_lowercase();
@@ -264,7 +269,7 @@ fn job_uses_explicit_cache(steps: &[Value]) -> bool {
     })
 }
 
-fn job_has_os_requirement(steps: &[Value], os: RunnerOs) -> bool {
+fn job_has_os_requirement(steps: &[Yaml], os: RunnerOs) -> bool {
     let signals = match os {
         RunnerOs::Macos => MACOS_SIGNALS,
         RunnerOs::Windows => WINDOWS_SIGNALS,
@@ -272,12 +277,12 @@ fn job_has_os_requirement(steps: &[Value], os: RunnerOs) -> bool {
     };
 
     steps.iter().any(|step| {
-        let Some(m) = step.as_mapping() else {
+        let Some(m) = step.as_hash() else {
             return false;
         };
         let mut blob = String::new();
         for key in ["name", "run", "uses", "shell"] {
-            if let Some(s) = mapping_get(m, key).and_then(|v| v.as_str()) {
+            if let Some(s) = hash_get(m, key).and_then(|v| v.as_str()) {
                 blob.push_str(&s.to_lowercase());
                 blob.push(' ');
             }
@@ -286,31 +291,27 @@ fn job_has_os_requirement(steps: &[Value], os: RunnerOs) -> bool {
     })
 }
 
-fn is_lint_typecheck_docs_job(job_id: &str, job: &Mapping, steps: &[Value]) -> bool {
-    let job_name = mapping_get(job, "name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+fn is_lint_typecheck_docs_job(job_id: &str, job: &Hash, steps: &[Yaml]) -> bool {
+    let job_name = hash_get(job, "name").and_then(|v| v.as_str()).unwrap_or("");
     let header = format!("{job_id} {job_name}").to_lowercase();
     if NON_MATRIX_JOB_KEYWORDS.iter().any(|kw| header.contains(kw)) {
         return true;
     }
 
     steps.iter().any(|step| {
-        let Some(m) = step.as_mapping() else {
+        let Some(m) = step.as_hash() else {
             return false;
         };
-        let name = mapping_get(m, "name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let run = mapping_get(m, "run").and_then(|v| v.as_str()).unwrap_or("");
+        let name = hash_get(m, "name").and_then(|v| v.as_str()).unwrap_or("");
+        let run = hash_get(m, "run").and_then(|v| v.as_str()).unwrap_or("");
         let blob = format!("{name} {run}").to_lowercase();
         NON_MATRIX_JOB_KEYWORDS.iter().any(|kw| blob.contains(kw))
     })
 }
 
-fn scan_matrix_expensive_oses(val: &Value, found: &mut BTreeSet<RunnerOs>) {
+fn scan_matrix_expensive_oses(val: &Yaml, found: &mut BTreeSet<RunnerOs>) {
     match val {
-        Value::String(s) => {
+        Yaml::String(s) => {
             let low = s.to_lowercase();
             if low.contains("macos") {
                 found.insert(RunnerOs::Macos);
@@ -319,12 +320,12 @@ fn scan_matrix_expensive_oses(val: &Value, found: &mut BTreeSet<RunnerOs>) {
                 found.insert(RunnerOs::Windows);
             }
         }
-        Value::Sequence(seq) => {
+        Yaml::Array(seq) => {
             for item in seq {
                 scan_matrix_expensive_oses(item, found);
             }
         }
-        Value::Mapping(m) => {
+        Yaml::Hash(m) => {
             for (_, v) in m {
                 scan_matrix_expensive_oses(v, found);
             }
@@ -333,20 +334,23 @@ fn scan_matrix_expensive_oses(val: &Value, found: &mut BTreeSet<RunnerOs>) {
     }
 }
 
-fn has_path_filter(trig_val: Option<&Value>) -> bool {
-    let Some(Value::Mapping(m)) = trig_val else {
+fn has_path_filter(trig_val: Option<&Yaml>) -> bool {
+    let Some(Yaml::Hash(m)) = trig_val else {
         return false;
     };
-    mapping_contains(m, "paths") || mapping_contains(m, "paths-ignore")
+    hash_contains(m, "paths") || hash_contains(m, "paths-ignore")
 }
 
 /// Analyze a single workflow YAML string and return all cost-optimization findings.
 pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
-    let Ok(Value::Mapping(root)) = serde_yml::from_str::<Value>(content) else {
+    let Ok(docs) = YamlLoader::load_from_str(content) else {
+        return Vec::new();
+    };
+    let Some(Yaml::Hash(root)) = docs.into_iter().next() else {
         return Vec::new();
     };
 
-    let Some(jobs) = mapping_get(&root, "jobs").and_then(|v| v.as_mapping()) else {
+    let Some(jobs) = hash_get(&root, "jobs").and_then(|v| v.as_hash()) else {
         return Vec::new();
     };
 
@@ -355,8 +359,8 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
 
     let job_rates: Vec<f64> = jobs
         .values()
-        .filter_map(|v| v.as_mapping())
-        .map(|j| RunnerOs::from_runs_on(mapping_get(j, "runs-on")).rate_usd())
+        .filter_map(|v| v.as_hash())
+        .map(|j| RunnerOs::from_runs_on(hash_get(j, "runs-on")).rate_usd())
         .collect();
     let avg_rate = if job_rates.is_empty() {
         UBUNTU_RATE_USD
@@ -371,9 +375,9 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
             "pull_request" | "pull_request_target" | "push"
         )
     });
-    let has_cancel = mapping_get(&root, "concurrency")
-        .and_then(|v| v.as_mapping())
-        .and_then(|m| mapping_get(m, "cancel-in-progress"))
+    let has_cancel = hash_get(&root, "concurrency")
+        .and_then(|v| v.as_hash())
+        .and_then(|m| hash_get(m, "cancel-in-progress"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
@@ -428,15 +432,15 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
         let Some(job_id) = job_key.as_str() else {
             continue;
         };
-        let Some(job) = job_val.as_mapping() else {
+        let Some(job) = job_val.as_hash() else {
             continue;
         };
-        let steps: &[Value] = mapping_get(job, "steps")
-            .and_then(|v| v.as_sequence())
+        let steps: &[Yaml] = hash_get(job, "steps")
+            .and_then(|v| v.as_vec())
             .map(Vec::as_slice)
             .unwrap_or(&[]);
 
-        let runs_on_val = mapping_get(job, "runs-on");
+        let runs_on_val = hash_get(job, "runs-on");
         let runs_on_display = runs_on_val.and_then(|v| v.as_str()).unwrap_or("unknown");
         let os_family = RunnerOs::from_runs_on(runs_on_val);
         let job_rate = os_family.rate_usd();
@@ -475,20 +479,20 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
 
         // 3b & 3c. Dependency cache and Docker layer cache
         for step in steps {
-            let Some(step_map) = step.as_mapping() else {
+            let Some(step_map) = step.as_hash() else {
                 continue;
             };
-            let uses = mapping_get(step_map, "uses")
+            let uses = hash_get(step_map, "uses")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             let uses_base = uses.split('@').next().unwrap_or("");
-            let with_cfg = mapping_get(step_map, "with").and_then(|v| v.as_mapping());
+            let with_cfg = hash_get(step_map, "with").and_then(|v| v.as_hash());
 
             if let Some((default_cache_val, label)) = dependency_setup_info(uses_base) {
                 if !has_explicit_cache {
                     let has_cache = with_cfg
-                        .and_then(|w| mapping_get(w, "cache"))
-                        .is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
+                        .and_then(|w| hash_get(w, "cache"))
+                        .is_some_and(|v| !is_yaml_null(v) && v.as_str() != Some(""));
                     if !has_cache {
                         let saved_min =
                             round1(DEFAULT_RUNS_PER_MONTH * DEFAULT_AVG_JOB_MINUTES * 0.35);
@@ -519,8 +523,8 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
 
             if uses_base == "docker/build-push-action" {
                 let has_docker_cache = with_cfg.is_some_and(|w| {
-                    mapping_get(w, "cache-from").is_some_and(|v| !v.is_null())
-                        || mapping_get(w, "cache-to").is_some_and(|v| !v.is_null())
+                    hash_get(w, "cache-from").is_some_and(|v| !is_yaml_null(v))
+                        || hash_get(w, "cache-to").is_some_and(|v| !is_yaml_null(v))
                 });
                 if !has_docker_cache {
                     let saved_min = round1(DEFAULT_RUNS_PER_MONTH * DEFAULT_AVG_JOB_MINUTES * 0.45);
@@ -542,7 +546,7 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
         }
 
         // 3d. Missing timeout-minutes
-        if !mapping_contains(job, "timeout-minutes") {
+        if !hash_contains(job, "timeout-minutes") {
             let saved_min = 60.0;
             let saved_usd = round2(saved_min * job_rate);
             findings.push(Finding {
@@ -560,12 +564,11 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
         }
 
         // 3e. Redundant matrix (missing fail-fast: true, or multi-OS on lint/typecheck/docs)
-        if let Some(strategy) = mapping_get(job, "strategy").and_then(|v| v.as_mapping()) {
-            if let Some(matrix_val) = mapping_get(strategy, "matrix") {
-                if let Some(matrix_map) = matrix_val.as_mapping() {
+        if let Some(strategy) = hash_get(job, "strategy").and_then(|v| v.as_hash()) {
+            if let Some(matrix_val) = hash_get(strategy, "matrix") {
+                if let Some(matrix_map) = matrix_val.as_hash() {
                     if !matrix_map.is_empty() {
-                        let fail_fast =
-                            mapping_get(strategy, "fail-fast").and_then(|v| v.as_bool());
+                        let fail_fast = hash_get(strategy, "fail-fast").and_then(|v| v.as_bool());
                         let lacks_fail_fast = fail_fast != Some(true);
 
                         let mut expensive_oses = BTreeSet::new();
@@ -680,25 +683,28 @@ pub fn analyze_repo(root: &Path) -> (usize, Vec<Finding>) {
     (files.len(), all_findings)
 }
 
-fn default_paths_ignore_value() -> Value {
-    Value::Sequence(vec![
-        Value::String("**.md".to_string()),
-        Value::String("docs/**".to_string()),
-        Value::String("LICENSE".to_string()),
+fn default_paths_ignore_value() -> Yaml {
+    Yaml::Array(vec![
+        Yaml::String("**.md".to_string()),
+        Yaml::String("docs/**".to_string()),
+        Yaml::String("LICENSE".to_string()),
     ])
 }
 
 /// Apply safe YAML fixes to a workflow string and return `(optimized_yaml, applied_changes)`.
 /// Returns the original content untouched if no changes are needed.
 pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
-    let Ok(Value::Mapping(mut root)) = serde_yml::from_str::<Value>(content) else {
+    let Ok(docs) = YamlLoader::load_from_str(content) else {
+        return (content.to_string(), Vec::new());
+    };
+    let Some(Yaml::Hash(mut root)) = docs.into_iter().next() else {
         return (content.to_string(), Vec::new());
     };
 
     // Normalize YAML 1.1 `true` key to `"on"`
-    if let Some(on_val) = root.remove(Value::Bool(true)) {
-        if !mapping_contains(&root, "on") {
-            root.insert(Value::String("on".to_string()), on_val);
+    if let Some(on_val) = root.remove(&Yaml::Boolean(true)) {
+        if !hash_contains(&root, "on") {
+            root.insert(Yaml::String("on".to_string()), on_val);
         }
     }
 
@@ -713,86 +719,80 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
 
     // 1. Add concurrency block if missing
     if has_pr_or_push {
-        let has_cancel = mapping_get(&root, "concurrency")
-            .and_then(|v| v.as_mapping())
-            .and_then(|m| mapping_get(m, "cancel-in-progress"))
+        let has_cancel = hash_get(&root, "concurrency")
+            .and_then(|v| v.as_hash())
+            .and_then(|m| hash_get(m, "cancel-in-progress"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
         if !has_cancel {
-            let mut conc = Mapping::new();
+            let mut conc = Hash::new();
             conc.insert(
-                Value::String("group".to_string()),
-                Value::String("${{ github.workflow }}-${{ github.ref }}".to_string()),
+                Yaml::String("group".to_string()),
+                Yaml::String("${{ github.workflow }}-${{ github.ref }}".to_string()),
             );
             conc.insert(
-                Value::String("cancel-in-progress".to_string()),
-                Value::Bool(true),
+                Yaml::String("cancel-in-progress".to_string()),
+                Yaml::Boolean(true),
             );
-            root.insert(
-                Value::String("concurrency".to_string()),
-                Value::Mapping(conc),
-            );
+            root.insert(Yaml::String("concurrency".to_string()), Yaml::Hash(conc));
             changes.push("Added concurrency.cancel-in-progress: true".to_string());
         }
     }
 
     // 2. Add paths-ignore on unfiltered push / pull_request triggers
-    if let Some(on_val) = root.get_mut(Value::String("on".to_string())) {
+    if let Some(on_val) = root.get_mut(&Yaml::String("on".to_string())) {
         match on_val {
-            Value::String(trig) if trig == "push" || trig == "pull_request" => {
+            Yaml::String(trig) if trig == "push" || trig == "pull_request" => {
                 let trig_name = trig.clone();
-                let mut inner = Mapping::new();
+                let mut inner = Hash::new();
                 inner.insert(
-                    Value::String("paths-ignore".to_string()),
+                    Yaml::String("paths-ignore".to_string()),
                     default_paths_ignore_value(),
                 );
-                let mut outer = Mapping::new();
-                outer.insert(Value::String(trig_name.clone()), Value::Mapping(inner));
-                *on_val = Value::Mapping(outer);
+                let mut outer = Hash::new();
+                outer.insert(Yaml::String(trig_name.clone()), Yaml::Hash(inner));
+                *on_val = Yaml::Hash(outer);
                 changes.push(format!("Added paths-ignore filter to on.{trig_name}"));
             }
-            Value::Sequence(seq) => {
-                let mut outer = Mapping::new();
+            Yaml::Array(seq) => {
+                let mut outer = Hash::new();
                 for item in seq.iter() {
                     let Some(name) = item.as_str() else {
                         continue;
                     };
                     if name == "push" || name == "pull_request" {
-                        let mut inner = Mapping::new();
+                        let mut inner = Hash::new();
                         inner.insert(
-                            Value::String("paths-ignore".to_string()),
+                            Yaml::String("paths-ignore".to_string()),
                             default_paths_ignore_value(),
                         );
-                        outer.insert(Value::String(name.to_string()), Value::Mapping(inner));
+                        outer.insert(Yaml::String(name.to_string()), Yaml::Hash(inner));
                         changes.push(format!("Added paths-ignore filter to on.{name}"));
                     } else {
-                        outer.insert(
-                            Value::String(name.to_string()),
-                            Value::Mapping(Mapping::new()),
-                        );
+                        outer.insert(Yaml::String(name.to_string()), Yaml::Hash(Hash::new()));
                     }
                 }
-                *on_val = Value::Mapping(outer);
+                *on_val = Yaml::Hash(outer);
             }
-            Value::Mapping(on_map) => {
+            Yaml::Hash(on_map) => {
                 for trig in ["push", "pull_request"] {
-                    let key = Value::String(trig.to_string());
+                    let key = Yaml::String(trig.to_string());
                     if let Some(cfg) = on_map.get_mut(&key) {
-                        if cfg.is_null() {
-                            let mut inner = Mapping::new();
+                        if is_yaml_null(cfg) {
+                            let mut inner = Hash::new();
                             inner.insert(
-                                Value::String("paths-ignore".to_string()),
+                                Yaml::String("paths-ignore".to_string()),
                                 default_paths_ignore_value(),
                             );
-                            *cfg = Value::Mapping(inner);
+                            *cfg = Yaml::Hash(inner);
                             changes.push(format!("Added paths-ignore filter to on.{trig}"));
-                        } else if let Some(cfg_map) = cfg.as_mapping_mut() {
-                            if !mapping_contains(cfg_map, "paths")
-                                && !mapping_contains(cfg_map, "paths-ignore")
+                        } else if let Some(cfg_map) = cfg.as_mut_hash() {
+                            if !hash_contains(cfg_map, "paths")
+                                && !hash_contains(cfg_map, "paths-ignore")
                             {
                                 cfg_map.insert(
-                                    Value::String("paths-ignore".to_string()),
+                                    Yaml::String("paths-ignore".to_string()),
                                     default_paths_ignore_value(),
                                 );
                                 changes.push(format!("Added paths-ignore filter to on.{trig}"));
@@ -807,19 +807,19 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
 
     // 3. Optimize jobs
     if let Some(jobs) = root
-        .get_mut(Value::String("jobs".to_string()))
-        .and_then(|v| v.as_mapping_mut())
+        .get_mut(&Yaml::String("jobs".to_string()))
+        .and_then(|v| v.as_mut_hash())
     {
         for (job_key, job_val) in jobs.iter_mut() {
             let Some(job_id) = job_key.as_str().map(str::to_string) else {
                 continue;
             };
-            let Some(job) = job_val.as_mapping_mut() else {
+            let Some(job) = job_val.as_mut_hash() else {
                 continue;
             };
 
             let (os_fam, runs_on_display) = {
-                let runs_on_val = mapping_get(job, "runs-on");
+                let runs_on_val = hash_get(job, "runs-on");
                 let display = runs_on_val
                     .and_then(|v| v.as_str())
                     .unwrap_or("unknown")
@@ -828,8 +828,8 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
             };
 
             let has_os_req = {
-                let steps = mapping_get(job, "steps")
-                    .and_then(|v| v.as_sequence())
+                let steps = hash_get(job, "steps")
+                    .and_then(|v| v.as_vec())
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
                 job_has_os_requirement(steps, os_fam)
@@ -838,8 +838,8 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
             // 3a. Switch expensive runner OS to ubuntu-latest if no OS-specific steps
             if matches!(os_fam, RunnerOs::Macos | RunnerOs::Windows) && !has_os_req {
                 job.insert(
-                    Value::String("runs-on".to_string()),
-                    Value::String("ubuntu-latest".to_string()),
+                    Yaml::String("runs-on".to_string()),
+                    Yaml::String("ubuntu-latest".to_string()),
                 );
                 changes.push(format!(
                     "Switched jobs.{job_id}.runs-on from {runs_on_display} to ubuntu-latest"
@@ -847,19 +847,19 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
             }
 
             // 3b. Dependency & Docker caching
-            let has_explicit_cache = mapping_get(job, "steps")
-                .and_then(|v| v.as_sequence())
+            let has_explicit_cache = hash_get(job, "steps")
+                .and_then(|v| v.as_vec())
                 .is_some_and(|s| job_uses_explicit_cache(s));
 
             if let Some(steps) = job
-                .get_mut(Value::String("steps".to_string()))
-                .and_then(|v| v.as_sequence_mut())
+                .get_mut(&Yaml::String("steps".to_string()))
+                .and_then(|v| v.as_mut_vec())
             {
                 for step in steps.iter_mut() {
-                    let Some(step_map) = step.as_mapping_mut() else {
+                    let Some(step_map) = step.as_mut_hash() else {
                         continue;
                     };
-                    let uses_base = mapping_get(step_map, "uses")
+                    let uses_base = hash_get(step_map, "uses")
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .split('@')
@@ -869,19 +869,19 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
 
                     if let Some((cache_val, _)) = dependency_setup_info(&uses_base) {
                         if !has_explicit_cache {
-                            let with_key = Value::String("with".to_string());
+                            let with_key = Yaml::String("with".to_string());
                             if !step_map.contains_key(&with_key) {
-                                step_map.insert(with_key.clone(), Value::Mapping(Mapping::new()));
+                                step_map.insert(with_key.clone(), Yaml::Hash(Hash::new()));
                             }
                             if let Some(with_map) =
-                                step_map.get_mut(&with_key).and_then(|v| v.as_mapping_mut())
+                                step_map.get_mut(&with_key).and_then(|v| v.as_mut_hash())
                             {
-                                let has_cache = mapping_get(with_map, "cache")
-                                    .is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
+                                let has_cache = hash_get(with_map, "cache")
+                                    .is_some_and(|v| !is_yaml_null(v) && v.as_str() != Some(""));
                                 if !has_cache {
                                     with_map.insert(
-                                        Value::String("cache".to_string()),
-                                        Value::String(cache_val.to_string()),
+                                        Yaml::String("cache".to_string()),
+                                        Yaml::String(cache_val.to_string()),
                                     );
                                     changes.push(format!(
                                         "Enabled cache: {cache_val} on {uses_base} in {job_id}"
@@ -892,24 +892,24 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
                     }
 
                     if uses_base == "docker/build-push-action" {
-                        let with_key = Value::String("with".to_string());
+                        let with_key = Yaml::String("with".to_string());
                         if !step_map.contains_key(&with_key) {
-                            step_map.insert(with_key.clone(), Value::Mapping(Mapping::new()));
+                            step_map.insert(with_key.clone(), Yaml::Hash(Hash::new()));
                         }
                         if let Some(with_map) =
-                            step_map.get_mut(&with_key).and_then(|v| v.as_mapping_mut())
+                            step_map.get_mut(&with_key).and_then(|v| v.as_mut_hash())
                         {
-                            let has_docker_cache = mapping_get(with_map, "cache-from")
-                                .is_some_and(|v| !v.is_null())
-                                || mapping_get(with_map, "cache-to").is_some_and(|v| !v.is_null());
+                            let has_docker_cache = hash_get(with_map, "cache-from")
+                                .is_some_and(|v| !is_yaml_null(v))
+                                || hash_get(with_map, "cache-to").is_some_and(|v| !is_yaml_null(v));
                             if !has_docker_cache {
                                 with_map.insert(
-                                    Value::String("cache-from".to_string()),
-                                    Value::String("type=gha".to_string()),
+                                    Yaml::String("cache-from".to_string()),
+                                    Yaml::String("type=gha".to_string()),
                                 );
                                 with_map.insert(
-                                    Value::String("cache-to".to_string()),
-                                    Value::String("type=gha,mode=max".to_string()),
+                                    Yaml::String("cache-to".to_string()),
+                                    Yaml::String("type=gha,mode=max".to_string()),
                                 );
                                 changes.push(format!("Enabled GHA Docker layer cache in {job_id}"));
                             }
@@ -919,10 +919,10 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
             }
 
             // 3c. Add timeout-minutes if missing
-            if !mapping_contains(job, "timeout-minutes") {
+            if !hash_contains(job, "timeout-minutes") {
                 job.insert(
-                    Value::String("timeout-minutes".to_string()),
-                    Value::Number(DEFAULT_TIMEOUT_MINUTES.into()),
+                    Yaml::String("timeout-minutes".to_string()),
+                    Yaml::Integer(DEFAULT_TIMEOUT_MINUTES),
                 );
                 changes.push(format!(
                     "Set timeout-minutes: {DEFAULT_TIMEOUT_MINUTES} on jobs.{job_id}"
@@ -935,9 +935,15 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
         return (content.to_string(), Vec::new());
     }
 
-    let serialized =
-        serde_yml::to_string(&Value::Mapping(root)).unwrap_or_else(|_| content.to_string());
-    (serialized, changes)
+    let mut out = String::new();
+    let mut emitter = YamlEmitter::new(&mut out);
+    if emitter.dump(&Yaml::Hash(root)).is_err() {
+        return (content.to_string(), Vec::new());
+    }
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    (out, changes)
 }
 
 /// Render a concise, readable terminal ROI summary.
