@@ -85,9 +85,22 @@ test("panels/ci-cost.html and panels/minecraft.html delay revokeObjectURL and sy
   const ciCost = readRel("panels/ci-cost.html");
   assert.match(ciCost, /setTimeout\(\(\)\s*=>\s*URL\.revokeObjectURL\(url\),\s*5000\)/);
   assert.match(ciCost, /renderWorkflowDag\(wfInput\.value \|\| ""\)/);
+  assert.match(ciCost, /const svgNs = "http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.match(ciCost, /createElementNS\(svgNs,/);
+  assert.doesNotMatch(ciCost, /roiBadgePreviewEl\.innerHTML\s*=\s*buildRoiBadgeSvg/);
 
   const mc = readRel("panels/minecraft.html");
   assert.match(mc, /setTimeout\(\(\)\s*=>\s*URL\.revokeObjectURL\(url\),\s*5000\)/);
+});
+
+test("doc2md-action/site/app.js guards CDN globals and self-healing allowlists status class", () => {
+  const doc2md = readRel("doc2md-action/site/app.js");
+  assert.match(doc2md, /typeof XLSX === "undefined"/);
+  assert.match(doc2md, /typeof JSZip === "undefined"/);
+  assert.match(doc2md, /typeof mammoth === "undefined"/);
+
+  const shd = readRel("self-healing-deployment/dashboard/index.html");
+  assert.match(shd, /const statusClass = \["success", "rollback", "failed"\]\.includes\(status\) \? status : "unknown"/);
 });
 
 test("cloudflare/_headers CSP permits blob workers and same-origin framing", () => {

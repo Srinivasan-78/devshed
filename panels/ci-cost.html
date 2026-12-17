@@ -671,18 +671,42 @@ ci-cost optimize ..</pre>
     }
 
     function buildRoiBadgeSvg(label, valueText) {
+      const svgNs = "http://www.w3.org/2000/svg";
       const leftW = Math.max(66, label.length * 7 + 16);
       const rightW = Math.max(90, valueText.length * 6.8 + 18);
       const totalW = leftW + rightW;
-      const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="20" role="img" aria-label="${esc(label)}: ${esc(valueText)}">` +
-        `<rect width="${leftW}" height="20" rx="3" fill="#2b3137"/>` +
-        `<rect x="${leftW}" width="${rightW}" height="20" rx="3" fill="#1b7f4b"/>` +
-        `<rect x="${leftW}" width="4" height="20" fill="#1b7f4b"/>` +
-        `<g fill="#fff" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">` +
-        `<text x="${leftW / 2}" y="14">${esc(label)}</text>` +
-        `<text x="${leftW + rightW / 2}" y="14">${esc(valueText)}</text>` +
-        `</g></svg>`;
+      const svgEl = (tag, attrs, text) => {
+        const node = document.createElementNS(svgNs, tag);
+        for (const [k, v] of Object.entries(attrs)) {
+          node.setAttribute(k, String(v));
+        }
+        if (text !== undefined) node.textContent = String(text);
+        return node;
+      };
+      const svg = svgEl("svg", {
+        xmlns: svgNs,
+        width: totalW,
+        height: 20,
+        role: "img",
+        "aria-label": `${label}: ${valueText}`,
+      });
+      svg.append(
+        svgEl("rect", { width: leftW, height: 20, rx: 3, fill: "#2b3137" }),
+        svgEl("rect", { x: leftW, width: rightW, height: 20, rx: 3, fill: "#1b7f4b" }),
+        svgEl("rect", { x: leftW, width: 4, height: 20, fill: "#1b7f4b" }),
+      );
+      const g = svgEl("g", {
+        fill: "#fff",
+        "text-anchor": "middle",
+        "font-family": "ui-monospace,SFMono-Regular,Menlo,monospace",
+        "font-size": 11,
+      });
+      g.append(
+        svgEl("text", { x: leftW / 2, y: 14 }, label),
+        svgEl("text", { x: leftW + rightW / 2, y: 14 }, valueText),
+      );
+      svg.appendChild(g);
+      return svg;
     }
 
     function renderSavingsVisuals(items) {
@@ -703,10 +727,9 @@ ci-cost optimize ..</pre>
       const badgePath = `/devshed/api/badge?${badgeQuery}`;
       lastRoiBadgeMarkdown = `[![CI Cost ROI](${badgePath})](https://github.com/Srinivasan-78/devshed)`;
       const svgText = `$${annualUsd.toFixed(0)}/yr · ${annualCo2Kg.toFixed(2)} kg CO2`;
-      roiBadgePreviewEl.innerHTML = buildRoiBadgeSvg("CI ROI", svgText);
       const mdCode = document.createElement("code");
       mdCode.textContent = lastRoiBadgeMarkdown;
-      roiBadgePreviewEl.appendChild(mdCode);
+      roiBadgePreviewEl.replaceChildren(buildRoiBadgeSvg("CI ROI", svgText), mdCode);
 
       const active = computeCategoryBreakdown(items).filter(c => c.count > 0);
       savingsChartEl.replaceChildren();
