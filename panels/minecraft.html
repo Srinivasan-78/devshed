@@ -43,6 +43,44 @@
       border-block-end: 3px solid var(--c-signal);
     }
     #props { max-height: 360px; }
+    .props-validation {
+      margin: 0 0 0.75rem;
+      padding: 0.65rem 0.85rem;
+      border: 1px solid var(--c-rule);
+      border-radius: var(--ds-radius-sm);
+      background: var(--c-panel-2);
+      font-size: 0.82rem;
+      line-height: 1.45;
+    }
+    .props-validation[data-state="ok"] {
+      border-color: var(--c-probe);
+      background: var(--c-probe-wash);
+      color: var(--c-probe);
+    }
+    .props-validation[data-state="warn"] {
+      border-color: var(--c-alarm);
+      background: var(--c-alarm-wash);
+      color: var(--c-alarm);
+    }
+    .props-validation[data-state="note"] {
+      border-color: var(--c-rule-strong);
+      background: var(--c-panel-2);
+      color: var(--c-body);
+    }
+    .props-validation-title {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-weight: 600;
+      font-size: 0.8rem;
+    }
+    .props-validation-list {
+      margin: 0.4rem 0 0;
+      padding-left: 1.15rem;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--c-body);
+    }
+    .props-validation-list li + li { margin-top: 0.2rem; }
   </style>
 </head>
 <body>
@@ -75,6 +113,7 @@
       </div>
       <div role="tabpanel" id="config-panel" aria-labelledby="tab-server-properties" tabindex="0">
         <p id="uuid-warn" role="status" aria-live="polite" style="display:none;margin:0 0 0.6rem;color:var(--c-alarm);font-family:var(--font-mono);font-size:0.8rem">⚠ Placeholder UUID 00000000-0000-0000-0000-000000000000 detected — sync-config.sh will block deploy until replaced.</p>
+        <div id="props-validation" class="props-validation" role="status" aria-live="polite" hidden></div>
         <pre id="props" class="ds-pre">Loading server.properties...</pre>
       </div>
       <div class="ds-actions">
@@ -90,11 +129,121 @@
     });
     const propsEl = document.getElementById("props");
     const uuidWarn = document.getElementById("uuid-warn");
+    const propsValidation = document.getElementById("props-validation");
     const configPanel = document.getElementById("config-panel");
     const tablist = document.querySelector('[role="tablist"]');
     const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
 
     let currentFile = null;
+
+    function parseServerProperties(text) {
+      const map = Object.create(null);
+      for (const rawLine of text.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#") || line.startsWith("!")) continue;
+        const eq = line.indexOf("=");
+        if (eq === -1) continue;
+        const key = line.slice(0, eq).trim();
+        const value = line.slice(eq + 1).trim();
+        if (key) map[key] = value;
+      }
+      return map;
+    }
+
+    function validateServerProperties(text) {
+      const props = parseServerProperties(text);
+      const findings = [];
+
+      if (props["online-mode"] !== "true") {
+        findings.push({
+          level: "warn",
+          text: `WARN: online-mode=${props["online-mode"] ?? "unset"} — Mojang authentication is disabled; usernames can be spoofed.`
+        });
+      }
+
+      if (props["enable-rcon"] === "true") {
+        findings.push({
+          level: "warn",
+          text: "WARN: enable-rcon=true — remote console is enabled; ensure rcon.password is strong and port 25575 is firewalled."
+        });
+      }
+
+      if (props["white-list"] !== "true") {
+        findings.push({
+          level: "note",
+          text: `NOTE: white-list=${props["white-list"] ?? "unset"} — server is open to any player.`
+        });
+      } else if (props["enforce-whitelist"] !== "true") {
+        findings.push({
+          level: "note",
+          text: `NOTE: enforce-whitelist=${props["enforce-whitelist"] ?? "unset"} — whitelist updates will not kick already-connected players.`
+        });
+      }
+
+      const maxPlayersRaw = props["max-players"];
+      const maxPlayers = Number(maxPlayersRaw);
+      if (maxPlayersRaw === undefined || !Number.isInteger(maxPlayers) || maxPlayers < 1) {
+        findings.push({
+          level: "warn",
+          text: `WARN: max-players=${maxPlayersRaw ?? "unset"} — must be a positive integer.`
+        });
+      } else if (maxPlayers > 100) {
+        findings.push({
+          level: "note",
+          text: `NOTE: max-players=${maxPlayers} — high player cap may strain server memory and tick rate.`
+        });
+      }
+
+      const spawnProtRaw = props["spawn-protection"];
+      if (spawnProtRaw !== undefined) {
+        const spawnProt = Number(spawnProtRaw);
+        if (!Number.isInteger(spawnProt) || spawnProt < 0) {
+          findings.push({
+            level: "warn",
+            text: `WARN: spawn-protection=${spawnProtRaw} — must be a non-negative integer.`
+          });
+        } else if (spawnProt === 0) {
+          findings.push({
+            level: "note",
+            text: "NOTE: spawn-protection=0 — spawn area block protection is disabled."
+          });
+        }
+      }
+
+      const warnCount = findings.filter(f => f.level === "warn").length;
+      const noteCount = findings.filter(f => f.level === "note").length;
+      const state = warnCount > 0 ? "warn" : noteCount > 0 ? "note" : "ok";
+
+      let summary = "✓ Security & config check passed (online-mode, RCON, whitelist, limits).";
+      if (warnCount > 0 || noteCount > 0) {
+        const parts = [];
+        if (warnCount > 0) parts.push(`${warnCount} warning${warnCount === 1 ? "" : "s"}`);
+        if (noteCount > 0) parts.push(`${noteCount} note${noteCount === 1 ? "" : "s"}`);
+        const prefix = warnCount > 0 ? "⚠" : "ℹ";
+        summary = `${prefix} server.properties check: ${parts.join(", ")}.`;
+      }
+
+      propsValidation.replaceChildren();
+      propsValidation.dataset.state = state;
+
+      const title = document.createElement("p");
+      title.className = "props-validation-title";
+      title.textContent = summary;
+      propsValidation.appendChild(title);
+
+      if (findings.length > 0) {
+        const list = document.createElement("ul");
+        list.className = "props-validation-list";
+        for (const item of findings) {
+          const li = document.createElement("li");
+          li.textContent = item.text;
+          list.appendChild(li);
+        }
+        propsValidation.appendChild(list);
+      }
+
+      propsValidation.hidden = false;
+    }
 
     async function loadConfig(filename) {
       currentFile = filename;
@@ -108,6 +257,8 @@
       });
       propsEl.textContent = `Loading ${filename}...`;
       uuidWarn.style.display = "none";
+      propsValidation.hidden = true;
+      propsValidation.replaceChildren();
       try {
         const res = await fetch(`../minecraft-server-gitops/config/${filename}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -116,6 +267,9 @@
         propsEl.textContent = text;
         if (text.includes("00000000-0000-0000-0000-000000000000")) {
           uuidWarn.style.display = "block";
+        }
+        if (filename === "server.properties") {
+          validateServerProperties(text);
         }
       } catch (err) {
         if (filename !== currentFile) return;
