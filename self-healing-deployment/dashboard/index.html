@@ -217,6 +217,72 @@
     border-color: var(--c-signal, #2563eb);
   }
   .spark-point-hit { cursor: pointer; }
+  .sim-panel {
+    margin-top: 1rem;
+    padding: 0.85rem 1rem;
+    background: var(--c-panel-2);
+    border: 1px solid var(--c-rule);
+    border-radius: var(--ds-radius-sm);
+  }
+  .sim-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.65rem;
+  }
+  .sim-title {
+    font-size: 0.78rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--c-mute);
+    font-weight: 600;
+  }
+  .sim-status {
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    color: var(--c-mute);
+  }
+  .sim-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+  }
+  .sim-btn-ok { border-color: var(--c-probe); color: var(--c-probe); }
+  .sim-btn-warn { border-color: var(--c-signal, #c8102e); color: var(--c-body); }
+  .sim-btn-fail { border-color: var(--c-alarm); color: var(--c-alarm); }
+  .sim-badge {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    padding: 0.1rem 0.4rem;
+    border-radius: var(--ds-radius-sm);
+    background: var(--c-panel);
+    border: 1px solid var(--c-rule);
+    color: var(--c-mute);
+  }
+  @keyframes sparkPop {
+    0% { transform: scale(0.3); opacity: 0.2; }
+    60% { transform: scale(1.45); opacity: 1; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+  @keyframes sparkDraw {
+    from { stroke-dashoffset: 1400; }
+    to { stroke-dashoffset: 0; }
+  }
+  .spark-dot-new {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: sparkPop 0.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+  .spark-line-anim {
+    stroke-dasharray: 1400;
+    animation: sparkDraw 0.55s ease-out forwards;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spark-dot-new, .spark-line-anim { animation: none !important; stroke-dasharray: none !important; }
+  }
 </style>
 </head>
 <body>
@@ -269,6 +335,19 @@
       <div id="sparklineContainer"></div>
       <div id="sparklineTooltip" class="sparkline-tooltip" role="tooltip"></div>
     </div>
+
+    <div class="sim-panel" role="region" aria-label="Interactive Chaos and Rollback Simulator">
+      <div class="sim-head">
+        <span class="sim-title">Chaos &amp; Rollback Simulator</span>
+        <span id="simStatus" class="sim-status" aria-live="polite">Ready — click a scenario to inject synthetic events</span>
+      </div>
+      <div class="sim-actions">
+        <button type="button" id="simHealthyBtn" class="ds-btn sim-btn-ok">Simulate Healthy Deploy</button>
+        <button type="button" id="simLatencyBtn" class="ds-btn sim-btn-warn">Simulate Latency Spike</button>
+        <button type="button" id="simFailRollbackBtn" class="ds-btn sim-btn-fail">Simulate Failed Deploy -&gt; Auto-Rollback</button>
+        <button type="button" id="simResetBtn" class="ds-btn" disabled>Reset to Loaded Log</button>
+      </div>
+    </div>
   </section>
 
   <section class="ds-card">
@@ -310,7 +389,10 @@ const EMPTY_HTML = document.getElementById("empty").innerHTML;
 const AUTO_REFRESH_MS = 15000;
 const LATENCY_THRESHOLD_MS = 500;
 let autoRefreshTimer = null;
+let baselineEvents = [];
 let loadedEvents = [];
+let simAddedCount = 0;
+let simSeq = 1;
 let activeFilter = "all";
 
 function validateEventsSchema(parsed) {
@@ -379,7 +461,7 @@ function getEventLatency(event) {
   return typeof val === "number" && Number.isFinite(val) && val >= 0 ? val : null;
 }
 
-function renderSparkline(events) {
+function renderSparkline(events, animateCount = 0) {
   const container = document.getElementById("sparklineContainer");
   const tooltip = document.getElementById("sparklineTooltip");
   const wrap = document.getElementById("sparklineWrap");
@@ -465,6 +547,7 @@ function renderSparkline(events) {
     poly.setAttribute("stroke-width", "2");
     poly.setAttribute("stroke-linejoin", "round");
     poly.setAttribute("stroke-linecap", "round");
+    if (animateCount > 0) poly.setAttribute("class", "spark-line-anim");
     poly.setAttribute("points", linePts.join(" "));
     svg.appendChild(poly);
   }
@@ -515,6 +598,9 @@ function renderSparkline(events) {
     dot.setAttribute("fill", lat !== null ? color : "var(--c-panel-2)");
     dot.setAttribute("stroke", color);
     dot.setAttribute("stroke-width", "2");
+    if (animateCount > 0 && idx >= list.length - animateCount) {
+      dot.setAttribute("class", "spark-dot-new");
+    }
     svg.appendChild(dot);
 
     const hit = document.createElementNS(ns, "circle");
@@ -604,6 +690,13 @@ function renderTimeline(events) {
     badge.textContent = status;
     head.append(version, badge);
 
+    if (e.simulated) {
+      const simTag = document.createElement("span");
+      simTag.className = "sim-badge";
+      simTag.textContent = "simulated";
+      head.appendChild(simTag);
+    }
+
     const lat = getEventLatency(e);
     if (lat !== null) {
       const latBadge = document.createElement("span");
@@ -631,12 +724,97 @@ function renderTimeline(events) {
   });
 }
 
-function render(events) {
-  loadedEvents = Array.isArray(events) ? events : [];
+function updateSimulatorUi(statusMsg) {
+  const resetBtn = document.getElementById("simResetBtn");
+  const statusEl = document.getElementById("simStatus");
+  if (resetBtn) resetBtn.disabled = simAddedCount === 0;
+  if (statusEl && statusMsg) statusEl.textContent = statusMsg;
+}
+
+function render(events, options = {}) {
+  const { isSimulation = false, animateCount = 0 } = options;
+  const list = Array.isArray(events) ? events.slice() : [];
+  if (!isSimulation) {
+    baselineEvents = list.slice();
+    simAddedCount = 0;
+    updateSimulatorUi("Ready — click a scenario to inject synthetic events");
+  }
+  loadedEvents = list;
   renderMetrics(loadedEvents);
-  renderSparkline(loadedEvents);
+  renderSparkline(loadedEvents, animateCount);
   updateFilterCounts(loadedEvents);
   renderTimeline(loadedEvents);
+}
+
+function nextSimTimestamp(offsetMs = 0) {
+  const lastTs = loadedEvents.reduce((max, ev) => {
+    const parsed = Date.parse(ev.timestamp);
+    return Number.isFinite(parsed) && parsed > max ? parsed : max;
+  }, 0);
+  const base = Math.max(Date.now(), lastTs + 15000);
+  return new Date(base + offsetMs).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function appendSimulatedEvents(newEvents, label) {
+  const updated = loadedEvents.concat(newEvents);
+  simAddedCount += newEvents.length;
+  render(updated, { isSimulation: true, animateCount: newEvents.length });
+  updateSimulatorUi(`Injected ${label} (${simAddedCount} simulated event${simAddedCount === 1 ? "" : "s"} active)`);
+}
+
+function runSimulation(kind) {
+  const verNum = baselineEvents.length + simSeq;
+  simSeq += 1;
+  if (kind === "healthy") {
+    const latency = Math.round(70 + Math.random() * 110);
+    appendSimulatedEvents([
+      {
+        timestamp: nextSimTimestamp(),
+        version: `v${verNum}-sim`,
+        status: "success",
+        latency_ms: latency,
+        reason: null,
+        simulated: true,
+      },
+    ], `healthy deploy (${latency} ms)`);
+    return;
+  }
+  if (kind === "latency") {
+    const latency = Math.round(620 + Math.random() * 320);
+    appendSimulatedEvents([
+      {
+        timestamp: nextSimTimestamp(),
+        version: `v${verNum}-slow`,
+        status: "rollback",
+        latency_ms: latency,
+        reason: `latency_threshold_exceeded (${latency}ms > ${LATENCY_THRESHOLD_MS}ms)`,
+        simulated: true,
+      },
+    ], `latency spike (${latency} ms)`);
+    return;
+  }
+  if (kind === "fail-rollback") {
+    const failLatency = Math.round(540 + Math.random() * 260);
+    const recoverLatency = Math.round(145 + Math.random() * 90);
+    appendSimulatedEvents([
+      {
+        timestamp: nextSimTimestamp(0),
+        version: `v${verNum}-broken`,
+        status: "failed",
+        latency_ms: failLatency,
+        reason: "health_check_503_service_unavailable",
+        simulated: true,
+      },
+      {
+        timestamp: nextSimTimestamp(18000),
+        version: `v${verNum}-rollback`,
+        status: "rollback",
+        latency_ms: recoverLatency,
+        reason: "auto_rollback_to_previous_green",
+        simulated: true,
+      },
+    ], "failed deploy + auto-rollback");
+  }
 }
 
 function setAutoRefresh(enabled) {
@@ -677,12 +855,28 @@ async function loadFromUrl(url) {
 
 const urlInput = document.getElementById("urlInput");
 document.getElementById("fetchBtn").addEventListener("click", () => {
-  loadFromUrl(urlInput.value);
+  document.getElementById("simHealthyBtn").addEventListener("click", () => runSimulation("healthy"));
+document.getElementById("simLatencyBtn").addEventListener("click", () => runSimulation("latency"));
+document.getElementById("simFailRollbackBtn").addEventListener("click", () => runSimulation("fail-rollback"));
+document.getElementById("simResetBtn").addEventListener("click", () => {
+  render(baselineEvents, { isSimulation: false });
+  updateSimulatorUi("Reset to loaded deployment log");
+});
+
+loadFromUrl(urlInput.value);
 });
 urlInput.addEventListener("keydown", (ev) => {
   if (ev.key === "Enter") {
     ev.preventDefault();
-    loadFromUrl(urlInput.value);
+    document.getElementById("simHealthyBtn").addEventListener("click", () => runSimulation("healthy"));
+document.getElementById("simLatencyBtn").addEventListener("click", () => runSimulation("latency"));
+document.getElementById("simFailRollbackBtn").addEventListener("click", () => runSimulation("fail-rollback"));
+document.getElementById("simResetBtn").addEventListener("click", () => {
+  render(baselineEvents, { isSimulation: false });
+  updateSimulatorUi("Reset to loaded deployment log");
+});
+
+loadFromUrl(urlInput.value);
   }
 });
 document.getElementById("autoRefreshToggle").addEventListener("change", (ev) => {
@@ -698,6 +892,14 @@ document.getElementById("statusFilters").addEventListener("click", (ev) => {
     pill.setAttribute("aria-pressed", isSelected ? "true" : "false");
   });
   renderTimeline(loadedEvents);
+});
+
+document.getElementById("simHealthyBtn").addEventListener("click", () => runSimulation("healthy"));
+document.getElementById("simLatencyBtn").addEventListener("click", () => runSimulation("latency"));
+document.getElementById("simFailRollbackBtn").addEventListener("click", () => runSimulation("fail-rollback"));
+document.getElementById("simResetBtn").addEventListener("click", () => {
+  render(baselineEvents, { isSimulation: false });
+  updateSimulatorUi("Reset to loaded deployment log");
 });
 
 loadFromUrl(urlInput.value);
