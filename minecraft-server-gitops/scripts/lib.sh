@@ -58,7 +58,7 @@ resolve_jar_url() {
   case "$type" in
     vanilla)
       local manifest meta_url version_json
-      manifest="$(curl -fsSL https://launchermeta.mojang.com/mc/game/version_manifest_v2.json)" \
+      manifest="$(curl -fsSL --connect-timeout 15 --max-time 30 https://launchermeta.mojang.com/mc/game/version_manifest_v2.json)" \
         || die "could not fetch Mojang version manifest"
       if [ "$version" = latest ]; then
         resolved="$(printf '%s' "$manifest" | jq -r '.latest.release')"
@@ -69,7 +69,7 @@ resolve_jar_url() {
         '.versions[] | select(.id == $v) | .url')"
       [ -n "$meta_url" ] && [ "$meta_url" != null ] \
         || die "unknown Minecraft version: $resolved"
-      version_json="$(curl -fsSL "$meta_url")" \
+      version_json="$(curl -fsSL --connect-timeout 15 --max-time 30 "$meta_url")" \
         || die "could not fetch version metadata for $resolved"
       url="$(printf '%s' "$version_json" | jq -r '.downloads.server.url // empty')"
       checksum="$(printf '%s' "$version_json" | jq -r '.downloads.server.sha1 // empty')"
@@ -80,7 +80,7 @@ resolve_jar_url() {
       if [ "$version" = latest ]; then
         # .versions is {"1.21": ["1.21.11", "1.21.11-rc3", ...], ...}, newest
         # first; skip pre-releases and release candidates.
-        candidates="$(curl -fsSL https://fill.papermc.io/v3/projects/paper \
+        candidates="$(curl -fsSL --connect-timeout 15 --max-time 30 https://fill.papermc.io/v3/projects/paper \
           | jq -r '.versions[][] | select(test("-") | not)')" \
           || die "could not fetch Paper version list"
       else
@@ -93,7 +93,7 @@ resolve_jar_url() {
       algo="sha256"
       for resolved in $candidates; do
         local build_json
-        if ! build_json="$(curl -fsSL "https://fill.papermc.io/v3/projects/paper/versions/${resolved}/builds?channel=STABLE")"; then
+        if ! build_json="$(curl -fsSL --connect-timeout 15 --max-time 30 "https://fill.papermc.io/v3/projects/paper/versions/${resolved}/builds?channel=STABLE")"; then
           url=""
           continue
         fi

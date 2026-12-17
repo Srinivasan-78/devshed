@@ -93,13 +93,26 @@ function isBlockedIpv4(host) {
   if (!match) return false;
   const octets = match.slice(1).map(Number);
   if (octets.some((n) => n < 0 || n > 255)) return true;
-  const [a, b] = octets;
-  if (a === 0 || a === 10 || a === 127) return true;
+  const [a, b, c] = octets;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
   return false;
+}
+
+function isBlockedMappedIpv4(mapped) {
+  if (isBlockedIpv4(mapped)) return true;
+  // URL() normalizes IPv4-mapped IPv6 like [::ffff:127.0.0.1] to ::ffff:7f00:1
+  const hexPair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(mapped);
+  if (!hexPair) return false;
+  const hi = parseInt(hexPair[1], 16);
+  const lo = parseInt(hexPair[2], 16);
+  const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  return isBlockedIpv4(ipv4);
 }
 
 function isBlockedHostname(rawHost) {
@@ -113,12 +126,21 @@ function isBlockedHostname(rawHost) {
   ) {
     return true;
   }
-  if (host === "::1" || host === "::" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
+  if (
+    host === "::1" ||
+    host === "::" ||
+    host.startsWith("fe80:") ||
+    host.startsWith("fc") ||
+    host.startsWith("fd") ||
+    host.startsWith("64:ff9b:") ||
+    host.startsWith("100::") ||
+    host.startsWith("2001:db8:")
+  ) {
     return true;
   }
   if (host.startsWith("::ffff:")) {
     const mapped = host.slice("::ffff:".length);
-    if (isBlockedIpv4(mapped)) return true;
+    if (isBlockedMappedIpv4(mapped)) return true;
   }
   // Block integer / hex IPv4 literals (e.g. 2130706433 or 0x7f000001)
   if (/^(0x[0-9a-f]+|\d+)$/i.test(host)) {
@@ -187,6 +209,14 @@ async function readBodyWithLimit(response, maxBytes) {
   return { ok: true, text: new TextDecoder().decode(merged) };
 }
 
+function fetchWithTimeout(url, init = {}, timeoutMs = PROBE_TIMEOUT_MS) {
+  const opts = { ...init };
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    opts.signal = AbortSignal.timeout(timeoutMs);
+  }
+  return fetch(url, opts);
+}
+
 async function handleFetchUrl(urlParam) {
   const check = validateExternalUrl(urlParam);
   if (!check.ok) {
@@ -195,7 +225,7 @@ async function handleFetchUrl(urlParam) {
 
   let upstream;
   try {
-    upstream = await fetch(check.url, {
+    upstream = await fetchWithTimeout(check.url, {
       method: "GET",
       redirect: "manual",
       headers: {
@@ -233,8 +263,12 @@ async function handleGhWorkflows(request, repoParam, env, ctx) {
     return jsonResponse({ ok: false, error: "Invalid repo parameter; expected owner/repo" }, 400);
   }
 
+  const reqUrl = new URL(request.url);
   const cache = typeof caches !== "undefined" ? caches.default : null;
-  const cacheKey = new Request(request.url, { method: "GET" });
+  const cacheKey = new Request(
+    `${reqUrl.origin}/devshed/api/gh-workflows?repo=${encodeURIComponent(repo)}`,
+    { method: "GET" }
+  );
   if (cache) {
     const cached = await cache.match(cacheKey);
     if (cached) {
@@ -253,7 +287,7 @@ async function handleGhWorkflows(request, repoParam, env, ctx) {
   const listUrl = `https://api.github.com/repos/${repo}/contents/.github/workflows`;
   let listRes;
   try {
-    listRes = await fetch(listUrl, { headers });
+    listRes = await fetchWithTimeout(listUrl, { headers });
   } catch (err) {
     return jsonResponse({ ok: false, error: `GitHub API error: ${err.message}` }, 502);
   }
@@ -273,20 +307,29 @@ async function handleGhWorkflows(request, repoParam, env, ctx) {
   const workflows = await Promise.all(
     yamlEntries.map(async (entry) => {
       let content = "";
+      let error;
       if (entry.download_url) {
-        const rawRes = await fetch(entry.download_url, {
-          headers: { "User-Agent": "devshed-edge-api/1.0" },
-        });
-        if (rawRes.ok) {
-          content = await rawRes.text();
+        try {
+          const rawRes = await fetchWithTimeout(entry.download_url, {
+            headers: { "User-Agent": "devshed-edge-api/1.0" },
+          });
+          if (rawRes.ok) {
+            const bodyResult = await readBodyWithLimit(rawRes, MAX_FETCH_BYTES);
+            if (bodyResult.ok) {
+              content = bodyResult.text;
+            } else {
+              error = bodyResult.error;
+            }
+          } else {
+            error = `HTTP ${rawRes.status}`;
+          }
+        } catch (err) {
+          error = err.message;
         }
       }
-      return {
-        name: entry.name,
-        path: entry.path,
-        sha: entry.sha,
-        content,
-      };
+      return error
+        ? { name: entry.name, path: entry.path, sha: entry.sha, content, error }
+        : { name: entry.name, path: entry.path, sha: entry.sha, content };
     })
   );
 
@@ -323,18 +366,14 @@ async function handleHealthProbe(request, urlParam) {
   const start = Date.now();
   let upstream;
   try {
-    const init = {
+    upstream = await fetchWithTimeout(check.url, {
       method: "GET",
       redirect: "manual",
       headers: {
         "User-Agent": "devshed-edge-api/1.0",
         Accept: "application/json",
       },
-    };
-    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
-      init.signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
-    }
-    upstream = await fetch(check.url, init);
+    });
   } catch (err) {
     return jsonResponse(
       {
@@ -349,7 +388,21 @@ async function handleHealthProbe(request, urlParam) {
   }
 
   const elapsedMs = Date.now() - start;
-  const rawText = await upstream.text();
+  const bodyResult = await readBodyWithLimit(upstream, MAX_FETCH_BYTES);
+  if (!bodyResult.ok) {
+    return jsonResponse(
+      {
+        ok: false,
+        url: check.url,
+        status: upstream.status,
+        elapsed_ms: elapsedMs,
+        edge: request.cf?.colo || "local",
+        error: bodyResult.error,
+      },
+      bodyResult.status
+    );
+  }
+  const rawText = bodyResult.text;
   let payload;
   try {
     payload = JSON.parse(rawText);

@@ -31,7 +31,7 @@ else
   log "Downloading $MC_TYPE $resolved"
   tmp="$(mktemp "$MC_ROOT/jars/.download.XXXXXX")"
   trap 'rm -f "$tmp"' EXIT
-  curl -fsSL -o "$tmp" "$url"
+  curl -fsSL --connect-timeout 15 --max-time 300 -o "$tmp" "$url"
   [ -s "$tmp" ] || die "downloaded jar is empty"
   case "$algo" in
     sha1)

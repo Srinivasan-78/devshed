@@ -48,6 +48,16 @@ variable "ssh_public_key" {
   sensitive = true
 }
 
+variable "ssh_cidr" {
+  type        = string
+  default     = null
+  description = "Optional restricted CIDR block allowed to SSH (port 22). Leave null to disable SSH ingress."
+  validation {
+    condition     = var.ssh_cidr == null ? true : (can(cidrhost(var.ssh_cidr, 0)) && var.ssh_cidr != "0.0.0.0/0")
+    error_message = "ssh_cidr must be a valid IPv4 CIDR block and cannot be 0.0.0.0/0."
+  }
+}
+
 resource "azurerm_resource_group" "demo" {
   name     = "${var.deployment_name}-rg"
   location = var.location
@@ -79,6 +89,43 @@ resource "azurerm_public_ip" "demo" {
   sku                 = "Standard"
 }
 
+resource "azurerm_network_security_group" "demo" {
+  name                = "${var.deployment_name}-nsg"
+  location            = azurerm_resource_group.demo.location
+  resource_group_name = azurerm_resource_group.demo.name
+
+  dynamic "security_rule" {
+    for_each = var.ssh_cidr != null ? [var.ssh_cidr] : []
+    content {
+      name                       = "AllowSSHRestricted"
+      priority                   = 100
+      direction                  = "Inbound"
+      access                     = "Allow"
+      protocol                   = "Tcp"
+      source_port_range          = "*"
+      destination_port_range     = "22"
+      source_address_prefix      = security_rule.value
+      destination_address_prefix = "*"
+    }
+  }
+
+  security_rule {
+    name                       = "DenyAllInbound"
+    priority                   = 4096
+    direction                  = "Inbound"
+    access                     = "Deny"
+    protocol                   = "*"
+    source_port_range          = "*"
+    destination_port_range     = "*"
+    source_address_prefix      = "*"
+    destination_address_prefix = "*"
+  }
+
+  tags = {
+    Project = "multicloud-portfolio"
+  }
+}
+
 resource "azurerm_network_interface" "demo" {
   name                = "${var.deployment_name}-nic"
   location            = azurerm_resource_group.demo.location
@@ -90,6 +137,11 @@ resource "azurerm_network_interface" "demo" {
     private_ip_address_allocation = "Dynamic"
     public_ip_address_id          = azurerm_public_ip.demo.id
   }
+}
+
+resource "azurerm_network_interface_security_group_association" "demo" {
+  network_interface_id      = azurerm_network_interface.demo.id
+  network_security_group_id = azurerm_network_security_group.demo.id
 }
 
 resource "azurerm_linux_virtual_machine" "demo" {

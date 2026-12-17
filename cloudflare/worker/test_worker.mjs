@@ -34,6 +34,11 @@ test("SSRF policy blocks private, loopback, metadata, non-https, and local hosts
     "https://printer.local/status",
     "https://user:pass@example.com/doc",
     "https://2130706433/",
+    "https://[::ffff:127.0.0.1]/",
+    "https://[::ffff:169.254.169.254]/latest/meta-data/",
+    "https://[64:ff9b::127.0.0.1]/",
+    "https://224.0.0.1/",
+    "https://255.255.255.255/",
   ];
 
   for (const url of blocked) {
@@ -73,6 +78,14 @@ test("GET /devshed/api/fetch-url enforces 512KB limit", async () => {
     assert.equal(res.status, 413);
     const body = await res.json();
     assert.equal(body.ok, false);
+
+    const probeReq = new Request(
+      `https://srinidevops.com/devshed/api/health-probe?url=${encodeURIComponent("https://example.com/large.json")}`
+    );
+    const probeRes = await worker.fetch(probeReq);
+    assert.equal(probeRes.status, 413);
+    const probeBody = await probeRes.json();
+    assert.equal(probeBody.ok, false);
   } finally {
     globalThis.fetch = originalFetch;
   }
