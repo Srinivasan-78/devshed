@@ -2,7 +2,7 @@
 # Build from repository root:
 #   docker build -f self-healing-deployment/app/Dockerfile.rust -t selfheal-rs .
 
-FROM rust:1.84-slim AS builder
+FROM rust:1.100-slim AS builder
 WORKDIR /src
 
 COPY Cargo.toml Cargo.lock ./
