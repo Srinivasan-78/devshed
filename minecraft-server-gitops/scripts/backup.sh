@@ -58,6 +58,8 @@ fi
 tmp_archive="$(mktemp "$MC_BACKUP_DIR/.world-$stamp.tar.gz.XXXXXX")"
 log "Archiving world data to $archive"
 tar -czf "$tmp_archive" -C "$MC_ROOT" "${worlds[@]}"
+log "Verifying archive integrity"
+tar -tzf "$tmp_archive" >/dev/null
 chown "$MC_USER:$MC_USER" "$tmp_archive"
 mv "$tmp_archive" "$archive"
 tmp_archive=""
