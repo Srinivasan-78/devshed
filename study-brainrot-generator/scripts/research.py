@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""topic -> grounding text (Wikipedia REST API, no key needed)."""
+"""topic or local file -> grounding text (Wikipedia REST API or local .md/.txt)."""
+import argparse
 import os
+import re
 import sys
 import time
 
@@ -8,6 +10,7 @@ import requests
 
 WIKI_API_URL = "https://en.wikipedia.org/w/api.php"
 MAX_RESEARCH_CHARS = 15000  # bound LLM input size
+CHAR_BUDGET = MAX_RESEARCH_CHARS
 MAX_RETRIES = 3
 RETRY_BASE_DELAY = 1.0
 
@@ -108,11 +111,64 @@ def pack(chunks, budget):
     return [t for t in packed if t]
 
 
+def _coalesce(blocks, max_chunks=20):
+    """Merge adjacent blocks when there are many so separators don't eat the budget."""
+    if len(blocks) <= max_chunks:
+        return blocks
+    group_size = (len(blocks) + max_chunks - 1) // max_chunks
+    return [
+        "\n\n".join(blocks[i:i + group_size])
+        for i in range(0, len(blocks), group_size)
+    ]
+
+
+def pack_local_file(path, budget=CHAR_BUDGET):
+    """Read a local .md/.txt file and pack its sections within `budget`."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read().strip()
+    if not text:
+        raise ValueError(f"input file '{path}' is empty")
+
+    sections = [s.strip() for s in re.split(r"(?m)^(?=#{1,6}\s)", text) if s.strip()]
+    if len(sections) <= 1:
+        sections = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    chunks = _coalesce(sections)
+
+    sep = "\n\n"
+    usable = budget - len(sep) * max(len(chunks) - 1, 0)
+    packed = pack(chunks, usable)
+    return sep.join(packed), len(packed)
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Fetch Wikipedia or pack a local file for script_gen.")
+    parser.add_argument("topic", nargs="?", default="", help="Topic to search on Wikipedia")
+    parser.add_argument("--input-file", dest="input_file", default="", help="Local .md or .txt file to pack")
+    return parser.parse_args(argv)
+
+
 def main():
-    raw_topic = os.environ.get("TOPIC") or (sys.argv[1] if len(sys.argv) > 1 else "")
+    args = parse_args()
+    input_file = (args.input_file or os.environ.get("INPUT_FILE") or "").strip()
+
+    if input_file:
+        print(f"[research] reading local file: {input_file}")
+        try:
+            combined, source_count = pack_local_file(input_file)
+        except (OSError, ValueError) as e:
+            print(f"ERROR: failed to read INPUT_FILE '{input_file}': {e}", file=sys.stderr)
+            sys.exit(1)
+
+        os.makedirs("build", exist_ok=True)
+        with open("build/research.txt", "w", encoding="utf-8") as f:
+            f.write(combined)
+        print(f"[research] wrote build/research.txt ({len(combined)} chars, {source_count} sections)")
+        return
+
+    raw_topic = os.environ.get("TOPIC") or args.topic
     topic = raw_topic.strip()
     if not topic:
-        print("ERROR: no topic provided (set TOPIC env var or pass as arg)", file=sys.stderr)
+        print("ERROR: no topic provided (set TOPIC, INPUT_FILE, or pass as arg)", file=sys.stderr)
         sys.exit(1)
 
     print(f"[research] searching Wikipedia for: {topic}")

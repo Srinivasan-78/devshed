@@ -66,6 +66,17 @@
             <option value="6">6 (standalone)</option>
           </select>
         </div>
+        <div>
+          <label class="ds-label" for="input-file">Local Input File (optional, .md / .txt)</label>
+          <input id="input-file" class="ds-input" type="text" placeholder="e.g. notes.md (skips Wikipedia)" />
+        </div>
+        <div>
+          <label class="ds-label" for="caption-style">Caption Style</label>
+          <select id="caption-style" class="ds-select">
+            <option value="bold" selected>bold (large yellow karaoke)</option>
+            <option value="minimal">minimal (smaller lower-third)</option>
+          </select>
+        </div>
       </div>
 
       <label class="check-row">
@@ -93,15 +104,23 @@
     });
     const topic = document.getElementById("topic");
     const bg = document.getElementById("bg");
+    const inputFile = document.getElementById("input-file");
+    const captionStyle = document.getElementById("caption-style");
     const manual = document.getElementById("manual");
     const pwsh = document.getElementById("pwsh");
     const cmd = document.getElementById("cmd");
     const copyBtn = document.getElementById("copy-btn");
 
+    const psQuote = (s) => `'${s.replace(/'/g, "''")}'`;
+    const shQuote = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+
     function update() {
       const raw = topic.value || "TCP/IP";
-      const t = pwsh.checked ? `'${raw.replace(/'/g, "''")}'` : `'${raw.replace(/'/g, "'\\''")}'`;
+      const rawInput = inputFile.value.trim();
+      const q = pwsh.checked ? psQuote : shQuote;
+      const t = q(raw);
       const g = bg.value;
+      const cs = captionStyle.value;
       const lines = [
         "cd study-brainrot-generator",
         "pip install -r requirements.txt",
@@ -111,21 +130,28 @@
         if (manual.checked) {
           lines.push("python scripts/script_gen.py --check");
         } else {
+          if (rawInput) {
+            lines.push(`$env:INPUT_FILE = ${q(rawInput)}`);
+          }
           lines.push("python scripts/research.py");
           lines.push('if (-not $env:GEMINI_API_KEY) { throw "Set GEMINI_API_KEY first" }');
           lines.push("python scripts/script_gen.py");
         }
         lines.push("python scripts/voice_gen.py");
-        lines.push(`$env:BACKGROUND_GROUP = "${g}"; python scripts/assemble.py`);
+        lines.push(`$env:BACKGROUND_GROUP = "${g}"; $env:CAPTION_STYLE = "${cs}"; python scripts/assemble.py`);
       } else {
         if (manual.checked) {
           lines.push(`TOPIC=${t} python scripts/script_gen.py --check`);
         } else {
-          lines.push(`TOPIC=${t} python scripts/research.py`);
+          if (rawInput) {
+            lines.push(`INPUT_FILE=${q(rawInput)} python scripts/research.py`);
+          } else {
+            lines.push(`TOPIC=${t} python scripts/research.py`);
+          }
           lines.push(`TOPIC=${t} GEMINI_API_KEY="$GEMINI_API_KEY" python scripts/script_gen.py`);
         }
         lines.push("python scripts/voice_gen.py");
-        lines.push(`BACKGROUND_GROUP="${g}" python scripts/assemble.py`);
+        lines.push(`BACKGROUND_GROUP="${g}" CAPTION_STYLE="${cs}" python scripts/assemble.py`);
       }
       lines.push("# Outputs: build/output_*.mp4");
       cmd.textContent = lines.join("\n");
@@ -133,6 +159,8 @@
 
     topic.addEventListener("input", update);
     bg.addEventListener("change", update);
+    inputFile.addEventListener("input", update);
+    captionStyle.addEventListener("change", update);
     manual.addEventListener("change", update);
     pwsh.addEventListener("change", update);
     update();
