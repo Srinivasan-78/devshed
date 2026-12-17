@@ -3,7 +3,7 @@ import os
 import re
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -392,3 +392,73 @@ def test_bin_db_cli(monkeypatch, tmp_path):
     assert "claimed_at = NULL" in sql
     assert params[1] == "24"
     assert params[2] == "res-1"
+
+
+def test_ttl_hours_validation_and_expires_at(monkeypatch):
+    from app import create_app, db
+    from app.resources import MAX_TTL_HOURS, compute_expires_at, parse_ttl_hours
+
+    assert parse_ttl_hours(None) == 0
+    assert parse_ttl_hours("") == 0
+    assert parse_ttl_hours("0") == 0
+    assert parse_ttl_hours("24") == 24
+    assert parse_ttl_hours("72") == 72
+    assert parse_ttl_hours("500") == MAX_TTL_HOURS
+
+    for bad in ("-1", "abc", "12.5"):
+        with pytest.raises(ValueError):
+            parse_ttl_hours(bad)
+
+    now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    assert compute_expires_at(0, now=now) is None
+    assert compute_expires_at(24, now=now) == now + timedelta(hours=24)
+    assert compute_expires_at(168, now=now) == now + timedelta(hours=168)
+
+    app = create_app()
+    client = app.test_client()
+    token = _csrf_token(client)
+    with client.session_transaction() as sess:
+        sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+        sess["_csrf_token"] = token
+
+    monkeypatch.setattr(
+        db,
+        "query_one",
+        lambda sql, params=None: (
+            {"id": "11111111-1111-1111-1111-111111111111", "email": "u@example.com"}
+            if "FROM users" in sql
+            else {"1": 1}
+        ),
+    )
+    called = []
+    monkeypatch.setattr(db, "execute", lambda sql, params=None: called.append(params) or 1)
+
+    # Valid TTL (clamped at 168h)
+    res_clamped = client.post(
+        "/resources",
+        data={"csrf_token": token, "provider": "aws", "resource_type": "compute", "ttl_hours": "999"},
+    )
+    assert res_clamped.status_code == 302
+    assert len(called) == 1
+    assert called[0]["expires_at"] is not None
+    delta = called[0]["expires_at"] - datetime.now(UTC)
+    assert timedelta(hours=167, minutes=59) <= delta <= timedelta(hours=168, minutes=1)
+
+    # Zero TTL -> no expiry
+    called.clear()
+    res_never = client.post(
+        "/resources",
+        data={"csrf_token": token, "provider": "aws", "resource_type": "compute", "ttl_hours": "0"},
+    )
+    assert res_never.status_code == 302
+    assert len(called) == 1
+    assert called[0]["expires_at"] is None
+
+    # Invalid TTL -> rejected without DB insert
+    called.clear()
+    res_bad = client.post(
+        "/resources",
+        data={"csrf_token": token, "provider": "aws", "resource_type": "compute", "ttl_hours": "-5"},
+    )
+    assert res_bad.status_code == 302
+    assert called == []

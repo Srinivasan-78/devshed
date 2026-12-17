@@ -13,6 +13,9 @@
         {% if r.auto_destroy_at %}
           · <span class="muted small">auto-destroy {{ r.auto_destroy_at }}</span>
         {% endif %}
+        {% if r.expires_at %}
+          · <span class="muted small">expires {{ r.expires_at }}</span>
+        {% endif %}
         {% if r.error_message %}
           <div class="flash error small">{{ r.error_message }}</div>
         {% endif %}

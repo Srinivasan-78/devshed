@@ -38,9 +38,12 @@ CREATE TABLE IF NOT EXISTS resources (
     error_message       text,
     claimed_at          timestamptz,          -- set by bin/worker.sh when a job is picked up
     auto_destroy_at     timestamptz,          -- armed when provisioning succeeds
+    expires_at          timestamptz,          -- optional per-resource TTL deadline
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE resources ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS resources_user_idx
     ON resources (user_id, created_at DESC);

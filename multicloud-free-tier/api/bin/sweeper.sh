@@ -15,8 +15,10 @@ WITH expired AS (
     UPDATE resources
     SET status='destroying', claimed_at=NULL, updated_at=now()
     WHERE status='active'
-      AND auto_destroy_at IS NOT NULL
-      AND auto_destroy_at <= now()
+      AND (
+        (auto_destroy_at IS NOT NULL AND auto_destroy_at <= now())
+        OR (expires_at IS NOT NULL AND expires_at <= now())
+      )
     RETURNING 1
 ),
 -- A live run is killed well inside worker.sh's 30-minute claim window, so a row
