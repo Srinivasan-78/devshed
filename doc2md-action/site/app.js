@@ -672,7 +672,12 @@ const resultsSection = document.getElementById("results");
 const tableBody = document.querySelector("#table tbody");
 const statusBox = document.getElementById("status");
 const preview = document.getElementById("preview");
+const previewRendered = document.getElementById("preview-rendered");
+const previewModeRawBtn = document.getElementById("preview-mode-raw");
+const previewModeRenderedBtn = document.getElementById("preview-mode-rendered");
 const contextMeter = document.getElementById("context-meter");
+let previewMode = "raw";
+let currentPreviewText = "";
 const remoteUrlInput = document.getElementById("remote-url");
 const fetchUrlButton = document.getElementById("fetch-url");
 const toolbarButtons = document.querySelectorAll(".toolbar button");
@@ -713,12 +718,40 @@ function createRow(result) {
   return row;
 }
 
-function updateRow(row, result) {
+function updateRow(row, result, totalTokens = 0) {
   const cells = row.children;
   cells[1].textContent = result.kind || "-";
   cells[2].textContent = result.pages || "-";
   cells[3].textContent = result.ocrUsed ? "yes" : "no";
-  cells[4].textContent = result.approxTokens || "-";
+
+  const tokensCell = cells[4];
+  if (result.approxTokens > 0) {
+    const pct = totalTokens > 0 ? Math.min(100, (result.approxTokens / totalTokens) * 100) : 0;
+    const pctLabel = pct < 1 && pct > 0 ? "<1%" : `${Math.round(pct)}%`;
+    tokensCell.className = "token-cell";
+    tokensCell.replaceChildren();
+    const meta = document.createElement("div");
+    meta.className = "token-meta";
+    const countSpan = document.createElement("span");
+    countSpan.textContent = result.approxTokens.toLocaleString();
+    const pctSpan = document.createElement("span");
+    pctSpan.className = "token-pct";
+    pctSpan.textContent = pctLabel;
+    meta.append(countSpan, pctSpan);
+
+    const track = document.createElement("div");
+    track.className = "token-bar-track";
+    track.setAttribute("aria-hidden", "true");
+    const fill = document.createElement("div");
+    fill.className = "token-bar-fill";
+    fill.style.width = `${pct.toFixed(1)}%`;
+    track.appendChild(fill);
+
+    tokensCell.append(meta, track);
+  } else {
+    tokensCell.className = "";
+    tokensCell.textContent = "-";
+  }
 
   const statusText = result.error || [result.status, ...result.warnings].join(" — ");
   cells[5].textContent = statusText;
@@ -732,14 +765,16 @@ function updateRow(row, result) {
       }),
       actionButton("Download", () => saveBlob(basename(result.output), result.blob)),
       actionButton("View", async () => {
-        preview.textContent = await result.blob.text();
-        preview.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        setPreviewContent(await result.blob.text());
+        const target = previewMode === "rendered" ? previewRendered : preview;
+        target.scrollIntoView({ behavior: "smooth", block: "nearest" });
       })
     );
   }
 }
 
 function draw() {
+  const { converted, tokens, savedPct } = totals();
   resultsSection.hidden = state.results.length === 0;
   if (state.results.length === 0) {
     tableBody.replaceChildren();
@@ -749,11 +784,10 @@ function draw() {
         result._row = createRow(result);
         tableBody.append(result._row);
       }
-      updateRow(result._row, result);
+      updateRow(result._row, result, tokens);
     }
   }
 
-  const { converted, tokens, savedPct } = totals();
   document.getElementById("totals").textContent =
     `Converted ${converted} of ${state.results.length} files, about ${tokens.toLocaleString()} tokens ` +
     `(${savedPct.toFixed(1)}% smaller than the raw inputs).`;
@@ -803,6 +837,218 @@ async function mergedMarkdown() {
     parts.push(await result.blob.text());
   }
   return parts.join("\n\n---\n\n");
+}
+
+function escapeXml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+async function mergedXml() {
+  const docs = [];
+  let index = 1;
+  for (const result of state.results) {
+    if (!result.blob) continue;
+    const text = await result.blob.text();
+    docs.push(
+      `<document index="${index}">\n` +
+      `<source>${escapeXml(result.source)}</source>\n` +
+      `<document_content>\n${escapeXml(text)}\n</document_content>\n` +
+      `</document>`
+    );
+    index += 1;
+  }
+  if (!docs.length) return "";
+  return `<documents>\n${docs.join("\n")}\n</documents>`;
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function sanitizeHref(rawUrl) {
+  const trimmed = rawUrl.trim();
+  if (trimmed.startsWith("#") || trimmed.startsWith("/")) return trimmed;
+  try {
+    const parsed = new URL(trimmed, "https://example.invalid");
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return trimmed;
+    }
+  } catch {
+    return "#";
+  }
+  return "#";
+}
+
+function renderInlineMarkdown(escapedLine) {
+  const codeSpans = [];
+  let out = escapedLine.replace(/`([^`]+)`/g, (_, code) => {
+    const token = `\u0000CODE${codeSpans.length}\u0000`;
+    codeSpans.push(`<code>${code}</code>`);
+    return token;
+  });
+  out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+    const safeUrl = escapeHtml(sanitizeHref(url));
+    return `<a class="lnk" href="${safeUrl}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  });
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  out = out.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)]);
+  return out;
+}
+
+function renderMarkdownSafe(markdown) {
+  if (!markdown || !markdown.trim()) {
+    return '<p class="md-empty">Select a converted file and click View to preview.</p>';
+  }
+
+  let body = markdown.replace(/\r\n?/g, "\n");
+  let frontmatterHtml = "";
+  const fmMatch = body.match(/^---\n([\s\S]*?)\n---\n?/);
+  if (fmMatch) {
+    frontmatterHtml = `<details class="md-frontmatter"><summary>Frontmatter</summary><pre>${escapeHtml(fmMatch[1])}</pre></details>`;
+    body = body.slice(fmMatch[0].length);
+  }
+
+  const codeBlocks = [];
+  body = body.replace(/```([^\n]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const token = `\u0000BLOCK${codeBlocks.length}\u0000`;
+    const langAttr = lang.trim() ? ` class="language-${escapeHtml(lang.trim())}"` : "";
+    codeBlocks.push(`<pre><code${langAttr}>${escapeHtml(code)}</code></pre>`);
+    return token;
+  });
+
+  const lines = escapeHtml(body).split("\n");
+  const html = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+
+    const blockMatch = line.match(/^\u0000BLOCK(\d+)\u0000$/);
+    if (blockMatch) {
+      html.push(codeBlocks[Number(blockMatch[1])]);
+      i += 1;
+      continue;
+    }
+
+    const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      html.push(`<h${level}>${renderInlineMarkdown(headingMatch[2])}</h${level}>`);
+      i += 1;
+      continue;
+    }
+
+    if (/^(\*{3,}|-{3,}|_{3,})$/.test(line.trim())) {
+      html.push("<hr>");
+      i += 1;
+      continue;
+    }
+
+    if (line.startsWith("&gt;")) {
+      const quoteLines = [];
+      while (i < lines.length && lines[i].startsWith("&gt;")) {
+        quoteLines.push(renderInlineMarkdown(lines[i].replace(/^&gt;\s?/, "")));
+        i += 1;
+      }
+      html.push(`<blockquote><p>${quoteLines.join("<br>")}</p></blockquote>`);
+      continue;
+    }
+
+    if (
+      line.includes("|") &&
+      i + 1 < lines.length &&
+      /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
+    ) {
+      const parseCells = (rowLine) =>
+        rowLine.replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => renderInlineMarkdown(c.trim()));
+      const headers = parseCells(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+        rows.push(parseCells(lines[i]));
+        i += 1;
+      }
+      const ths = headers.map((h) => `<th>${h}</th>`).join("");
+      const trs = rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("");
+      html.push(`<table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`);
+      continue;
+    }
+
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push(`<li>${renderInlineMarkdown(lines[i].replace(/^\s*[-*]\s+/, ""))}</li>`);
+        i += 1;
+      }
+      html.push(`<ul>${items.join("")}</ul>`);
+      continue;
+    }
+
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(`<li>${renderInlineMarkdown(lines[i].replace(/^\s*\d+\.\s+/, ""))}</li>`);
+        i += 1;
+      }
+      html.push(`<ol>${items.join("")}</ol>`);
+      continue;
+    }
+
+    const para = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^(#{1,6})\s+/.test(lines[i]) &&
+      !/^\u0000BLOCK\d+\u0000$/.test(lines[i]) &&
+      !lines[i].startsWith("&gt;") &&
+      !/^\s*[-*]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i])
+    ) {
+      para.push(renderInlineMarkdown(lines[i]));
+      i += 1;
+    }
+    html.push(`<p>${para.join("<br>")}</p>`);
+  }
+
+  return frontmatterHtml + html.join("\n");
+}
+
+function setPreviewContent(text) {
+  currentPreviewText = text || "";
+  preview.textContent = currentPreviewText;
+  if (previewRendered) {
+    previewRendered.innerHTML = renderMarkdownSafe(currentPreviewText);
+  }
+}
+
+function setPreviewMode(mode) {
+  previewMode = mode === "rendered" ? "rendered" : "raw";
+  const isRendered = previewMode === "rendered";
+  preview.hidden = isRendered;
+  if (previewRendered) previewRendered.hidden = !isRendered;
+  if (previewModeRawBtn) {
+    previewModeRawBtn.classList.toggle("is-active", !isRendered);
+    previewModeRawBtn.setAttribute("aria-pressed", String(!isRendered));
+  }
+  if (previewModeRenderedBtn) {
+    previewModeRenderedBtn.classList.toggle("is-active", isRendered);
+    previewModeRenderedBtn.setAttribute("aria-pressed", String(isRendered));
+  }
 }
 
 const copyTimers = new WeakMap();
@@ -954,14 +1200,27 @@ document.getElementById("copy-merged").addEventListener("click", async (event) =
   if (text) await copyText(text, button);
 });
 
+document.getElementById("copy-xml").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const xml = await mergedXml();
+  if (xml) await copyText(xml, button);
+});
+
+if (previewModeRawBtn) {
+  previewModeRawBtn.addEventListener("click", () => setPreviewMode("raw"));
+}
+if (previewModeRenderedBtn) {
+  previewModeRenderedBtn.addEventListener("click", () => setPreviewMode("rendered"));
+}
+
 document.getElementById("copy-preview").addEventListener("click", async (event) => {
-  if (preview.textContent) await copyText(preview.textContent, event.currentTarget);
+  if (currentPreviewText) await copyText(currentPreviewText, event.currentTarget);
 });
 
 document.getElementById("clear").addEventListener("click", () => {
   state.results = [];
   usedOutputNames.clear();
-  preview.textContent = "";
+  setPreviewContent("");
   draw();
 });
 

@@ -102,28 +102,42 @@
 
     <div class="toolbar">
       <button id="copy-merged" class="ds-btn ds-btn-primary" type="button">Copy all Markdown</button>
+      <button id="copy-xml" class="ds-btn" type="button">Copy as XML (&lt;documents&gt;)</button>
       <button id="download-zip" class="ds-btn" type="button">Download .zip</button>
       <button id="download-llms" class="ds-btn" type="button">Download llms.txt</button>
       <button id="download-merged" class="ds-btn" type="button">Download context.md</button>
       <button id="clear" class="ds-btn" type="button">Clear</button>
     </div>
 
-    <div class="table-wrapper" tabindex="0" role="region" aria-label="Converted files">
-      <table id="table">
-        <thead>
-          <tr><th scope="col">Source</th><th scope="col">Kind</th><th scope="col">Pages</th><th scope="col">OCR</th><th scope="col">Tokens</th><th scope="col">Status</th><th scope="col">Actions</th></tr>
-        </thead>
-        <tbody></tbody>
-      </table>
-    </div>
-    <p id="totals" class="micro totals" aria-live="polite"></p>
-    <div id="context-meter" class="context-meter" aria-live="polite" aria-label="Model context window fit"></div>
+    <div class="results-split">
+      <div class="results-left">
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="Converted files">
+          <table id="table">
+            <thead>
+              <tr><th scope="col">Source</th><th scope="col">Kind</th><th scope="col">Pages</th><th scope="col">OCR</th><th scope="col">Tokens</th><th scope="col">Status</th><th scope="col">Actions</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="totals" class="micro totals" aria-live="polite"></p>
+        <div id="context-meter" class="context-meter" aria-live="polite" aria-label="Model context window fit"></div>
+      </div>
 
-    <div class="preview-head">
-      <h2 class="ds-eyebrow">Preview</h2>
-      <button id="copy-preview" class="ds-btn small" type="button">Copy preview</button>
+      <div class="results-right">
+        <div class="preview-head">
+          <h2 class="ds-eyebrow">Preview</h2>
+          <div class="preview-controls">
+            <div class="preview-toggle" role="group" aria-label="Preview format">
+              <button id="preview-mode-raw" class="ds-btn small is-active" type="button" aria-pressed="true">Raw Markdown</button>
+              <button id="preview-mode-rendered" class="ds-btn small" type="button" aria-pressed="false">Rendered Preview</button>
+            </div>
+            <button id="copy-preview" class="ds-btn small" type="button">Copy preview</button>
+          </div>
+        </div>
+        <pre id="preview" class="ds-pre" tabindex="0" role="region" aria-label="Markdown preview"></pre>
+        <div id="preview-rendered" class="ds-card preview-rendered" tabindex="0" role="region" aria-label="Rendered Markdown preview" hidden></div>
+      </div>
     </div>
-    <pre id="preview" class="ds-pre" tabindex="0" role="region" aria-label="Markdown preview"></pre>
   </section>
 
   <footer class="section-foot">

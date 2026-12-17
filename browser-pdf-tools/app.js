@@ -49,6 +49,8 @@ const TOOLS = [
   { id:'redact',     num:'11 // Redact',     name:'Redact Box',       desc:'Draw black redaction boxes on a page locally', multi:false },
   { id:'export-png', num:'12 // Export PNG', name:'PDF to PNG',       desc:'Render pages at 2× scale to PNGs in a .zip', multi:false },
   { id:'img-to-pdf', num:'13 // Images',     name:'Images to PDF',    desc:'Combine PNG, JPG, or WebP images into a PDF', multi:true, accept:'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp' },
+  { id:'signature',  num:'14 // Sign',       name:'Signature & Stamp', desc:'Draw a signature or text stamp and place it on any page', multi:false },
+  { id:'metadata',   num:'15 // Privacy',    name:'Metadata & Scrub', desc:'Inspect PDF metadata and scrub hidden fields before downloading', multi:false },
 ];
 
 let state = {};
@@ -61,7 +63,7 @@ function resetState(){
   if (state && state.lastBlobUrl) {
     URL.revokeObjectURL(state.lastBlobUrl);
   }
-  state = { tool:null, files:[], fileBytes:[], pdfDoc:null, rawPdfBytes:null, cachedPdfBytes:null, pdfDocDirty:false, pageOrder:[], removedSet:new Set(), keepSet:new Set(), rotationDelta:{}, texts:{}, edits:{}, redactions:{}, watermarkText:'CONFIDENTIAL', watermarkOpacity:0.25, activeRedactPos:null, lastBlobUrl:null };
+  state = { tool:null, files:[], fileBytes:[], pdfDoc:null, rawPdfBytes:null, cachedPdfBytes:null, pdfDocDirty:false, pageOrder:[], removedSet:new Set(), keepSet:new Set(), rotationDelta:{}, texts:{}, edits:{}, redactions:{}, signatures:{}, activeSignaturePos:null, sigPadDirty:false, metadata:null, metadataScrubbed:false, watermarkText:'CONFIDENTIAL', watermarkOpacity:0.25, activeRedactPos:null, lastBlobUrl:null };
 }
 resetState();
 
@@ -199,6 +201,8 @@ async function enterWorkspace(){
   $('thumbs').innerHTML = '';
   $('fileList').classList.add('hidden');
   $('editorCanvasWrap').classList.add('hidden');
+  if ($('signaturePanel')) $('signaturePanel').classList.add('hidden');
+  if ($('metadataPanel')) $('metadataPanel').classList.add('hidden');
   const editorCanvas = $('editorCanvas');
   editorCanvas.classList.remove('redact-mode');
   editorCanvas.onclick = null;
@@ -212,6 +216,11 @@ async function enterWorkspace(){
 
   if (state.tool.id === 'merge' || state.tool.id === 'img-to-pdf'){
     buildFileList();
+    return;
+  }
+
+  if (state.tool.id === 'metadata'){
+    renderMetadataPanel();
     return;
   }
 
@@ -498,6 +507,43 @@ async function enterWorkspace(){
 
     toolbar.append(hint, undoBtn, clearBtn, fX.wrap, fY.wrap, fW.wrap, fH.wrap, addBoxBtn);
   }
+  if (state.tool.id === 'signature'){
+    $('signaturePanel').classList.remove('hidden');
+    initSignaturePad();
+    const hint = document.createElement('span');
+    hint.className = 'status';
+    hint.style.marginTop = '0';
+    hint.textContent = 'Draw a signature (or enter text stamp), click a page thumbnail, then click the page to stamp.';
+
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'btn secondary small';
+    undoBtn.textContent = 'Undo stamp';
+    undoBtn.setAttribute('aria-label', 'Undo last signature stamp on current page');
+    undoBtn.addEventListener('click', ()=>{
+      if (state.activeSignaturePos === null) return;
+      const origIdx = state.pageOrder[state.activeSignaturePos];
+      const list = state.signatures[origIdx];
+      if (list && list.length){
+        list.pop();
+        openSignatureEditor(state.activeSignaturePos);
+      }
+    });
+
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'btn secondary small';
+    clearBtn.textContent = 'Clear page';
+    clearBtn.setAttribute('aria-label', 'Clear all signature stamps on current page');
+    clearBtn.addEventListener('click', ()=>{
+      if (state.activeSignaturePos === null) return;
+      const origIdx = state.pageOrder[state.activeSignaturePos];
+      state.signatures[origIdx] = [];
+      openSignatureEditor(state.activeSignaturePos);
+    });
+
+    toolbar.append(hint, undoBtn, clearBtn);
+  }
 }
 
 // --- Merge: file list with drag and keyboard reorder ---
@@ -701,6 +747,9 @@ async function renderThumbs(){
       }
       if (state.tool.id==='redact'){
         card.addEventListener('click', ()=> openRedactEditor(pos));
+      }
+      if (state.tool.id==='signature'){
+        card.addEventListener('click', ()=> openSignatureEditor(pos));
       }
       if (state.tool.id==='reorder'){
         const actions = document.createElement('div'); actions.className='mini-actions';
@@ -983,6 +1032,288 @@ async function openRedactEditor(pos){
   };
 }
 
+// --- Signature & Stamp tool ---
+function initSignaturePad() {
+  const sigCanvas = $('sigCanvas');
+  if (!sigCanvas) return;
+  const ctx = sigCanvas.getContext('2d');
+  ctx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+  state.sigPadDirty = false;
+
+  if (sigCanvas.dataset.bound === '1') return;
+  sigCanvas.dataset.bound = '1';
+
+  let drawing = false;
+  let lastPt = null;
+
+  const getPt = (e) => {
+    const rect = sigCanvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left) * (sigCanvas.width / rect.width),
+      y: (e.clientY - rect.top) * (sigCanvas.height / rect.height),
+    };
+  };
+
+  sigCanvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    sigCanvas.setPointerCapture(e.pointerId);
+    drawing = true;
+    lastPt = getPt(e);
+    ctx.strokeStyle = ($('sigColor') && $('sigColor').value) || '#111827';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(lastPt.x, lastPt.y);
+    ctx.lineTo(lastPt.x + 0.01, lastPt.y + 0.01);
+    ctx.stroke();
+    state.sigPadDirty = true;
+  });
+
+  sigCanvas.addEventListener('pointermove', (e) => {
+    if (!drawing) return;
+    const pt = getPt(e);
+    ctx.beginPath();
+    ctx.moveTo(lastPt.x, lastPt.y);
+    ctx.lineTo(pt.x, pt.y);
+    ctx.stroke();
+    lastPt = pt;
+  });
+
+  const endDraw = () => {
+    drawing = false;
+    lastPt = null;
+  };
+  sigCanvas.addEventListener('pointerup', endDraw);
+  sigCanvas.addEventListener('pointercancel', endDraw);
+
+  $('sigClearBtn').addEventListener('click', () => {
+    ctx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+    state.sigPadDirty = false;
+    $('workspaceStatus').textContent = 'Signature pad cleared.';
+  });
+
+  $('sigTextRenderBtn').addEventListener('click', () => {
+    const text = ($('sigTextInput').value || '').trim();
+    if (!text) {
+      $('workspaceStatus').textContent = 'Enter text for the stamp fallback first.';
+      return;
+    }
+    renderTextStampToSigCanvas(text);
+    $('workspaceStatus').textContent = 'Text stamp rendered on pad. Click a page to place it.';
+  });
+
+  $('sigPlaceCoordsBtn').addEventListener('click', async () => {
+    if (state.activeSignaturePos === null) {
+      $('workspaceStatus').textContent = 'Click a page thumbnail first to choose which page to stamp.';
+      return;
+    }
+    const xPt = parseFloat($('sigX').value);
+    const yPt = parseFloat($('sigY').value);
+    if (!Number.isFinite(xPt) || !Number.isFinite(yPt) || xPt < 0 || yPt < 0) {
+      $('workspaceStatus').textContent = 'Enter valid non-negative X and Y coordinates in points.';
+      return;
+    }
+    const stampData = await exportSignaturePng();
+    if (!stampData) {
+      $('workspaceStatus').textContent = 'Draw a signature or enter a text stamp first.';
+      return;
+    }
+    const origIdx = state.pageOrder[state.activeSignaturePos];
+    if (!state.signatures[origIdx]) state.signatures[origIdx] = [];
+    const scale = 1.4;
+    state.signatures[origIdx].push({
+      ...stampData,
+      x: xPt * scale,
+      y: yPt * scale,
+      scale,
+    });
+    openSignatureEditor(state.activeSignaturePos);
+  });
+}
+
+function renderTextStampToSigCanvas(text) {
+  const sigCanvas = $('sigCanvas');
+  if (!sigCanvas) return;
+  const ctx = sigCanvas.getContext('2d');
+  ctx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+  const ink = ($('sigColor') && $('sigColor').value) || '#111827';
+  ctx.fillStyle = ink;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  let fontSize = 42;
+  ctx.font = `italic 600 ${fontSize}px Georgia, "Times New Roman", serif`;
+  while (fontSize > 16 && ctx.measureText(text).width > sigCanvas.width - 28) {
+    fontSize -= 2;
+    ctx.font = `italic 600 ${fontSize}px Georgia, "Times New Roman", serif`;
+  }
+  ctx.fillText(text, sigCanvas.width / 2, sigCanvas.height / 2);
+  state.sigPadDirty = true;
+}
+
+async function exportSignaturePng() {
+  const sigCanvas = $('sigCanvas');
+  if (!sigCanvas) return null;
+  if (!state.sigPadDirty) {
+    const fallbackText = ($('sigTextInput') && $('sigTextInput').value || '').trim();
+    if (fallbackText) {
+      renderTextStampToSigCanvas(fallbackText);
+    } else {
+      return null;
+    }
+  }
+  const dataUrl = sigCanvas.toDataURL('image/png');
+  const res = await fetch(dataUrl);
+  const pngBytes = new Uint8Array(await res.arrayBuffer());
+  const widthPt = Math.max(24, Math.min(500, parseFloat($('sigWidthPt')?.value) || 140));
+  const aspect = sigCanvas.height / sigCanvas.width;
+  const heightPt = widthPt * aspect;
+  const img = new Image();
+  await new Promise((resolve, reject) => {
+    img.onload = resolve;
+    img.onerror = reject;
+    img.src = dataUrl;
+  });
+  return { pngBytes, dataUrl, img, widthPt, heightPt };
+}
+
+async function openSignatureEditor(pos) {
+  const reqId = ++editRequestId;
+  state.activeSignaturePos = pos;
+  const origIdx = state.pageOrder[pos];
+  const scale = 1.4;
+  const canvas = $('editorCanvas');
+  $('textLayer').innerHTML = '';
+  $('textLayer').style.width = $('textLayer').style.height = '';
+  await renderPageToCanvas(origIdx, canvas, scale);
+  if (reqId !== editRequestId) return;
+  $('editorCanvasWrap').classList.remove('hidden');
+  $('editorCanvasWrap').scrollIntoView({ behavior: getScrollBehavior() });
+
+  if (!state.signatures[origIdx]) state.signatures[origIdx] = [];
+  const baseImage = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+
+  function updateStatus() {
+    const count = state.signatures[origIdx].length;
+    $('workspaceStatus').textContent = `Page ${pos + 1}: ${count} signature stamp${count === 1 ? '' : 's'}. Click on the page to place.`;
+  }
+
+  function redraw() {
+    const ctx = canvas.getContext('2d');
+    ctx.putImageData(baseImage, 0, 0);
+    state.signatures[origIdx].forEach((s) => {
+      const w = s.widthPt * s.scale;
+      const h = s.heightPt * s.scale;
+      ctx.drawImage(s.img, s.x, s.y, w, h);
+    });
+  }
+  redraw();
+  updateStatus();
+
+  canvas.onclick = async (e) => {
+    const stampData = await exportSignaturePng();
+    if (!stampData) {
+      $('workspaceStatus').textContent = 'Draw a signature or enter a text stamp first.';
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const cx = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const cy = (e.clientY - rect.top) * (canvas.height / rect.height);
+    const w = stampData.widthPt * scale;
+    const h = stampData.heightPt * scale;
+    state.signatures[origIdx].push({
+      ...stampData,
+      x: Math.max(0, cx - w / 2),
+      y: Math.max(0, cy - h / 2),
+      scale,
+    });
+    redraw();
+    updateStatus();
+  };
+}
+
+// --- Metadata Inspector & Privacy Scrubber ---
+function renderMetadataPanel() {
+  const panel = $('metadataPanel');
+  if (!panel || !state.pdfDoc) return;
+  panel.classList.remove('hidden');
+
+  if (!state.metadata) {
+    state.metadata = {
+      title: state.pdfDoc.getTitle() || '',
+      author: state.pdfDoc.getAuthor() || '',
+      subject: state.pdfDoc.getSubject() || '',
+      creator: state.pdfDoc.getCreator() || '',
+      producer: state.pdfDoc.getProducer() || '',
+    };
+  }
+
+  const pageCount = state.pdfDoc.getPageCount();
+  panel.innerHTML = '';
+
+  const header = document.createElement('div');
+  header.className = 'meta-header';
+
+  const countBadge = document.createElement('span');
+  countBadge.className = 'meta-badge';
+  countBadge.id = 'metaPageCount';
+  countBadge.textContent = `Page Count: ${pageCount}`;
+
+  const scrubBtn = document.createElement('button');
+  scrubBtn.type = 'button';
+  scrubBtn.id = 'scrubMetadataBtn';
+  scrubBtn.className = 'btn secondary small';
+  scrubBtn.textContent = 'Scrub All Metadata';
+  scrubBtn.setAttribute('aria-label', 'Scrub all PDF metadata fields to empty strings');
+
+  header.append(countBadge, scrubBtn);
+  panel.appendChild(header);
+
+  const grid = document.createElement('div');
+  grid.className = 'meta-grid';
+
+  const fields = [
+    { key: 'title', label: 'Title' },
+    { key: 'author', label: 'Author' },
+    { key: 'subject', label: 'Subject' },
+    { key: 'creator', label: 'Creator' },
+    { key: 'producer', label: 'Producer' },
+  ];
+
+  const inputs = {};
+  fields.forEach(({ key, label }) => {
+    const wrap = document.createElement('label');
+    wrap.className = 'meta-field';
+    wrap.setAttribute('for', `meta-${key}`);
+    wrap.textContent = label;
+
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.id = `meta-${key}`;
+    inp.value = state.metadata[key];
+    inp.placeholder = '(empty)';
+    inp.setAttribute('aria-label', `PDF ${label} metadata`);
+    inp.addEventListener('input', () => {
+      state.metadata[key] = inp.value;
+      state.metadataScrubbed = false;
+    });
+    inputs[key] = inp;
+    wrap.appendChild(inp);
+    grid.appendChild(wrap);
+  });
+
+  panel.appendChild(grid);
+
+  scrubBtn.addEventListener('click', () => {
+    fields.forEach(({ key }) => {
+      state.metadata[key] = '';
+      inputs[key].value = '';
+    });
+    state.metadataScrubbed = true;
+    $('workspaceStatus').textContent = 'All metadata fields scrubbed to empty. Click Process to download.';
+  });
+}
+
 // ---------- Process ----------
 $('processBtn').addEventListener('click', async ()=>{
   if (state.tool.id === 'merge' && state.files.length < 2){
@@ -1009,6 +1340,8 @@ $('processBtn').addEventListener('click', async ()=>{
       case 'redact': { outBytes = await doRedact(); filename='redacted.pdf'; break; }
       case 'export-png': { outBytes = await doExportPng(); filename='pages-png.zip'; mime='application/zip'; break; }
       case 'img-to-pdf': { outBytes = await doImagesToPdf(); filename='images.pdf'; break; }
+      case 'signature': { outBytes = await doSignature(); filename='signed.pdf'; break; }
+      case 'metadata': { outBytes = await doMetadata(); filename='scrubbed.pdf'; break; }
       case 'edit': {
         if (!getBackendUrl()) {
           $('workspaceStatus').textContent = 'Edit Text needs a backend URL configured (click "Set Backend URL").';
@@ -1145,6 +1478,53 @@ async function doAddText(){
       drawTextSafe(page, t.text, { x: pos.x, y: pos.y, size: 14, color: rgb(0, 0, 0), rotate: pos.rotate });
     });
   });
+  return out.save();
+}
+
+async function doSignature(){
+  const hasAny = state.pageOrder.some((origIdx) => state.signatures[origIdx] && state.signatures[origIdx].length > 0);
+  if (!hasAny) {
+    throw new Error('Click a page thumbnail and place at least one signature stamp first.');
+  }
+  const out = await cloneDocForOrder(state.pageOrder);
+  const embeddedCache = new Map();
+  for (let outIdx = 0; outIdx < state.pageOrder.length; outIdx++) {
+    const origIdx = state.pageOrder[outIdx];
+    const stamps = state.signatures[origIdx];
+    if (!stamps || !stamps.length) continue;
+    const page = out.getPage(outIdx);
+    for (const stamp of stamps) {
+      let embedded = embeddedCache.get(stamp.dataUrl);
+      if (!embedded) {
+        embedded = await out.embedPng(stamp.pngBytes);
+        embeddedCache.set(stamp.dataUrl, embedded);
+      }
+      const vx = stamp.x / stamp.scale;
+      const vy = stamp.y / stamp.scale;
+      const pos = visualToPdfCoords(page, vx, vy + stamp.heightPt);
+      page.drawImage(embedded, {
+        x: pos.x,
+        y: pos.y,
+        width: stamp.widthPt,
+        height: stamp.heightPt,
+        rotate: pos.rotate,
+      });
+    }
+  }
+  return out.save();
+}
+
+async function doMetadata(){
+  const out = await cloneDocForOrder(state.pageOrder);
+  const meta = state.metadata || {};
+  out.setTitle(meta.title ?? '');
+  out.setAuthor(meta.author ?? '');
+  out.setSubject(meta.subject ?? '');
+  out.setCreator(meta.creator ?? '');
+  out.setProducer(meta.producer ?? '');
+  if (state.metadataScrubbed) {
+    out.setKeywords([]);
+  }
   return out.save();
 }
 
