@@ -10,6 +10,7 @@ import argparse
 import contextvars
 import http.client
 import json
+import math
 import sys
 import time
 import urllib.error
@@ -156,8 +157,21 @@ def validate(
     backoff: float = 1.0,
     max_delay: float = 10.0,
 ) -> dict:
+    if retries < 1:
+        raise ValueError("retries must be >= 1")
+    if not math.isfinite(delay) or delay < 0:
+        raise ValueError("delay must be a finite number >= 0")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be a finite number > 0")
+    if not math.isfinite(max_ms) or max_ms <= 0:
+        raise ValueError("max_ms must be a finite number > 0")
+    if not math.isfinite(backoff) or backoff < 1.0:
+        raise ValueError("backoff must be a finite number >= 1.0")
+    if not math.isfinite(max_delay) or max_delay < 0:
+        raise ValueError("max_delay must be a finite number >= 0")
+
     attempts = []
-    wait = delay
+    wait = min(delay, max_delay)
     pool: dict[tuple[str, str], http.client.HTTPConnection] = {}
     token = _CONN_POOL.set(pool)
     try:
@@ -202,16 +216,16 @@ def main():
 
     if args.retries < 1:
         parser.error("--retries must be >= 1")
-    if args.delay < 0:
-        parser.error("--delay must be >= 0")
-    if args.timeout <= 0:
-        parser.error("--timeout must be > 0")
-    if args.max_response_ms <= 0:
-        parser.error("--max-response-ms must be > 0")
-    if args.backoff < 1.0:
-        parser.error("--backoff must be >= 1.0")
-    if args.max_delay < 0:
-        parser.error("--max-delay must be >= 0")
+    if not math.isfinite(args.delay) or args.delay < 0:
+        parser.error("--delay must be a finite number >= 0")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be a finite number > 0")
+    if not math.isfinite(args.max_response_ms) or args.max_response_ms <= 0:
+        parser.error("--max-response-ms must be a finite number > 0")
+    if not math.isfinite(args.backoff) or args.backoff < 1.0:
+        parser.error("--backoff must be a finite number >= 1.0")
+    if not math.isfinite(args.max_delay) or args.max_delay < 0:
+        parser.error("--max-delay must be a finite number >= 0")
 
     result = validate(
         args.url,

@@ -181,8 +181,8 @@ def check_existing():
         sys.exit(1)
 
     topic = (os.environ.get("TOPIC") or "").strip()
-    if topic:
-        data.setdefault("topic", topic)
+    if topic and not str(data.get("topic") or "").strip():
+        data["topic"] = topic
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 

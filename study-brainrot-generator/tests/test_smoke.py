@@ -371,3 +371,10 @@ def test_render_segments_parallel_and_preset_arg(tmp_path, monkeypatch):
     for cmd in recorded_cmds:
         preset_idx = cmd.index("-preset")
         assert cmd[preset_idx + 1] == "superfast"
+
+
+def test_ass_timestamp_clamps_negative_seconds():
+    import assemble
+
+    assert assemble.ass_timestamp(-1.5) == "0:00:00.00"
+    assert assemble.ass_timestamp(0.0) == "0:00:00.00"

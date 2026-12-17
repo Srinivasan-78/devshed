@@ -61,7 +61,7 @@ pub fn validate_server_properties(props: &BTreeMap<String, String>) -> Vec<Valid
     let mut issues = Vec::new();
 
     match props.get("online-mode").map(String::as_str) {
-        Some("true") => {}
+        Some(val) if val.eq_ignore_ascii_case("true") => {}
         Some(val) => issues.push(ValidationIssue {
             key: "online-mode".to_string(),
             severity: Severity::Error,
@@ -76,13 +76,26 @@ pub fn validate_server_properties(props: &BTreeMap<String, String>) -> Vec<Valid
         }),
     }
 
-    if props.get("enable-rcon").map(String::as_str) == Some("true") {
-        issues.push(ValidationIssue {
-            key: "enable-rcon".to_string(),
-            severity: Severity::Warning,
-            message: "enable-rcon is 'true'; ensure rcon.password is strong and port is firewalled"
-                .to_string(),
-        });
+    if props
+        .get("enable-rcon")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
+        let rcon_pw = props.get("rcon.password").map(|s| s.trim()).unwrap_or("");
+        if rcon_pw.is_empty() {
+            issues.push(ValidationIssue {
+                key: "rcon.password".to_string(),
+                severity: Severity::Error,
+                message: "enable-rcon is 'true' but rcon.password is missing or empty".to_string(),
+            });
+        } else {
+            issues.push(ValidationIssue {
+                key: "enable-rcon".to_string(),
+                severity: Severity::Warning,
+                message:
+                    "enable-rcon is 'true'; ensure rcon.password is strong and port is firewalled"
+                        .to_string(),
+            });
+        }
     }
 
     let whitelist_enabled = props.get("white-list").map(String::as_str) == Some("true");
@@ -280,7 +293,7 @@ mod tests {
 
     #[test]
     fn validate_server_properties_flags_security_warnings() {
-        let raw = "online-mode=false\nenable-rcon=true\nwhite-list=false\nmax-players=0\nspawn-protection=0\n";
+        let raw = "online-mode=false\nenable-rcon=true\nrcon.password=secret\nwhite-list=false\nmax-players=0\nspawn-protection=0\n";
         let props = parse_server_properties(raw);
         let issues = validate_server_properties(&props);
 
@@ -299,6 +312,17 @@ mod tests {
         assert!(issues
             .iter()
             .any(|i| i.key == "spawn-protection" && i.severity == Severity::Warning));
+    }
+
+    #[test]
+    fn validate_server_properties_rcon_requires_password() {
+        let raw = "online-mode=TRUE\nenable-rcon=true\nwhite-list=true\nenforce-whitelist=true\nmax-players=20\nspawn-protection=16\n";
+        let props = parse_server_properties(raw);
+        let issues = validate_server_properties(&props);
+        assert!(!issues.iter().any(|i| i.key == "online-mode"));
+        assert!(issues
+            .iter()
+            .any(|i| i.key == "rcon.password" && i.severity == Severity::Error));
     }
 
     #[test]

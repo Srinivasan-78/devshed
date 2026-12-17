@@ -371,7 +371,7 @@ def convert_sheet(path: Path, cfg: Config, result: Result) -> str:
     for name, frame in sheets.items():
         # tabulate does not escape cells, so a "|" or newline would break the table.
         frame = frame.fillna("").map(md_cell)
-        non_empty_rows = frame.apply(lambda row: any(cell != "" for cell in row), axis=1)
+        non_empty_rows = (frame != "").any(axis=1)
         frame = frame.loc[non_empty_rows]
         non_empty_cols = [
             col for col in frame.columns if any(cell != "" for cell in frame[col])
@@ -499,10 +499,12 @@ def _extract_summary(document: str, max_chars: int = 120) -> str:
     lines = document.replace("\r\n", "\n").split("\n")
     idx = 0
     if lines and lines[0].strip() == "---":
-        idx = 1
-        while idx < len(lines) and lines[idx].strip() != "---":
-            idx += 1
-        idx += 1
+        close_idx = next(
+            (i for i in range(1, len(lines)) if lines[i].strip() == "---"),
+            None,
+        )
+        if close_idx is not None:
+            idx = close_idx + 1
 
     for raw_line in lines[idx:]:
         line = raw_line.strip()

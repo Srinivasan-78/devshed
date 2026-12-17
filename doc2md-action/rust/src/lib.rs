@@ -27,7 +27,7 @@ pub fn estimate_tokens(text: &str) -> usize {
     if text.is_empty() {
         return 0;
     }
-    ((text.len() as f64) / 4.0).round().max(1.0) as usize
+    ((text.chars().count() as f64) / 4.0).round().max(1.0) as usize
 }
 
 /// Expand shell-style `{a,b}` brace alternatives up to `max_expansions` results.
@@ -372,10 +372,13 @@ pub fn html_to_markdown(html: &str) -> String {
     let s = script_re.replace_all(&s, "");
     let s = style_re.replace_all(&s, "");
 
+    let mut pre_blocks: Vec<String> = Vec::new();
     let s = pre_code_re.replace_all(&s, |caps: &Captures<'_>| {
         let inner = tag_re.replace_all(&caps[1], "");
         let decoded = decode_html_entities(inner.trim_matches('\n'));
-        format!("\n\n```\n{decoded}\n```\n\n")
+        let idx = pre_blocks.len();
+        pre_blocks.push(format!("\n\n```\n{decoded}\n```\n\n"));
+        format!("\x00DOC2MD_PRE_{idx}\x00")
     });
 
     let s = heading_re.replace_all(&s, |caps: &Captures<'_>| {
@@ -404,7 +407,11 @@ pub fn html_to_markdown(html: &str) -> String {
     let s = br_re.replace_all(&s, "\n");
     let s = block_close_re.replace_all(&s, "\n\n");
     let s = tag_re.replace_all(&s, "");
-    let s = decode_html_entities(&s);
+    let mut s = decode_html_entities(&s);
+    for (idx, block) in pre_blocks.into_iter().enumerate() {
+        let token = format!("\x00DOC2MD_PRE_{idx}\x00");
+        s = s.replace(&token, &block);
+    }
 
     compact_markdown(&s)
 }
@@ -415,11 +422,9 @@ fn extract_summary(document: &str, max_chars: usize) -> String {
     let lines: Vec<&str> = normalized.split('\n').collect();
     let mut idx = 0;
     if lines.first().is_some_and(|l| l.trim() == "---") {
-        idx = 1;
-        while idx < lines.len() && lines[idx].trim() != "---" {
-            idx += 1;
+        if let Some(close_rel) = lines[1..].iter().position(|l| l.trim() == "---") {
+            idx = close_rel + 2;
         }
-        idx += 1;
     }
 
     for raw_line in lines.get(idx..).unwrap_or(&[]) {
@@ -685,5 +690,30 @@ mod tests {
         assert!(full_budgeted.contains("First document summary line."));
         assert!(full_budgeted.contains(TRUNCATION_NOTICE));
         assert!(estimate_tokens(&full_budgeted) <= 35);
+    }
+
+    #[test]
+    fn html_to_markdown_preserves_generics_inside_pre_code() {
+        let html = "<pre><code>fn demo() -&gt; Vec&lt;String&gt; { vec![] }</code></pre>";
+        let md = html_to_markdown(html);
+        assert!(
+            md.contains("Vec<String>"),
+            "expected <String> to survive tag stripping inside <pre><code>, got: {md}"
+        );
+    }
+
+    #[test]
+    fn estimate_tokens_counts_chars_not_utf8_bytes() {
+        // 4 multi-byte emoji characters => 16 UTF-8 bytes, 4 chars => 1 token.
+        assert_eq!(estimate_tokens("🚀🎉🔥✨"), 1);
+    }
+
+    #[test]
+    fn extract_summary_handles_unclosed_hr() {
+        let doc = "---\nActual summary line after horizontal rule.\n";
+        assert_eq!(
+            extract_summary(doc, 120),
+            "Actual summary line after horizontal rule."
+        );
     }
 }

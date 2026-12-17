@@ -617,3 +617,22 @@ def test_pricing_ttl_cache(monkeypatch):
     assert est1 == est2
     assert compute_calls[0] == 1
     pricing.clear_cache()
+
+
+def test_auth_rate_limit_evicts_stale_keys(monkeypatch):
+    from app import auth
+
+    monkeypatch.setattr(auth, "_RATE_LIMIT_MAX_KEYS", 3)
+    auth._LOGIN_ATTEMPTS.clear()
+
+    now = [100.0]
+    monkeypatch.setattr(auth.time, "monotonic", lambda: now[0])
+
+    assert auth._is_rate_limited("1.1.1.1", "a@example.com") is False
+    assert auth._is_rate_limited("1.1.1.2", "b@example.com") is False
+    assert auth._is_rate_limited("1.1.1.3", "c@example.com") is False
+
+    now[0] = 200.0  # past 60s window
+    assert auth._is_rate_limited("1.1.1.4", "d@example.com") is False
+    assert list(auth._LOGIN_ATTEMPTS.keys()) == [("1.1.1.4", "d@example.com")]
+    auth._LOGIN_ATTEMPTS.clear()
