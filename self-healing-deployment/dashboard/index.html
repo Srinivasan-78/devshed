@@ -50,6 +50,50 @@
   .reason { font-family: var(--font-mono); color: var(--c-alarm); font-size: 0.8rem; margin-top: 0.25rem; }
   #empty { color: var(--c-mute); padding: 0.5rem 0; }
   .upload-row { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-top: 0.5rem; }
+  .url-row { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin-top: 0.85rem; }
+  .url-row .ds-input { flex: 1 1 240px; min-width: 0; }
+  .toggle-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.88rem;
+    color: var(--c-body);
+    cursor: pointer;
+    user-select: none;
+  }
+  .toggle-label input[type="checkbox"] {
+    width: 1rem;
+    height: 1rem;
+    accent-color: var(--c-signal);
+    cursor: pointer;
+  }
+  .kpi-grid {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+    gap: 0.75rem;
+  }
+  .kpi-card {
+    background: var(--c-panel-2);
+    border: 1px solid var(--c-rule);
+    border-radius: var(--ds-radius-sm);
+    padding: 0.85rem 1rem;
+  }
+  .kpi-label {
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--c-mute);
+  }
+  .kpi-value {
+    font-family: var(--font-mono);
+    font-size: 1.35rem;
+    font-weight: 700;
+    margin-top: 0.25rem;
+    color: var(--c-body);
+  }
   .file-name { font-family: var(--font-mono); font-size: 0.8rem; color: var(--c-mute); }
   .visually-hidden {
     position: absolute;
@@ -62,7 +106,10 @@
     white-space: nowrap;
     border: 0;
   }
-  .visually-hidden:focus-visible + label {
+  .visually-hidden:focus-visible + label,
+  .ds-btn:focus-visible,
+  .ds-input:focus-visible,
+  .toggle-label input[type="checkbox"]:focus-visible {
     outline: 2px solid var(--c-accent, #2563eb);
     outline-offset: 2px;
   }
@@ -81,6 +128,32 @@
     <p class="ds-lede">Blue/green deployment timeline for <code>demo-service</code> showing health-check validations and automated rollbacks.</p>
   </div>
 
+  <section class="ds-card" aria-label="Deployment Metrics">
+    <h2>SRE Metrics</h2>
+    <ul id="kpiGrid" class="kpi-grid" aria-live="polite">
+      <li class="kpi-card">
+        <div class="kpi-label">Total Deploys</div>
+        <div id="kpiTotal" class="kpi-value">0</div>
+      </li>
+      <li class="kpi-card">
+        <div class="kpi-label">Success Rate (%)</div>
+        <div id="kpiSuccessRate" class="kpi-value">&mdash;</div>
+      </li>
+      <li class="kpi-card">
+        <div class="kpi-label">Avg Latency (ms)</div>
+        <div id="kpiAvgLatency" class="kpi-value">&mdash;</div>
+      </li>
+      <li class="kpi-card">
+        <div class="kpi-label">Rollback Count</div>
+        <div id="kpiRollbacks" class="kpi-value">0</div>
+      </li>
+      <li class="kpi-card">
+        <div class="kpi-label">MTTR (s)</div>
+        <div id="kpiMttr" class="kpi-value">&mdash;</div>
+      </li>
+    </ul>
+  </section>
+
   <section class="ds-card">
     <h2>Deployment Timeline</h2>
     <ul id="events" class="events-list" aria-live="polite"></ul>
@@ -94,12 +167,23 @@
       <label for="fileInput" class="ds-btn ds-btn-primary">Load deployments.json</label>
       <span id="fileName" class="file-name" aria-live="polite"></span>
     </div>
+    <div class="url-row">
+      <label for="urlInput" class="ds-label">Load from URL</label>
+      <input type="text" id="urlInput" class="ds-input" value="../deployment_log/deployments.json" placeholder="../deployment_log/deployments.json" />
+      <button type="button" id="fetchBtn" class="ds-btn">Fetch</button>
+      <label class="toggle-label" for="autoRefreshToggle">
+        <input type="checkbox" id="autoRefreshToggle" />
+        <span>Auto-refresh (15s)</span>
+      </label>
+    </div>
   </section>
 </main>
 
 <script>
 const ICONS = { success: "✓", rollback: "↺", failed: "✕" };
 const EMPTY_HTML = document.getElementById("empty").innerHTML;
+const AUTO_REFRESH_MS = 15000;
+let autoRefreshTimer = null;
 
 function validateEventsSchema(parsed) {
   if (!Array.isArray(parsed)) {
@@ -116,7 +200,54 @@ function validateEventsSchema(parsed) {
   return parsed;
 }
 
+function computeMetrics(events) {
+  const list = Array.isArray(events) ? events : [];
+  const total = list.length;
+  const successes = list.filter((e) => e.status === "success").length;
+  const rollbacks = list.filter((e) => e.status === "rollback").length;
+  const successRate = total > 0 ? ((successes / total) * 100).toFixed(1) + "%" : "—";
+
+  const latencies = list
+    .map((e) => e.latency_ms ?? e.elapsed_ms ?? e.response_ms)
+    .filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0);
+  const avgLatency = latencies.length > 0
+    ? (latencies.reduce((a, b) => a + b, 0) / latencies.length).toFixed(1)
+    : "—";
+
+  const dated = list
+    .map((e) => ({ status: e.status, ts: Date.parse(e.timestamp) }))
+    .filter((e) => Number.isFinite(e.ts))
+    .sort((a, b) => a.ts - b.ts);
+
+  const recoveryDurations = [];
+  let pendingRollbackTs = null;
+  for (const item of dated) {
+    if (item.status === "rollback" && pendingRollbackTs === null) {
+      pendingRollbackTs = item.ts;
+    } else if (item.status === "success" && pendingRollbackTs !== null) {
+      const diffSec = (item.ts - pendingRollbackTs) / 1000;
+      if (diffSec >= 0) recoveryDurations.push(diffSec);
+      pendingRollbackTs = null;
+    }
+  }
+  const mttr = recoveryDurations.length > 0
+    ? (recoveryDurations.reduce((a, b) => a + b, 0) / recoveryDurations.length).toFixed(1)
+    : "—";
+
+  return { total, successRate, avgLatency, rollbacks, mttr };
+}
+
+function renderMetrics(events) {
+  const metrics = computeMetrics(events);
+  document.getElementById("kpiTotal").textContent = String(metrics.total);
+  document.getElementById("kpiSuccessRate").textContent = metrics.successRate;
+  document.getElementById("kpiAvgLatency").textContent = metrics.avgLatency;
+  document.getElementById("kpiRollbacks").textContent = String(metrics.rollbacks);
+  document.getElementById("kpiMttr").textContent = metrics.mttr;
+}
+
 function render(events) {
+  renderMetrics(events);
   const container = document.getElementById("events");
   const empty = document.getElementById("empty");
   container.innerHTML = "";
@@ -167,20 +298,62 @@ function render(events) {
   });
 }
 
-fetch("../deployment_log/deployments.json")
-  .then(r => r.ok ? r.json() : Promise.reject())
-  .then(events => {
-    render(validateEventsSchema(events));
-    document.getElementById("fileName").textContent = "Loaded default: deployment_log/deployments.json";
-  })
-  .catch(() => {
+function setAutoRefresh(enabled) {
+  if (autoRefreshTimer !== null) {
+    clearInterval(autoRefreshTimer);
+    autoRefreshTimer = null;
+  }
+  const toggle = document.getElementById("autoRefreshToggle");
+  if (toggle.checked !== enabled) toggle.checked = enabled;
+  if (enabled) {
+    autoRefreshTimer = setInterval(() => {
+      const targetUrl = document.getElementById("urlInput").value.trim();
+      if (targetUrl) loadFromUrl(targetUrl);
+    }, AUTO_REFRESH_MS);
+  }
+}
+
+async function loadFromUrl(url) {
+  const fileNameEl = document.getElementById("fileName");
+  const target = (url || "").trim();
+  if (!target) {
+    fileNameEl.textContent = "Enter a URL to fetch";
+    return;
+  }
+  try {
+    const resp = await fetch(target, { cache: "no-store" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const events = validateEventsSchema(await resp.json());
+    render(events);
+    const stamp = new Date().toLocaleTimeString([], { hour12: false });
+    fileNameEl.textContent = `Loaded: ${target} (${stamp})`;
+  } catch (err) {
     render([]);
-    document.getElementById("fileName").textContent = "Default log could not be loaded";
-  });
+    const detail = err && err.message ? ` (${err.message})` : "";
+    fileNameEl.textContent = `Could not load ${target}${detail}`;
+  }
+}
+
+const urlInput = document.getElementById("urlInput");
+document.getElementById("fetchBtn").addEventListener("click", () => {
+  loadFromUrl(urlInput.value);
+});
+urlInput.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    loadFromUrl(urlInput.value);
+  }
+});
+document.getElementById("autoRefreshToggle").addEventListener("change", (ev) => {
+  setAutoRefresh(ev.target.checked);
+});
+
+loadFromUrl(urlInput.value);
 
 document.getElementById("fileInput").addEventListener("change", (ev) => {
   const file = ev.target.files[0];
   if (!file) return;
+  setAutoRefresh(false);
   document.getElementById("fileName").textContent = "Loaded: " + file.name;
   const reader = new FileReader();
   reader.onload = () => {
