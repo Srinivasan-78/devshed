@@ -114,6 +114,7 @@
 
 .thumb.dragging { opacity: 0.4; }
 .thumb.removed { opacity: 0.35; border-color: var(--c-alarm); }
+.thumb.thumb-loading { min-width: 120px; min-height: 150px; opacity: 0.5; cursor: progress; }
 .thumb:focus-visible { outline: 2px solid var(--c-signal); outline-offset: 2px; }
 
 .thumb canvas {

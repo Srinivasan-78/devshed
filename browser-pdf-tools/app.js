@@ -46,7 +46,9 @@ const TOOLS = [
   { id:'text',      num:'08 // Annotate',  name:'Add Text',         desc:'Click any page to add new text',       multi:false },
   { id:'edit',      num:'09 // Backend',   name:'Edit Text',        desc:'Change existing text on a page',       multi:false },
   { id:'watermark', num:'10 // Watermark', name:'Watermark PDF',    desc:'Stamp a diagonal text watermark on all pages', multi:false },
-  { id:'redact',    num:'11 // Redact',    name:'Redact Box',       desc:'Draw black redaction boxes on a page locally', multi:false },
+  { id:'redact',     num:'11 // Redact',     name:'Redact Box',       desc:'Draw black redaction boxes on a page locally', multi:false },
+  { id:'export-png', num:'12 // Export PNG', name:'PDF to PNG',       desc:'Render pages at 2× scale to PNGs in a .zip', multi:false },
+  { id:'img-to-pdf', num:'13 // Images',     name:'Images to PDF',    desc:'Combine PNG, JPG, or WebP images into a PDF', multi:true, accept:'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp' },
 ];
 
 let state = {};
@@ -59,7 +61,7 @@ function resetState(){
   if (state && state.lastBlobUrl) {
     URL.revokeObjectURL(state.lastBlobUrl);
   }
-  state = { tool:null, files:[], fileBytes:[], pdfDoc:null, pageOrder:[], removedSet:new Set(), keepSet:new Set(), rotationDelta:{}, texts:{}, edits:{}, redactions:{}, watermarkText:'CONFIDENTIAL', watermarkOpacity:0.25, activeRedactPos:null, lastBlobUrl:null };
+  state = { tool:null, files:[], fileBytes:[], pdfDoc:null, rawPdfBytes:null, cachedPdfBytes:null, pdfDocDirty:false, pageOrder:[], removedSet:new Set(), keepSet:new Set(), rotationDelta:{}, texts:{}, edits:{}, redactions:{}, watermarkText:'CONFIDENTIAL', watermarkOpacity:0.25, activeRedactPos:null, lastBlobUrl:null };
 }
 resetState();
 
@@ -113,12 +115,21 @@ $('backBtn').addEventListener('click', ()=>{ resetState(); $('pageTitle').textCo
 function openTool(id){
   resetState();
   state.tool = TOOLS.find(t=>t.id===id);
+  const isImgTool = state.tool.id === 'img-to-pdf';
   $('pageTitle').textContent = state.tool.name;
   $('fileInput').multiple = !!state.tool.multi;
+  $('fileInput').accept = state.tool.accept || 'application/pdf';
   $('fileInput').value = '';
-  $('dropzoneLabel').textContent = state.tool.multi ? 'Select 2 or more PDF files to combine locally.' : 'Select a PDF file to process locally in your browser.';
+  if ($('dropTitle')) {
+    $('dropTitle').textContent = isImgTool ? 'Drop image file(s) here' : 'Drop PDF file(s) here';
+  }
+  $('dropzoneLabel').textContent = isImgTool
+    ? 'Select one or more PNG, JPG, or WebP images to combine locally.'
+    : (state.tool.multi ? 'Select 2 or more PDF files to combine locally.' : 'Select a PDF file to process locally in your browser.');
   if ($('chooseFileBtn')) {
-    $('chooseFileBtn').textContent = state.tool.multi ? 'Choose PDF files' : 'Choose PDF file';
+    $('chooseFileBtn').textContent = isImgTool
+      ? 'Choose image files'
+      : (state.tool.multi ? 'Choose PDF files' : 'Choose PDF file');
   }
   $('uploadStatus').textContent = '';
   showScreen('screen-upload');
@@ -133,6 +144,18 @@ dropzone.addEventListener('click', (e)=> {
 ['dragleave','drop'].forEach(ev=> dropzone.addEventListener(ev, e=>{e.preventDefault(); dropzone.classList.remove('drag');}));
 dropzone.addEventListener('drop', e=> {
   const dropped = [...e.dataTransfer.files];
+  if (state.tool && state.tool.id === 'img-to-pdf') {
+    const imgs = dropped.filter(f =>
+      ['image/png','image/jpeg','image/webp'].includes(f.type) ||
+      /\.(png|jpe?g|webp)$/i.test(f.name)
+    );
+    if (!imgs.length) {
+      $('uploadStatus').textContent = dropped.length ? 'No supported images found in drop. Please drop .png, .jpg, or .webp files.' : '';
+      return;
+    }
+    handleFiles(imgs);
+    return;
+  }
   const pdfs = dropped.filter(f=>f.type==='application/pdf'||f.type==='application/x-pdf'||f.name.toLowerCase().endsWith('.pdf'));
   if (!pdfs.length) {
     $('uploadStatus').textContent = dropped.length ? 'No PDF files found in drop. Please drop .pdf files.' : '';
@@ -157,12 +180,15 @@ async function handleFiles(files){
       state.fileBytes = await Promise.all(files.map(f=>f.arrayBuffer()));
     } else {
       const bytes = await files[0].arrayBuffer();
+      state.rawPdfBytes = new Uint8Array(bytes);
+      state.cachedPdfBytes = state.rawPdfBytes;
+      state.pdfDocDirty = false;
       state.pdfDoc = await PDFDocument.load(bytes);
       state.pageOrder = state.pdfDoc.getPages().map((_,i)=>i);
     }
     await enterWorkspace();
   } catch(err){
-    $('uploadStatus').textContent = 'Could not read that PDF: ' + err.message;
+    $('uploadStatus').textContent = 'Could not read that file: ' + err.message;
   }
 }
 
@@ -184,12 +210,12 @@ async function enterWorkspace(){
   const toolbar = $('workspaceToolbar');
   toolbar.innerHTML = '';
 
-  if (state.tool.id === 'merge'){
+  if (state.tool.id === 'merge' || state.tool.id === 'img-to-pdf'){
     buildFileList();
     return;
   }
 
-  if (state.tool.id === 'extract' && state.keepSet.size === 0){
+  if ((state.tool.id === 'extract' || state.tool.id === 'export-png') && state.keepSet.size === 0){
     state.pageOrder.forEach(i=> state.keepSet.add(i)); // default: keep all until user deselects
   }
   await renderThumbs();
@@ -255,11 +281,98 @@ async function enterWorkspace(){
     };
     toolbar.append(hint, cfgBtn);
   }
-  if (state.tool.id === 'remove' || state.tool.id === 'extract'){
+  if (state.tool.id === 'remove' || state.tool.id === 'extract' || state.tool.id === 'export-png'){
+    const isRemove = state.tool.id === 'remove';
     const hint = document.createElement('span');
     hint.className='status';
-    hint.textContent = state.tool.id==='remove' ? 'Click pages to mark for removal.' : 'Click pages to select which to keep (all kept by default).';
-    toolbar.appendChild(hint);
+    hint.style.marginTop = '0';
+    hint.textContent = isRemove
+      ? 'Click pages to mark for removal, or enter a range.'
+      : 'Click pages to select (all selected by default), or enter a range.';
+
+    const rangeLabel = document.createElement('label');
+    rangeLabel.className = 'tool-control';
+    rangeLabel.setAttribute('for', 'pageRangeInput');
+    rangeLabel.textContent = 'Pages';
+    const rangeInput = document.createElement('input');
+    rangeInput.id = 'pageRangeInput';
+    rangeInput.type = 'text';
+    rangeInput.placeholder = 'e.g. 1-3, 5';
+    rangeInput.setAttribute('aria-label', 'Page range, for example 1-3, 5');
+    rangeLabel.appendChild(rangeInput);
+
+    const syncSelectionCards = () => {
+      document.querySelectorAll('#thumbs .thumb').forEach((card, pos) => {
+        const origIdx = state.pageOrder[pos];
+        const mark = card.querySelector('.mark');
+        if (isRemove) {
+          const active = state.removedSet.has(origIdx);
+          card.classList.toggle('removed', active);
+          if (mark) mark.textContent = active ? '✕' : '';
+          card.setAttribute('aria-pressed', String(active));
+        } else {
+          const active = state.keepSet.has(origIdx);
+          if (mark) mark.textContent = active ? '✓' : '';
+          card.setAttribute('aria-pressed', String(active));
+        }
+      });
+    };
+
+    const applyRange = () => {
+      const indices = parsePageRange(rangeInput.value, state.pageOrder.length);
+      if (!indices) {
+        $('workspaceStatus').textContent = `Enter a valid page range between 1 and ${state.pageOrder.length} (e.g. 1-3, 5).`;
+        return;
+      }
+      const targetSet = isRemove ? state.removedSet : state.keepSet;
+      targetSet.clear();
+      indices.forEach(pos => targetSet.add(state.pageOrder[pos]));
+      syncSelectionCards();
+      $('workspaceStatus').textContent = isRemove
+        ? `Marked ${targetSet.size} page(s) for removal.`
+        : `Selected ${targetSet.size} of ${state.pageOrder.length} page(s).`;
+    };
+
+    rangeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        applyRange();
+      }
+    });
+
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'btn secondary small';
+    applyBtn.textContent = 'Select range';
+    applyBtn.addEventListener('click', applyRange);
+
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'btn secondary small';
+    allBtn.textContent = 'All';
+    allBtn.setAttribute('aria-label', 'Select all pages');
+    allBtn.addEventListener('click', () => {
+      const targetSet = isRemove ? state.removedSet : state.keepSet;
+      state.pageOrder.forEach(origIdx => targetSet.add(origIdx));
+      syncSelectionCards();
+      $('workspaceStatus').textContent = isRemove
+        ? `Marked all ${targetSet.size} page(s) for removal.`
+        : `Selected all ${targetSet.size} page(s).`;
+    });
+
+    const noneBtn = document.createElement('button');
+    noneBtn.type = 'button';
+    noneBtn.className = 'btn secondary small';
+    noneBtn.textContent = 'None';
+    noneBtn.setAttribute('aria-label', 'Clear page selection');
+    noneBtn.addEventListener('click', () => {
+      const targetSet = isRemove ? state.removedSet : state.keepSet;
+      targetSet.clear();
+      syncSelectionCards();
+      $('workspaceStatus').textContent = 'Selection cleared.';
+    });
+
+    toolbar.append(hint, rangeLabel, applyBtn, allBtn, noneBtn);
   }
   if (state.tool.id === 'watermark'){
     const textWrap = document.createElement('label');
@@ -449,6 +562,41 @@ function buildFileList(){
   });
 }
 
+function parsePageRange(raw, totalPages){
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  const indices = new Set();
+  for (const part of trimmed.split(',')) {
+    const token = part.trim();
+    if (!token) return null;
+    const rangeMatch = token.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (rangeMatch) {
+      let start = parseInt(rangeMatch[1], 10);
+      let end = parseInt(rangeMatch[2], 10);
+      if (start < 1 || end < 1 || start > totalPages || end > totalPages) return null;
+      if (start > end) [start, end] = [end, start];
+      for (let p = start; p <= end; p++) indices.add(p - 1);
+      continue;
+    }
+    if (/^\d+$/.test(token)) {
+      const p = parseInt(token, 10);
+      if (p < 1 || p > totalPages) return null;
+      indices.add(p - 1);
+      continue;
+    }
+    return null;
+  }
+  return indices.size ? [...indices].sort((a, b) => a - b) : null;
+}
+
+async function getPdfBytesForRender(){
+  if (!state.cachedPdfBytes || state.pdfDocDirty) {
+    state.cachedPdfBytes = await state.pdfDoc.save();
+    state.pdfDocDirty = false;
+  }
+  return state.cachedPdfBytes.slice();
+}
+
 // --- thumbnail grid for single-file tools ---
 async function renderThumbs(){
   if (typeof pdfjsLib === 'undefined') {
@@ -457,19 +605,28 @@ async function renderThumbs(){
   const renderId = ++thumbsRenderId;
   const wrap = $('thumbs');
   wrap.innerHTML = '';
-  const bytes = await state.pdfDoc.save();
+  const bytes = await getPdfBytesForRender();
   const pjsDoc = await pdfjsLib.getDocument({data:bytes}).promise;
 
-  try {
-    for (let pos=0; pos<state.pageOrder.length; pos++){
-      const origIdx = state.pageOrder[pos];
-      const pjsPage = await pjsDoc.getPage(origIdx+1);
+  // Pre-create ordered slots so concurrent workers can populate cards progressively in page order.
+  const slots = state.pageOrder.map(() => {
+    const slot = document.createElement('div');
+    slot.className = 'thumb thumb-loading';
+    wrap.appendChild(slot);
+    return slot;
+  });
+
+  const buildThumbCard = async (pos) => {
+    if (renderId !== thumbsRenderId) return;
+    const origIdx = state.pageOrder[pos];
+    const pjsPage = await pjsDoc.getPage(origIdx + 1);
+    try {
       const delta = state.rotationDelta[origIdx] || 0;
       const viewport = pjsPage.getViewport({ scale: 0.4, rotation: pjsPage.rotate });
       const canvas = document.createElement('canvas');
       canvas.width = viewport.width; canvas.height = viewport.height;
       await pjsPage.render({canvasContext:canvas.getContext('2d'), viewport}).promise;
-      if (renderId !== thumbsRenderId) { return; }
+      if (renderId !== thumbsRenderId) return;
       if (delta) canvas.style.transform = `rotate(${delta}deg)`;
 
       const card = document.createElement('div');
@@ -507,7 +664,7 @@ async function renderThumbs(){
           card.setAttribute('aria-pressed', String(nowRemoved));
         });
       }
-      if (state.tool.id==='extract'){
+      if (state.tool.id==='extract' || state.tool.id==='export-png'){
         const mark = document.createElement('div'); mark.className='mark';
         const isKept = state.keepSet.has(origIdx);
         mark.textContent = isKept ? '✓' : '';
@@ -578,8 +735,23 @@ async function renderThumbs(){
           movePage(from, to);
         });
       }
-      wrap.appendChild(card);
+      slots[pos].replaceWith(card);
+    } finally {
+      if (typeof pjsPage.cleanup === 'function') pjsPage.cleanup();
     }
+  };
+
+  try {
+    const CONCURRENCY = Math.min(4, state.pageOrder.length);
+    let nextPos = 0;
+    const workers = Array.from({ length: CONCURRENCY }, async () => {
+      while (nextPos < state.pageOrder.length) {
+        if (renderId !== thumbsRenderId) return;
+        const pos = nextPos++;
+        await buildThumbCard(pos);
+      }
+    });
+    await Promise.all(workers);
   } finally {
     pjsDoc.destroy();
   }
@@ -590,7 +762,7 @@ async function renderPageToCanvas(pageIndex, canvas, scale = 1.6){
   if (typeof pdfjsLib === 'undefined') {
     throw new Error('PDF.js library failed to load. Please reload the page.');
   }
-  const bytes = await state.pdfDoc.save();
+  const bytes = await getPdfBytesForRender();
   const pjsDoc = await pdfjsLib.getDocument({data:bytes}).promise;
   try {
     const pjsPage = await pjsDoc.getPage(pageIndex + 1);
@@ -817,6 +989,10 @@ $('processBtn').addEventListener('click', async ()=>{
     $('workspaceStatus').textContent = 'Add at least 2 files to merge.';
     return;
   }
+  if (state.tool.id === 'img-to-pdf' && state.files.length < 1){
+    $('workspaceStatus').textContent = 'Add at least 1 image to convert.';
+    return;
+  }
   $('workspaceStatus').textContent = 'Processing...';
   try{
     let outBytes, filename, mime='application/pdf';
@@ -831,6 +1007,8 @@ $('processBtn').addEventListener('click', async ()=>{
       case 'text': { outBytes = await doAddText(); filename='edited.pdf'; break; }
       case 'watermark': { outBytes = await doWatermark(); filename='watermarked.pdf'; break; }
       case 'redact': { outBytes = await doRedact(); filename='redacted.pdf'; break; }
+      case 'export-png': { outBytes = await doExportPng(); filename='pages-png.zip'; mime='application/zip'; break; }
+      case 'img-to-pdf': { outBytes = await doImagesToPdf(); filename='images.pdf'; break; }
       case 'edit': {
         if (!getBackendUrl()) {
           $('workspaceStatus').textContent = 'Edit Text needs a backend URL configured (click "Set Backend URL").';
@@ -1033,6 +1211,97 @@ async function doRedact(){
       });
     });
   });
+  return out.save();
+}
+
+async function doExportPng(){
+  if (typeof pdfjsLib === 'undefined') {
+    throw new Error('PDF.js library failed to load. Please reload the page.');
+  }
+  if (typeof JSZip === 'undefined') {
+    throw new Error('JSZip library failed to load. Please reload the page.');
+  }
+  const selectedOrder = state.pageOrder.filter(i => state.keepSet.has(i));
+  if (!selectedOrder.length) throw new Error('Select at least one page to export.');
+
+  const bytes = await getPdfBytesForRender();
+  const pjsDoc = await pdfjsLib.getDocument({ data: bytes }).promise;
+  const zip = new JSZip();
+
+  try {
+    const CONCURRENCY = Math.min(4, selectedOrder.length);
+    let nextIdx = 0;
+    const workers = Array.from({ length: CONCURRENCY }, async () => {
+      while (nextIdx < selectedOrder.length) {
+        const i = nextIdx++;
+        const origIdx = selectedOrder[i];
+        const pjsPage = await pjsDoc.getPage(origIdx + 1);
+        const canvas = document.createElement('canvas');
+        try {
+          const viewport = pjsPage.getViewport({ scale: 2, rotation: pjsPage.rotate });
+          canvas.width = Math.ceil(viewport.width);
+          canvas.height = Math.ceil(viewport.height);
+          await pjsPage.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+          const blob = await new Promise((resolve, reject) => {
+            canvas.toBlob(b => (b ? resolve(b) : reject(new Error('Failed to encode PNG.'))), 'image/png');
+          });
+          zip.file(`page-${origIdx + 1}.png`, blob);
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
+          if (typeof pjsPage.cleanup === 'function') pjsPage.cleanup();
+        }
+      }
+    });
+    await Promise.all(workers);
+  } finally {
+    pjsDoc.destroy();
+  }
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+async function decodeImageToPngBytes(file, rawBytes){
+  const blob = new Blob([rawBytes], { type: file.type || 'image/webp' });
+  const bitmap = await createImageBitmap(blob);
+  const canvas = document.createElement('canvas');
+  try {
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    canvas.getContext('2d').drawImage(bitmap, 0, 0);
+    const pngBlob = await new Promise((resolve, reject) => {
+      canvas.toBlob(b => (b ? resolve(b) : reject(new Error(`Could not convert ${file.name} to PNG.`))), 'image/png');
+    });
+    return await pngBlob.arrayBuffer();
+  } finally {
+    bitmap.close();
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+async function doImagesToPdf(){
+  if (typeof PDFLib === 'undefined' || !PDFDocument) {
+    throw new Error('PDF library failed to load. Please reload the page.');
+  }
+  const out = await PDFDocument.create();
+  for (let i = 0; i < state.files.length; i++) {
+    const file = state.files[i];
+    const bytes = state.fileBytes[i];
+    const name = file.name.toLowerCase();
+    let img;
+    if (file.type === 'image/png' || name.endsWith('.png')) {
+      img = await out.embedPng(bytes);
+    } else if (file.type === 'image/jpeg' || name.endsWith('.jpg') || name.endsWith('.jpeg')) {
+      img = await out.embedJpg(bytes);
+    } else if (file.type === 'image/webp' || name.endsWith('.webp')) {
+      const pngBytes = await decodeImageToPngBytes(file, bytes);
+      img = await out.embedPng(pngBytes);
+    } else {
+      throw new Error(`Unsupported image format: ${file.name}`);
+    }
+    const page = out.addPage([img.width, img.height]);
+    page.drawImage(img, { x: 0, y: 0, width: img.width, height: img.height });
+  }
   return out.save();
 }
 

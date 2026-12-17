@@ -58,6 +58,14 @@
       </div>
     </div>
 
+    <div class="url-import ds-card">
+      <label class="url-label" for="remote-url">Or paste a public GitHub repo (<code>owner/repo</code>) or raw file URL</label>
+      <div class="url-row">
+        <input id="remote-url" type="text" placeholder="owner/repo or https://raw.githubusercontent.com/.../README.md" aria-label="GitHub repository or raw file URL">
+        <button id="fetch-url" class="ds-btn ds-btn-primary" type="button">Fetch &amp; Convert</button>
+      </div>
+    </div>
+
     <div class="options ds-card">
       <p class="ds-eyebrow options-head">Options</p>
       <div class="options-grid">
@@ -109,6 +117,7 @@
       </table>
     </div>
     <p id="totals" class="micro totals" aria-live="polite"></p>
+    <div id="context-meter" class="context-meter" aria-live="polite" aria-label="Model context window fit"></div>
 
     <div class="preview-head">
       <h2 class="ds-eyebrow">Preview</h2>

@@ -8,6 +8,7 @@ Markdown instead of raw binary documents.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import io
 import json
 import os
@@ -16,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -260,14 +262,16 @@ def approx_tokens(text: str) -> int:
 
 _tesseract_checked = False
 _tesseract_available = False
+_tesseract_lock = threading.Lock()
 
 
 def tesseract_available() -> bool:
     global _tesseract_checked, _tesseract_available
-    if not _tesseract_checked:
-        _tesseract_available = shutil.which("tesseract") is not None
-        _tesseract_checked = True
-    return _tesseract_available
+    with _tesseract_lock:
+        if not _tesseract_checked:
+            _tesseract_available = shutil.which("tesseract") is not None
+            _tesseract_checked = True
+        return _tesseract_available
 
 
 def ocr_image_bytes(data: bytes, cfg: Config) -> str:
@@ -679,6 +683,34 @@ def write_summary(results: list[Result], total_tokens: int, saved_pct: float) ->
         handle.write("\n".join(lines) + "\n")
 
 
+def _convert_one(source: Path, cfg: Config) -> tuple[Result, str]:
+    display = os.path.relpath(source, Path.cwd())
+    result = Result(source=display, source_bytes=source.stat().st_size)
+
+    if cfg.max_file_bytes and result.source_bytes > cfg.max_file_bytes:
+        result.status = "skipped"
+        result.error = f"larger than {cfg.max_file_bytes // (1024 * 1024)} MB"
+        return result, ""
+
+    try:
+        markdown = convert_file(source, cfg, result)
+    except Exception as exc:  # noqa: BLE001 - one bad file must not stop the run
+        result.status = "failed"
+        result.error = f"{type(exc).__name__}: {exc}"
+        return result, ""
+
+    if cfg.compact:
+        markdown = compact_markdown(markdown)
+    if not markdown.strip():
+        result.status = "empty"
+        result.error = "no text extracted"
+
+    document = f"{front_matter(source, result)}# {source.name}\n\n{markdown}"
+    result.markdown_chars = len(document)
+    result.approx_tokens = approx_tokens(document)
+    return result, document
+
+
 def main(argv: list[str] | None = None) -> int:
     cfg = load_config(argv)
     sources = discover(cfg.patterns, cfg.output_dir, cfg.merge_into)
@@ -693,43 +725,34 @@ def main(argv: list[str] | None = None) -> int:
     merged_sections: list[str] = []
     llms_entries: list[tuple[Result, str]] = []
 
-    for source in sources:
-        display = os.path.relpath(source, Path.cwd())
-        result = Result(source=display, source_bytes=source.stat().st_size)
-        file_prop = escape_property(display)
+    converted_items: list[tuple[Result, str]] = []
+    if sources:
+        max_workers = min(len(sources), max(1, os.cpu_count() or 4))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+            converted_items = list(executor.map(lambda src: _convert_one(src, cfg), sources))
 
-        if cfg.max_file_bytes and result.source_bytes > cfg.max_file_bytes:
-            result.status = "skipped"
-            result.error = f"larger than {cfg.max_file_bytes // (1024 * 1024)} MB"
+    for source, (result, document) in zip(sources, converted_items, strict=True):
+        file_prop = escape_property(result.source)
+
+        if result.status == "skipped":
             print(f"::warning file={file_prop}::skipped, {result.error}")
             results.append(result)
             continue
 
-        print(f"converting {escape_data(display)}")
-        try:
-            markdown = convert_file(source, cfg, result)
-        except Exception as exc:  # noqa: BLE001 - one bad file must not stop the run
-            result.status = "failed"
-            result.error = f"{type(exc).__name__}: {exc}"
+        print(f"converting {escape_data(result.source)}")
+        if result.status == "failed":
             print(f"::error file={file_prop}::{escape_data(result.error)}")
             results.append(result)
             continue
 
-        if cfg.compact:
-            markdown = compact_markdown(markdown)
-        if not markdown.strip():
-            result.status = "empty"
-            result.error = "no text extracted"
+        if result.status == "empty":
             print(f"::warning file={file_prop}::no text extracted")
 
-        document = f"{front_matter(source, result)}# {source.name}\n\n{markdown}"
         destination = output_path_for(source, cfg, used_paths)
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(document, encoding="utf-8")
 
         result.output = str(destination)
-        result.markdown_chars = len(document)
-        result.approx_tokens = approx_tokens(document)
         for warning in result.warnings:
             print(f"::warning file={file_prop}::{escape_data(warning)}")
         results.append(result)

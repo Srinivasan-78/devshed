@@ -205,3 +205,45 @@ def test_build_llms_full_txt_unlimited_and_env_config(tmp_path, monkeypatch):
     assert "First file content." in llms_full
     assert "Second file content." in llms_full
     assert "truncated to fit token budget" not in llms_full
+
+
+def test_main_concurrent_conversion_determinism(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "alpha.md").write_text("Alpha MD content.", encoding="utf-8")
+    (tmp_path / "alpha.txt").write_text("Alpha TXT content.", encoding="utf-8")
+    (tmp_path / "beta.txt").write_text("Beta TXT content.", encoding="utf-8")
+    (tmp_path / "gamma.txt").write_text("Gamma TXT content.", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    merged_path = tmp_path / "merged.md"
+
+    orig_convert_file = convert.convert_file
+    delays = {"alpha.md": 0.06, "alpha.txt": 0.04, "beta.txt": 0.02, "gamma.txt": 0.0}
+
+    def delayed_convert(path, cfg, result):
+        time.sleep(delays.get(path.name, 0.0))
+        return orig_convert_file(path, cfg, result)
+
+    monkeypatch.setattr(convert, "convert_file", delayed_convert)
+    monkeypatch.setenv("INPUT_FILES", "alpha.md,alpha.txt,beta.txt,gamma.txt")
+    monkeypatch.setenv("INPUT_OUTPUT_DIR", str(out_dir))
+    monkeypatch.setenv("INPUT_MERGE_INTO", str(merged_path))
+
+    rc = convert.main(["--llms-txt"])
+    assert rc == 0
+
+    manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    sources = [entry["source"] for entry in manifest["files"]]
+    outputs = [Path(entry["output"]).name for entry in manifest["files"]]
+    assert sources == ["alpha.md", "alpha.txt", "beta.txt", "gamma.txt"]
+    assert outputs == ["alpha.md", "alpha-2.md", "beta.md", "gamma.md"]
+
+    merged = merged_path.read_text(encoding="utf-8")
+    positions = [merged.index(name) for name in ("Alpha MD content.", "Alpha TXT content.", "Beta TXT content.", "Gamma TXT content.")]
+    assert positions == sorted(positions)
+
+    llms_txt = (out_dir / "llms.txt").read_text(encoding="utf-8")
+    llms_positions = [llms_txt.index(name) for name in ("alpha.md", "alpha.txt", "beta.txt", "gamma.txt")]
+    assert llms_positions == sorted(llms_positions)
+
