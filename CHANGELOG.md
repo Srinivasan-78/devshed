@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.6.0](https://github.com/Srinivasan-78/devshed/compare/v0.5.2...v0.6.0) (2026-12-17)
+
+
+### Features
+
+* **brainrot:** add local file input and caption style presets ([#191](https://github.com/Srinivasan-78/devshed/issues/191)) ([0c9e4c8](https://github.com/Srinivasan-78/devshed/commit/0c9e4c8afa6a706fa6120972fba7f8cd3100c858))
+* **ci-cost:** add CI Cost Profiler & Auto-Optimizer as 7th DevShed tool ([#183](https://github.com/Srinivasan-78/devshed/issues/183)) ([30dba35](https://github.com/Srinivasan-78/devshed/commit/30dba3521859099b1be2f57a550e50699eaa3821))
+* **ci-cost:** add matrix waste detection, open-pr CLI, and live GitHub repo scanner ([#187](https://github.com/Srinivasan-78/devshed/issues/187)) ([665d3bf](https://github.com/Srinivasan-78/devshed/commit/665d3bf1aab42ef746959b1de07ba5a9e9338022))
+* **doc2md:** add llms.txt bundle generator with token budget ([#186](https://github.com/Srinivasan-78/devshed/issues/186)) ([752d732](https://github.com/Srinivasan-78/devshed/commit/752d732990d4c8c2d983549dc54a48684c46ed32))
+* **minecraft:** add backup archive verification and server.properties validator ([#190](https://github.com/Srinivasan-78/devshed/issues/190)) ([554b9ef](https://github.com/Srinivasan-78/devshed/commit/554b9ef2b952aba811016e704b9f6ab5483a187c))
+* **multicloud:** add resource TTL auto-expiry and complete Azure/Oracle Terraform modules ([#189](https://github.com/Srinivasan-78/devshed/issues/189)) ([7cba038](https://github.com/Srinivasan-78/devshed/commit/7cba038a45994e560dee85acb513803b4a915122))
+* **pdf-tools:** add client-side watermark, redaction box, and Doc2MD handoff ([#188](https://github.com/Srinivasan-78/devshed/issues/188)) ([4dbd6cf](https://github.com/Srinivasan-78/devshed/commit/4dbd6cf832c9b781b4604d8865c42712bdb0bbde))
+* **rust:** add Cargo workspace with Rust CLIs for ci-cost, doc2md, selfheal, and mc-gitops ([#193](https://github.com/Srinivasan-78/devshed/issues/193)) ([aaab905](https://github.com/Srinivasan-78/devshed/commit/aaab9050ab98f7134ce471e106dafde61e237f72))
+* **self-healing:** add live log fetch, SRE metrics KPIs, and rich alert payload ([#185](https://github.com/Srinivasan-78/devshed/issues/185)) ([8bef2f5](https://github.com/Srinivasan-78/devshed/commit/8bef2f5216e44f0fc151f49df156932379685da9))
+* **site:** add Ctrl+K command palette and workspace navigation ([#192](https://github.com/Srinivasan-78/devshed/issues/192)) ([f6aafee](https://github.com/Srinivasan-78/devshed/commit/f6aafeeb6db65ba0b22adb6a8f19611fb7dfe4dc))
+
 ## [0.5.2](https://github.com/Srinivasan-78/devshed/compare/v0.5.1...v0.5.2) (2026-12-16)
 
 
