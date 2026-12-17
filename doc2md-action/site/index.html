@@ -59,10 +59,10 @@
     </div>
 
     <div class="url-import ds-card">
-      <label class="url-label" for="remote-url">Or paste a public GitHub repo (<code>owner/repo</code>) or raw file URL</label>
+      <label class="url-label" for="remote-url">Import URL — paste any webpage URL, GitHub repo (<code>owner/repo</code>), or raw file URL</label>
       <div class="url-row">
-        <input id="remote-url" type="text" placeholder="owner/repo or https://raw.githubusercontent.com/.../README.md" aria-label="GitHub repository or raw file URL">
-        <button id="fetch-url" class="ds-btn ds-btn-primary" type="button">Fetch &amp; Convert</button>
+        <input id="remote-url" type="text" placeholder="https://example.com/docs, owner/repo, or raw file URL" aria-label="Import URL, GitHub repository, or raw file URL">
+        <button id="fetch-url" class="ds-btn ds-btn-primary" type="button">Import URL</button>
       </div>
     </div>
 
@@ -105,6 +105,7 @@
       <button id="copy-xml" class="ds-btn" type="button">Copy as XML (&lt;documents&gt;)</button>
       <button id="download-zip" class="ds-btn" type="button">Download .zip</button>
       <button id="download-llms" class="ds-btn" type="button">Download llms.txt</button>
+      <button id="download-jsonl" class="ds-btn" type="button">Download RAG Chunks (.jsonl)</button>
       <button id="download-merged" class="ds-btn" type="button">Download context.md</button>
       <button id="clear" class="ds-btn" type="button">Clear</button>
     </div>

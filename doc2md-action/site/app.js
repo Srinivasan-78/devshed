@@ -19,9 +19,9 @@ const CONCURRENCY = 4;
 const OCR_WORKERS = Math.max(1, Math.min(3, CONCURRENCY - 1));
 
 const MODEL_CONTEXTS = [
-  { name: "GPT-4o", limit: 128_000, label: "128k" },
-  { name: "Claude", limit: 200_000, label: "200k" },
-  { name: "Gemini", limit: 1_000_000, label: "1M" },
+  { name: "GPT-4o", limit: 128_000, label: "128k", costPer1M: 2.50 },
+  { name: "Claude", limit: 200_000, label: "200k", costPer1M: 3.00 },
+  { name: "Gemini", limit: 1_000_000, label: "1M", costPer1M: 1.25 },
 ];
 
 const state = { results: [], busy: false };
@@ -794,20 +794,29 @@ function draw() {
   renderContextMeter(tokens);
 }
 
+function formatUsdCost(tokens, costPer1M) {
+  if (!tokens || tokens <= 0) return "$0.00";
+  const cost = (tokens / 1_000_000) * costPer1M;
+  if (cost < 0.0001) return "<$0.0001";
+  if (cost < 0.01) return `$${cost.toFixed(4)}`;
+  return `$${cost.toFixed(2)}`;
+}
+
 function renderContextMeter(tokens) {
   if (!contextMeter) return;
   if (state.results.length === 0) {
     contextMeter.replaceChildren();
     return;
   }
-  const badges = MODEL_CONTEXTS.map(({ name, limit, label }) => {
+  const badges = MODEL_CONTEXTS.map(({ name, limit, label, costPer1M }) => {
     const pct = (tokens / limit) * 100;
     const status = pct > 100 ? "Over" : pct > 80 ? "Tight" : "Fits";
     const cls = pct > 100 ? "fit-over" : pct > 80 ? "fit-tight" : "fit-ok";
     const badge = document.createElement("span");
     badge.className = `fit-badge ${cls}`;
     const pctText = pct < 0.1 && tokens > 0 ? "<0.1%" : `${pct.toFixed(1)}%`;
-    badge.textContent = `${name} (${label}): ${pctText} — ${status}`;
+    const costText = formatUsdCost(tokens, costPer1M);
+    badge.textContent = `${name} (${label}): ${pctText} — ${status} · ~${costText}`;
     return badge;
   });
   contextMeter.replaceChildren(...badges);
@@ -1182,6 +1191,61 @@ document.getElementById("download-llms").addEventListener("click", async () => {
   saveBlob("llms.txt", new Blob([text], { type: "text/plain;charset=utf-8" }));
 });
 
+function splitIntoRagChunks(markdown, targetChars = 2000, overlapChars = 200) {
+  const cleaned = (markdown || "").trim();
+  if (!cleaned) return [];
+  if (cleaned.length <= targetChars) return [cleaned];
+
+  const chunks = [];
+  let start = 0;
+  while (start < cleaned.length) {
+    let end = Math.min(cleaned.length, start + targetChars);
+    if (end < cleaned.length) {
+      const slice = cleaned.slice(start, end);
+      const breakIdx = Math.max(slice.lastIndexOf("\n\n"), slice.lastIndexOf("\n"), slice.lastIndexOf(" "));
+      if (breakIdx > Math.floor(targetChars * 0.5)) {
+        end = start + breakIdx;
+      }
+    }
+    const chunk = cleaned.slice(start, end).trim();
+    if (chunk) chunks.push(chunk);
+    if (end >= cleaned.length) break;
+    const nextStart = end - overlapChars;
+    start = nextStart > start ? nextStart : end;
+  }
+  return chunks;
+}
+
+const downloadJsonlBtn = document.getElementById("download-jsonl");
+if (downloadJsonlBtn) {
+  downloadJsonlBtn.addEventListener("click", async () => {
+    const converted = state.results.filter((r) => r.status === "converted" && r.blob);
+    if (!converted.length) return;
+    const lines = [];
+    for (const result of converted) {
+      const md = await result.blob.text();
+      const chunks = splitIntoRagChunks(md, 2000, 200);
+      chunks.forEach((text, chunkIndex) => {
+        lines.push(
+          JSON.stringify({
+            id: `${result.source}#chunk-${chunkIndex}`,
+            source: result.source,
+            chunk_index: chunkIndex,
+            tokens: Math.max(1, Math.ceil(text.length / 4)),
+            text,
+          })
+        );
+      });
+    }
+    if (lines.length) {
+      saveBlob(
+        "rag-chunks.jsonl",
+        new Blob([`${lines.join("\n")}\n`], { type: "application/x-ndjson;charset=utf-8" })
+      );
+    }
+  });
+}
+
 document.getElementById("download-merged").addEventListener("click", async () => {
   const parts = [];
   for (const result of state.results) {
@@ -1304,8 +1368,12 @@ function parseGitHubRepoSpec(raw) {
   return null;
 }
 
-function inferFilenameFromUrl(url) {
-  const last = url.pathname.split("/").filter(Boolean).pop() || "remote.md";
+function inferFilenameFromUrl(url, contentType = "", text = "") {
+  const last = url.pathname.split("/").filter(Boolean).pop() || "remote";
+  const looksHtml = /text\/html|application\/xhtml/i.test(contentType) || /^\s*<!doctype\s+html|^\s*<html/i.test(text);
+  if (looksHtml && !/\.(html?|xhtml)$/i.test(last)) {
+    return `${last.replace(/\.[^.]+$/, "") || "remote"}.html`;
+  }
   if (/\.[a-z0-9]+$/i.test(last)) return last;
   return `${last}.md`;
 }
@@ -1366,11 +1434,36 @@ async function fetchRemoteUrl(raw) {
     throw new Error("only http: and https: URLs are supported");
   }
 
-  setStatus(`fetching ${parsed.hostname}…`);
-  const res = await fetch(parsed.href);
-  if (!res.ok) throw new Error(`remote server returned ${res.status}`);
-  const text = await res.text();
-  const name = inferFilenameFromUrl(parsed);
+  setStatus(`fetching ${parsed.hostname} via edge worker…`);
+  let text = "";
+  let contentType = "";
+  let fetchedViaEdge = false;
+  try {
+    const edgeRes = await fetch(`/devshed/api/fetch-url?url=${encodeURIComponent(parsed.href)}`);
+    if (edgeRes.ok) {
+      contentType = edgeRes.headers.get("content-type") || "";
+      if (/application\/json/i.test(contentType)) {
+        const data = await edgeRes.json();
+        text = data.markdown ?? data.content ?? data.html ?? data.text ?? JSON.stringify(data);
+        contentType = data.contentType || (data.html ? "text/html" : "text/plain");
+      } else {
+        text = await edgeRes.text();
+      }
+      fetchedViaEdge = true;
+    }
+  } catch {
+    // Edge worker unavailable locally or blocked; fall back to direct fetch.
+  }
+
+  if (!fetchedViaEdge) {
+    setStatus(`fetching ${parsed.hostname} directly…`);
+    const res = await fetch(parsed.href);
+    if (!res.ok) throw new Error(`remote server returned ${res.status}`);
+    contentType = res.headers.get("content-type") || "";
+    text = await res.text();
+  }
+
+  const name = inferFilenameFromUrl(parsed, contentType, text);
   return [makeVirtualFile(text, name)];
 }
 
