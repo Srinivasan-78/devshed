@@ -51,6 +51,7 @@ const TOOLS = [
   { id:'img-to-pdf', num:'13 // Images',     name:'Images to PDF',    desc:'Combine PNG, JPG, or WebP images into a PDF', multi:true, accept:'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp' },
   { id:'signature',  num:'14 // Sign',       name:'Signature & Stamp', desc:'Draw a signature or text stamp and place it on any page', multi:false },
   { id:'metadata',   num:'15 // Privacy',    name:'Metadata & Scrub', desc:'Inspect PDF metadata and scrub hidden fields before downloading', multi:false },
+  { id:'seal',       num:'16 // Seal',       name:'Tamper Seal & Verify', desc:'Stamp a zero-upload SHA-256 cryptographic seal or verify an existing PDF seal', multi:false },
 ];
 
 let state = {};
@@ -203,6 +204,7 @@ async function enterWorkspace(){
   $('editorCanvasWrap').classList.add('hidden');
   if ($('signaturePanel')) $('signaturePanel').classList.add('hidden');
   if ($('metadataPanel')) $('metadataPanel').classList.add('hidden');
+  if ($('sealPanel')) $('sealPanel').classList.add('hidden');
   const editorCanvas = $('editorCanvas');
   editorCanvas.classList.remove('redact-mode');
   editorCanvas.onclick = null;
@@ -221,6 +223,12 @@ async function enterWorkspace(){
 
   if (state.tool.id === 'metadata'){
     renderMetadataPanel();
+    return;
+  }
+
+  if (state.tool.id === 'seal'){
+    $('processBtn').textContent = 'Stamp Seal & Download';
+    renderSealPanel();
     return;
   }
 
@@ -505,7 +513,15 @@ async function enterWorkspace(){
       openRedactEditor(state.activeRedactPos);
     });
 
-    toolbar.append(hint, undoBtn, clearBtn, fX.wrap, fY.wrap, fW.wrap, fH.wrap, addBoxBtn);
+    const scanPiiBtn = document.createElement('button');
+    scanPiiBtn.type = 'button';
+    scanPiiBtn.id = 'scanPiiBtn';
+    scanPiiBtn.className = 'btn secondary small';
+    scanPiiBtn.textContent = 'Scan Page for PII & Secrets';
+    scanPiiBtn.setAttribute('aria-label', 'Scan current page text for PII and secrets and add redaction boxes');
+    scanPiiBtn.addEventListener('click', () => scanPageForPiiAndSecrets());
+
+    toolbar.append(hint, scanPiiBtn, undoBtn, clearBtn, fX.wrap, fY.wrap, fW.wrap, fH.wrap, addBoxBtn);
   }
   if (state.tool.id === 'signature'){
     $('signaturePanel').classList.remove('hidden');
@@ -1314,6 +1330,144 @@ function renderMetadataPanel() {
   });
 }
 
+// --- Zero-Upload Cryptographic PDF Tamper Seal & Verifier ---
+const SEAL_PREFIX = 'DevShed-Seal:';
+const SEAL_REGEX = /DevShed-Seal:\s*sha256:([0-9a-f]{64})/i;
+
+function extractEmbeddedSeal(pdfDoc) {
+  if (!pdfDoc) return null;
+  const subject = pdfDoc.getSubject() || '';
+  const kw = pdfDoc.getKeywords() || '';
+  const match = subject.match(SEAL_REGEX) || kw.match(SEAL_REGEX);
+  return match ? match[1].toLowerCase() : null;
+}
+
+async function computePdfCanonicalFingerprint(bytes) {
+  if (typeof pdfjsLib === 'undefined') {
+    throw new Error('PDF.js library failed to load. Please reload the page.');
+  }
+  if (!crypto || !crypto.subtle) {
+    throw new Error('Web Crypto API (crypto.subtle) is unavailable in this browser context.');
+  }
+  const pjsDoc = await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+  try {
+    const pageCount = pjsDoc.numPages;
+    const dims = [];
+    const textPages = [];
+    for (let i = 1; i <= pageCount; i++) {
+      const page = await pjsDoc.getPage(i);
+      const vp = page.getViewport({ scale: 1, rotation: page.rotate });
+      dims.push(`${Math.round(vp.width * 100) / 100}x${Math.round(vp.height * 100) / 100}`);
+      const tc = await page.getTextContent();
+      const pageText = (tc.items || []).map(it => it.str || '').join(' ').replace(/\s+/g, ' ').trim();
+      textPages.push(pageText);
+    }
+    const canonical = JSON.stringify({
+      v: 1,
+      pages: pageCount,
+      dims,
+      text: textPages,
+    });
+    const encoded = new TextEncoder().encode(canonical);
+    const digestBuf = await crypto.subtle.digest('SHA-256', encoded);
+    const hashHex = Array.from(new Uint8Array(digestBuf))
+      .map(b => b.toString(16).padStart(2, '0'))
+      .join('');
+    return { hashHex, pageCount, dims };
+  } finally {
+    await pjsDoc.destroy();
+  }
+}
+
+function renderSealPanel() {
+  const panel = $('sealPanel');
+  if (!panel || !state.pdfDoc) return;
+  panel.classList.remove('hidden');
+  panel.innerHTML = '';
+
+  const pageCount = state.pdfDoc.getPageCount();
+  const embeddedHash = extractEmbeddedSeal(state.pdfDoc);
+
+  const header = document.createElement('div');
+  header.className = 'meta-header';
+
+  const infoBadge = document.createElement('span');
+  infoBadge.className = 'meta-badge';
+  infoBadge.id = 'sealStatusBadge';
+  infoBadge.textContent = embeddedHash
+    ? `Pages: ${pageCount} | Embedded Seal: sha256:${embeddedHash.slice(0, 16)}…`
+    : `Pages: ${pageCount} | Embedded Seal: None`;
+
+  const verifyBtn = document.createElement('button');
+  verifyBtn.type = 'button';
+  verifyBtn.id = 'verifySealBtn';
+  verifyBtn.className = 'btn secondary small';
+  verifyBtn.textContent = 'Verify Seal';
+  verifyBtn.setAttribute('aria-label', 'Verify cryptographic DevShed-Seal against PDF content');
+
+  header.append(infoBadge, verifyBtn);
+  panel.appendChild(header);
+
+  const desc = document.createElement('p');
+  desc.className = 'status';
+  desc.style.marginTop = '0';
+  desc.textContent = 'Computes a local SHA-256 canonical fingerprint (page count + page dimensions + text digest) and embeds DevShed-Seal into PDF Subject & Keywords metadata.';
+  panel.appendChild(desc);
+
+  const resultBox = document.createElement('div');
+  resultBox.id = 'sealVerifyResult';
+  resultBox.className = 'seal-result hidden';
+  resultBox.setAttribute('role', 'status');
+  resultBox.setAttribute('aria-live', 'polite');
+  panel.appendChild(resultBox);
+
+  verifyBtn.addEventListener('click', async () => {
+    verifyBtn.disabled = true;
+    resultBox.className = 'seal-result';
+    resultBox.textContent = 'Computing SHA-256 canonical fingerprint…';
+    try {
+      const bytes = await getPdfBytesForRender();
+      const { hashHex } = await computePdfCanonicalFingerprint(bytes);
+      const currentEmbedded = extractEmbeddedSeal(state.pdfDoc);
+      if (!currentEmbedded) {
+        resultBox.className = 'seal-result seal-none';
+        resultBox.textContent = `UNSEALED — No DevShed-Seal found in metadata. Current fingerprint: sha256:${hashHex}`;
+      } else if (currentEmbedded === hashHex) {
+        resultBox.className = 'seal-result seal-valid';
+        resultBox.textContent = `VALID SEAL — Document integrity verified. sha256:${hashHex}`;
+      } else {
+        resultBox.className = 'seal-result seal-invalid';
+        resultBox.textContent = `TAMPERED / MISMATCH — Embedded sha256:${currentEmbedded} does NOT match computed sha256:${hashHex}`;
+      }
+    } catch (err) {
+      resultBox.className = 'seal-result seal-invalid';
+      resultBox.textContent = 'Verification error: ' + err.message;
+    } finally {
+      verifyBtn.disabled = false;
+    }
+  });
+}
+
+async function doSeal() {
+  const bytes = await getPdfBytesForRender();
+  const { hashHex } = await computePdfCanonicalFingerprint(bytes);
+  const sealTag = `${SEAL_PREFIX} sha256:${hashHex}`;
+
+  const out = await cloneDocForOrder(state.pageOrder);
+  const existingSubject = (out.getSubject() || '').replace(new RegExp(SEAL_REGEX.source, 'gi'), '').replace(/\s*\|\s*$/, '').trim();
+  out.setSubject(existingSubject ? `${existingSubject} | ${sealTag}` : sealTag);
+
+  const rawKw = out.getKeywords() || '';
+  const kwList = rawKw
+    .split(/[,\s]+/)
+    .map(k => k.trim())
+    .filter(k => k && !/^DevShed-Seal:/i.test(k) && !/^sha256:[0-9a-f]{64}$/i.test(k));
+  kwList.push(sealTag);
+  out.setKeywords(kwList);
+
+  return out.save();
+}
+
 // ---------- Process ----------
 $('processBtn').addEventListener('click', async ()=>{
   if (state.tool.id === 'merge' && state.files.length < 2){
@@ -1342,6 +1496,7 @@ $('processBtn').addEventListener('click', async ()=>{
       case 'img-to-pdf': { outBytes = await doImagesToPdf(); filename='images.pdf'; break; }
       case 'signature': { outBytes = await doSignature(); filename='signed.pdf'; break; }
       case 'metadata': { outBytes = await doMetadata(); filename='scrubbed.pdf'; break; }
+      case 'seal': { outBytes = await doSeal(); filename='sealed.pdf'; break; }
       case 'edit': {
         if (!getBackendUrl()) {
           $('workspaceStatus').textContent = 'Edit Text needs a backend URL configured (click "Set Backend URL").';
@@ -1565,6 +1720,94 @@ async function doWatermark(){
     });
   });
   return out.save();
+}
+
+// --- Smart PII & Secret Auto-Redactor ---
+const PII_PATTERNS = [
+  { label: 'Email',       regex: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g },
+  { label: 'Phone',       regex: /(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/g },
+  { label: 'SSN',         regex: /\b\d{3}-\d{2}-\d{4}\b/g },
+  { label: 'Credit Card', regex: /\b(?:\d{4}[-\s]?){3}\d{4}\b/g },
+  { label: 'AWS Key',     regex: /\bAKIA[0-9A-Z]{16}\b/g },
+  { label: 'JWT',         regex: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g },
+];
+
+async function scanPageForPiiAndSecrets() {
+  if (typeof pdfjsLib === 'undefined') {
+    $('workspaceStatus').textContent = 'PDF.js library failed to load.';
+    return;
+  }
+  if (!state.pageOrder.length) return;
+  if (state.activeRedactPos === null) {
+    await openRedactEditor(0);
+  }
+  const pos = state.activeRedactPos;
+  if (pos === null) return;
+  const origIdx = state.pageOrder[pos];
+  const scale = 1.4;
+  $('workspaceStatus').textContent = `Scanning page ${pos + 1} for PII & secrets…`;
+
+  try {
+    const bytes = await getPdfBytesForRender();
+    const pjsDoc = await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+    try {
+      const pjsPage = await pjsDoc.getPage(origIdx + 1);
+      const viewport = pjsPage.getViewport({ scale, rotation: pjsPage.rotate });
+      const textContent = await pjsPage.getTextContent();
+
+      if (!state.redactions[origIdx]) state.redactions[origIdx] = [];
+      const existing = state.redactions[origIdx];
+      const counts = {};
+      let added = 0;
+
+      for (const item of (textContent.items || [])) {
+        const str = item.str;
+        if (!str || !item.transform) continue;
+
+        const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+        const fontHeight = Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || ((item.height || 12) * scale);
+        const itemWidth = (item.width || 0) * scale;
+        const strLen = str.length || 1;
+
+        for (const { label, regex } of PII_PATTERNS) {
+          regex.lastIndex = 0;
+          let match;
+          while ((match = regex.exec(str)) !== null) {
+            const startFrac = match.index / strLen;
+            const matchFrac = match[0].length / strLen;
+            const rx = Math.max(0, tx[4] + itemWidth * startFrac - 2);
+            const rw = Math.max(12, itemWidth * matchFrac + 4);
+            const rh = Math.max(10, fontHeight * 1.15);
+            const ry = Math.max(0, tx[5] - fontHeight * 0.9);
+
+            const isDup = existing.some(b =>
+              Math.abs(b.x - rx) < 4 && Math.abs(b.y - ry) < 4 &&
+              Math.abs(b.width - rw) < 6 && Math.abs(b.height - rh) < 6
+            );
+            if (!isDup) {
+              existing.push({ x: rx, y: ry, width: rw, height: rh, scale });
+              added++;
+            }
+            counts[label] = (counts[label] || 0) + 1;
+          }
+        }
+      }
+
+      await openRedactEditor(pos);
+      const summary = Object.entries(counts).map(([k, v]) => `${k}: ${v}`).join(', ');
+      if (added > 0) {
+        $('workspaceStatus').textContent = `Page ${pos + 1}: auto-added ${added} redaction box${added === 1 ? '' : 'es'} (${summary}). Click Process to apply.`;
+      } else if (summary) {
+        $('workspaceStatus').textContent = `Page ${pos + 1}: detected (${summary}) already boxed.`;
+      } else {
+        $('workspaceStatus').textContent = `Page ${pos + 1}: no PII or secrets detected.`;
+      }
+    } finally {
+      await pjsDoc.destroy();
+    }
+  } catch (err) {
+    $('workspaceStatus').textContent = 'PII scan error: ' + err.message;
+  }
 }
 
 async function doRedact(){
