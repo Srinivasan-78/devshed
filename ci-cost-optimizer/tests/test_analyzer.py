@@ -140,3 +140,48 @@ jobs:
     assert "multi-OS matrix" in lint_finding.description
     assert "fail-fast: false" in lint_finding.description
     assert lint_finding.estimated_monthly_dollars_saved > 0
+
+
+def test_analyze_detects_unpinned_and_stale_actions(tmp_path: Path) -> None:
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    wf = wf_dir / "actions.yml"
+    wf.write_text(
+        """
+name: Action Pinning
+on:
+  push:
+    paths-ignore: ["**.md"]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v2
+      - uses: actions/setup-node@v2
+        with:
+          node-version: "20"
+          cache: npm
+      - uses: some-org/custom-action@v3
+      - uses: third-party/tool@main
+      - uses: some-org/pinned-action@0123456789abcdef0123456789abcdef01234567
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/local
+""",
+        encoding="utf-8",
+    )
+
+    findings = analyze_workflow_file(wf, tmp_path)
+    unpinned = [f for f in findings if f.rule_id == RuleId.UNPINNED_ACTION]
+    titles = " | ".join(f.title for f in unpinned)
+    assert len(unpinned) == 4
+    assert "actions/checkout@v2" in titles
+    assert "actions/setup-node@v2" in titles
+    assert "some-org/custom-action@v3" in titles
+    assert "third-party/tool@main" in titles
+    assert "pinned-action" not in titles
+    assert "actions/checkout@v4" not in titles
+    assert "./.github/actions/local" not in titles

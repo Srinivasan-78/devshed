@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from ci_cost_optimizer.profiler import profile_from_runs_data
+from typing import Any
+
+from ci_cost_optimizer import profiler
+from ci_cost_optimizer.profiler import fetch_github_runs, profile_from_runs_data
 
 
 def test_profile_from_runs_data_computes_spend_and_cancelled_waste() -> None:
@@ -33,3 +36,50 @@ def test_profile_from_runs_data_computes_spend_and_cancelled_waste() -> None:
     assert summary.wasted_superseded_usd == 0.40
     assert len(summary.workflows) == 1
     assert summary.workflows[0].cancelled_runs == 1
+
+
+def test_fetch_github_runs_concurrent_pages_preserves_order(monkeypatch: Any) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    pages_called: list[int] = []
+
+    def fake_fetch_page(
+        repo: str,
+        since: str,
+        page: int,
+        token: str | None,
+        opener: Any = None,
+    ) -> dict[str, Any]:
+        pages_called.append(page)
+        count = 100 if page < 3 else 25
+        return {
+            "total_count": 225,
+            "workflow_runs": [{"id": page * 1000 + i} for i in range(count)],
+        }
+
+    monkeypatch.setattr(profiler, "_fetch_runs_page", fake_fetch_page)
+    runs = fetch_github_runs("acme/app", days=30, max_pages=5)
+    assert len(runs) == 225
+    assert runs[0]["id"] == 1000
+    assert runs[100]["id"] == 2000
+    assert runs[200]["id"] == 3000
+    assert sorted(pages_called) == [1, 2, 3]
+
+
+def test_fetch_github_runs_stops_early_when_first_page_incomplete(monkeypatch: Any) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    pages_called: list[int] = []
+
+    def fake_fetch_page(
+        repo: str,
+        since: str,
+        page: int,
+        token: str | None,
+        opener: Any = None,
+    ) -> dict[str, Any]:
+        pages_called.append(page)
+        return {"total_count": 10, "workflow_runs": [{"id": i} for i in range(10)]}
+
+    monkeypatch.setattr(profiler, "_fetch_runs_page", fake_fetch_page)
+    runs = fetch_github_runs("acme/app", days=30, max_pages=3)
+    assert len(runs) == 10
+    assert pages_called == [1]
