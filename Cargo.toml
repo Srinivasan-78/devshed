@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = [
+  "ci-cost-optimizer/rust",
+  "doc2md-action/rust",
+  "minecraft-server-gitops/rust",
+  "self-healing-deployment/rust",
+]

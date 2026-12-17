@@ -67,3 +67,21 @@ jobs:
             minecraft-server-gitops/scripts/runtime/*.sh \
             multicloud-free-tier/api/bin/*.sh \
             self-healing-deployment/scripts/*.sh
+
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run Cargo tests
+        run: cargo test --workspace
