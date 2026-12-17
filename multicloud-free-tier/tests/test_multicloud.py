@@ -361,6 +361,34 @@ def test_crypto_and_pricing():
     assert unknown_est["monthly_usd_if_paid"] == 0.0
 
 
+def test_pricing_carbon_and_egress_metadata():
+    from app.pricing import (
+        EGRESS_FREE_GB,
+        EGRESS_RATE_PER_GB,
+        REGION_CARBON_GCO2_KWH,
+        clear_cache,
+        estimate,
+    )
+
+    clear_cache()
+    aws_est = estimate("aws", "compute")
+    assert aws_est["carbon_gco2_kwh"] == REGION_CARBON_GCO2_KWH["us-east-1"]
+    assert aws_est["free_egress_gb"] == EGRESS_FREE_GB["aws"] == 100
+    assert aws_est["egress_rate_per_gb"] == EGRESS_RATE_PER_GB["aws"]
+
+    gcp_est = estimate("gcp", "compute")
+    assert gcp_est["carbon_gco2_kwh"] == REGION_CARBON_GCO2_KWH["us-west1"]
+    assert gcp_est["free_egress_gb"] == EGRESS_FREE_GB["gcp"] == 1
+
+    eu_est = estimate("aws", "compute", region="eu-north-1")
+    assert eu_est["carbon_gco2_kwh"] == REGION_CARBON_GCO2_KWH["eu-north-1"]
+
+    unknown_est = estimate("unknown", "compute")
+    assert unknown_est["carbon_gco2_kwh"] is None
+    assert unknown_est["free_egress_gb"] == 0
+    clear_cache()
+
+
 def test_bin_db_cli(monkeypatch, tmp_path):
     bin_db = pytest.importorskip("bin.db")
 
