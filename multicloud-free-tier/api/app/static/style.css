@@ -65,13 +65,42 @@ button {
 }
 button.secondary { background: var(--panel); border: 1px solid var(--line); }
 button.danger { background: var(--red); padding: 6px 10px; }
+button.danger:disabled { opacity: 0.45; cursor: not-allowed; }
 button.link { background: none; border: none; color: var(--link); padding: 0; }
+button.small { padding: 5px 9px; font-size: 12px; }
 
 table { width: 100%; font-size: 13px; border-collapse: collapse; }
 th, td { text-align: left; padding: 6px; border-bottom: 1px solid var(--line-soft); }
 th { border-bottom: 1px solid var(--line); }
 
 .resources { margin-top: 4px; }
+.quota-bar-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+}
+.quota-meta { flex: 1 1 220px; min-width: 0; }
+.quota-track {
+  height: 8px;
+  margin-top: 6px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.quota-fill {
+  height: 100%;
+  background: var(--green);
+  transition: width 0.2s ease;
+}
+.quota-fill.quota-full { background: #d29922; }
 .resource {
   display: flex;
   justify-content: space-between;

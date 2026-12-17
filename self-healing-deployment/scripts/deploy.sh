@@ -14,33 +14,69 @@ CONTAINER_PORT="${CONTAINER_PORT:-8080}"
 HEALTH_ENDPOINT="${HEALTH_ENDPOINT:-/health}"
 [[ "$HEALTH_ENDPOINT" == /* ]] || HEALTH_ENDPOINT="/$HEALTH_ENDPOINT"
 LOG_PATH="${LOG_PATH:-$ROOT_DIR/deployment_log/deployments.json}"
+USE_RUST="${USE_RUST:-0}"
+
+SELFHEAL_BIN=""
+if [[ "$USE_RUST" == "1" ]]; then
+  for candidate in \
+    "${SELFHEAL_RS_BIN:-}" \
+    "$(command -v selfheal-rs 2>/dev/null || true)" \
+    "$ROOT_DIR/rust/target/release/selfheal-rs" \
+    "$ROOT_DIR/../target/release/selfheal-rs"; do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+      SELFHEAL_BIN="$candidate"
+      break
+    fi
+  done
+  if [[ -n "$SELFHEAL_BIN" ]]; then
+    echo "Using Rust fast path: $SELFHEAL_BIN"
+  else
+    echo "USE_RUST=1 set, but selfheal-rs binary not found; falling back to Python." >&2
+  fi
+fi
+
+run_log_event() {
+  if [[ -n "$SELFHEAL_BIN" ]]; then
+    "$SELFHEAL_BIN" log-event "$@"
+  else
+    python3 "$ROOT_DIR/scripts/log_event.py" "$@"
+  fi
+}
+
+run_validate() {
+  if [[ -n "$SELFHEAL_BIN" ]]; then
+    "$SELFHEAL_BIN" validate "$@"
+  else
+    python3 "$ROOT_DIR/healthcheck/validate.py" "$@"
+  fi
+}
 
 restore_previous_container() {
   local failure_reason="$1"
   docker rm -f "$APP_NAME-active" 2>/dev/null || true
   if docker ps -aq --filter "name=^/${APP_NAME}-previous$" | grep -q .; then
     if docker rename "$APP_NAME-previous" "$APP_NAME-active" && docker start "$APP_NAME-active" >/dev/null; then
-      python3 "$ROOT_DIR/scripts/log_event.py" --status rollback --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "$failure_reason" || true
+      run_log_event --status rollback --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "$failure_reason" || true
       echo "Rollback restored successfully."
     else
       echo "Rollback failed while restoring $APP_NAME-previous!" >&2
-      python3 "$ROOT_DIR/scripts/log_event.py" --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "${failure_reason}; rollback_restore_failed" || true
+      run_log_event --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "${failure_reason}; rollback_restore_failed" || true
     fi
   else
-    python3 "$ROOT_DIR/scripts/log_event.py" --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "${failure_reason}; no last-known-good" || true
+    run_log_event --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "${failure_reason}; no last-known-good" || true
     echo "No last-known-good container to restore."
   fi
 }
 
 # Any docker command that aborts the script (set -e) still leaves a log entry.
-trap 'python3 "$ROOT_DIR/scripts/log_event.py" --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "script_error: $BASH_COMMAND"' ERR
+trap 'run_log_event --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "script_error: $BASH_COMMAND"' ERR
 
 echo "=== Deploying $APP_NAME:$TARGET_VERSION ==="
 
 # 1. Build new image
 if ! docker build -t "$IMAGE_NAME:$TARGET_VERSION" "$ROOT_DIR/app"; then
   echo "Image build failed. Current deployment left untouched."
-  python3 "$ROOT_DIR/scripts/log_event.py" --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "docker_build_failed" || true
+  run_log_event --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "docker_build_failed" || true
   exit 1
 fi
 
@@ -50,13 +86,13 @@ if docker ps -aq --filter "name=^/${APP_NAME}-active$" | grep -q .; then
   echo "Demoting current active container to previous..."
   if ! docker stop "$APP_NAME-active" >/dev/null; then
     echo "Failed to stop active container." >&2
-    python3 "$ROOT_DIR/scripts/log_event.py" --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "demote_stop_failed" || true
+    run_log_event --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "demote_stop_failed" || true
     exit 1
   fi
   if ! docker rename "$APP_NAME-active" "$APP_NAME-previous"; then
     echo "Failed to rename active container to previous; restarting active container..." >&2
     docker start "$APP_NAME-active" >/dev/null || true
-    python3 "$ROOT_DIR/scripts/log_event.py" --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "demote_rename_failed" || true
+    run_log_event --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "demote_rename_failed" || true
     exit 1
   fi
 fi
@@ -74,12 +110,12 @@ fi
 
 # 4. Health check validation gate
 echo "Validating health check at http://localhost:$HOST_PORT$HEALTH_ENDPOINT..."
-if python3 "$ROOT_DIR/healthcheck/validate.py" \
+if run_validate \
   --url "http://localhost:$HOST_PORT$HEALTH_ENDPOINT" \
   --retries 5 --delay 2 --timeout 3 --backoff 1.5 --max-response-ms 1500; then
   echo "Health check succeeded. Discarding previous container."
   docker rm -f "$APP_NAME-previous" 2>/dev/null || true
-  python3 "$ROOT_DIR/scripts/log_event.py" --status success --version "$TARGET_VERSION" --log-path "$LOG_PATH"
+  run_log_event --status success --version "$TARGET_VERSION" --log-path "$LOG_PATH"
   echo "=== Deployment succeeded: $TARGET_VERSION ==="
 else
   echo "Health check failed! Rolling back to last-known-good..."

@@ -109,10 +109,114 @@
   .visually-hidden:focus-visible + label,
   .ds-btn:focus-visible,
   .ds-input:focus-visible,
+  .filter-pill:focus-visible,
+  .spark-point-hit:focus-visible,
   .toggle-label input[type="checkbox"]:focus-visible {
     outline: 2px solid var(--c-accent, #2563eb);
     outline-offset: 2px;
   }
+  .sparkline-wrap {
+    position: relative;
+    margin-top: 1rem;
+    padding: 0.75rem 0.9rem;
+    background: var(--c-panel-2);
+    border: 1px solid var(--c-rule);
+    border-radius: var(--ds-radius-sm);
+  }
+  .sparkline-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+  }
+  .sparkline-title {
+    font-size: 0.78rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--c-mute);
+  }
+  .sparkline-legend {
+    display: flex;
+    gap: 0.85rem;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--c-mute);
+  }
+  .legend-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-right: 0.3rem;
+    vertical-align: middle;
+  }
+  .sparkline-svg {
+    width: 100%;
+    height: 150px;
+    display: block;
+    overflow: visible;
+  }
+  .sparkline-empty {
+    font-size: 0.85rem;
+    color: var(--c-mute);
+    padding: 1.25rem 0;
+    text-align: center;
+  }
+  .sparkline-tooltip {
+    position: absolute;
+    z-index: 20;
+    pointer-events: none;
+    background: var(--c-panel, #111827);
+    border: 1px solid var(--c-rule);
+    border-radius: var(--ds-radius-sm);
+    padding: 0.45rem 0.65rem;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    line-height: 1.4;
+    color: var(--c-body);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    white-space: nowrap;
+    display: none;
+  }
+  .timeline-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+  .timeline-head h2 { margin: 0; }
+  .filter-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .filter-pill {
+    appearance: none;
+    border: 1px solid var(--c-rule);
+    background: var(--c-panel-2);
+    color: var(--c-mute);
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    font-weight: 500;
+    padding: 0.3rem 0.7rem;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  .filter-pill:hover {
+    color: var(--c-body);
+    border-color: var(--c-body);
+  }
+  .filter-pill.active {
+    background: var(--c-signal, #2563eb);
+    color: #fff;
+    border-color: var(--c-signal, #2563eb);
+  }
+  .spark-point-hit { cursor: pointer; }
 </style>
 </head>
 <body>
@@ -152,10 +256,31 @@
         <div id="kpiMttr" class="kpi-value">&mdash;</div>
       </li>
     </ul>
+
+    <div class="sparkline-wrap" id="sparklineWrap">
+      <div class="sparkline-head">
+        <span class="sparkline-title">Latency &amp; Rollback Sparkline (ms)</span>
+        <div class="sparkline-legend" aria-hidden="true">
+          <span><span class="legend-dot" style="background: var(--c-probe);"></span>Success</span>
+          <span><span class="legend-dot" style="background: var(--c-alarm);"></span>Rollback / Failed</span>
+          <span>--- 500ms threshold</span>
+        </div>
+      </div>
+      <div id="sparklineContainer"></div>
+      <div id="sparklineTooltip" class="sparkline-tooltip" role="tooltip"></div>
+    </div>
   </section>
 
   <section class="ds-card">
-    <h2>Deployment Timeline</h2>
+    <div class="timeline-head">
+      <h2>Deployment Timeline</h2>
+      <div class="filter-pills" id="statusFilters" role="group" aria-label="Filter deployments by status">
+        <button type="button" class="filter-pill active" data-filter="all" aria-pressed="true">All</button>
+        <button type="button" class="filter-pill" data-filter="success" aria-pressed="false">Success</button>
+        <button type="button" class="filter-pill" data-filter="rollback" aria-pressed="false">Rolled Back</button>
+        <button type="button" class="filter-pill" data-filter="failed" aria-pressed="false">Failed</button>
+      </div>
+    </div>
     <ul id="events" class="events-list" aria-live="polite"></ul>
     <div id="empty" role="status" aria-live="polite" style="display:none;">No <code>deployment_log/deployments.json</code> loaded yet — run a deploy or chaos test, then load a log file below.</div>
   </section>
@@ -183,7 +308,10 @@
 const ICONS = { success: "✓", rollback: "↺", failed: "✕" };
 const EMPTY_HTML = document.getElementById("empty").innerHTML;
 const AUTO_REFRESH_MS = 15000;
+const LATENCY_THRESHOLD_MS = 500;
 let autoRefreshTimer = null;
+let loadedEvents = [];
+let activeFilter = "all";
 
 function validateEventsSchema(parsed) {
   if (!Array.isArray(parsed)) {
@@ -246,18 +374,214 @@ function renderMetrics(events) {
   document.getElementById("kpiMttr").textContent = metrics.mttr;
 }
 
-function render(events) {
-  renderMetrics(events);
+function getEventLatency(event) {
+  const val = event.latency_ms ?? event.elapsed_ms ?? event.response_ms;
+  return typeof val === "number" && Number.isFinite(val) && val >= 0 ? val : null;
+}
+
+function renderSparkline(events) {
+  const container = document.getElementById("sparklineContainer");
+  const tooltip = document.getElementById("sparklineTooltip");
+  const wrap = document.getElementById("sparklineWrap");
+  tooltip.style.display = "none";
+  container.innerHTML = "";
+
+  const list = Array.isArray(events) ? events : [];
+  if (list.length === 0) {
+    const p = document.createElement("div");
+    p.className = "sparkline-empty";
+    p.textContent = "Load a deployment log to view latency & rollback trends.";
+    container.appendChild(p);
+    return;
+  }
+
+  const width = 760;
+  const height = 150;
+  const pad = { top: 14, right: 18, bottom: 22, left: 42 };
+  const plotW = width - pad.left - pad.right;
+  const plotH = height - pad.top - pad.bottom;
+
+  const latencies = list.map(getEventLatency).filter((v) => v !== null);
+  const maxLatency = latencies.length > 0 ? Math.max(...latencies) : 0;
+  const maxY = Math.max(LATENCY_THRESHOLD_MS * 1.2, maxLatency * 1.15, 100);
+
+  const xAt = (idx) =>
+    list.length === 1
+      ? pad.left + plotW / 2
+      : pad.left + (idx / (list.length - 1)) * plotW;
+  const yAt = (ms) => pad.top + plotH - (Math.min(ms, maxY) / maxY) * plotH;
+
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("class", "sparkline-svg");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Deployment latency and rollback sparkline chart");
+
+  // Baseline axis
+  const axis = document.createElementNS(ns, "line");
+  axis.setAttribute("x1", pad.left);
+  axis.setAttribute("x2", width - pad.right);
+  axis.setAttribute("y1", pad.top + plotH);
+  axis.setAttribute("y2", pad.top + plotH);
+  axis.setAttribute("stroke", "var(--c-rule)");
+  axis.setAttribute("stroke-width", "1");
+  svg.appendChild(axis);
+
+  // 500ms threshold line
+  const threshY = yAt(LATENCY_THRESHOLD_MS);
+  const threshLine = document.createElementNS(ns, "line");
+  threshLine.setAttribute("x1", pad.left);
+  threshLine.setAttribute("x2", width - pad.right);
+  threshLine.setAttribute("y1", threshY.toFixed(1));
+  threshLine.setAttribute("y2", threshY.toFixed(1));
+  threshLine.setAttribute("stroke", "var(--c-alarm)");
+  threshLine.setAttribute("stroke-width", "1.2");
+  threshLine.setAttribute("stroke-dasharray", "5 4");
+  svg.appendChild(threshLine);
+
+  const threshLabel = document.createElementNS(ns, "text");
+  threshLabel.setAttribute("x", pad.left - 6);
+  threshLabel.setAttribute("y", (threshY + 4).toFixed(1));
+  threshLabel.setAttribute("text-anchor", "end");
+  threshLabel.setAttribute("fill", "var(--c-alarm)");
+  threshLabel.setAttribute("font-size", "10");
+  threshLabel.setAttribute("font-family", "var(--font-mono)");
+  threshLabel.textContent = "500ms";
+  svg.appendChild(threshLabel);
+
+  // Polyline connecting events with numeric latency
+  const linePts = [];
+  list.forEach((ev, idx) => {
+    const lat = getEventLatency(ev);
+    if (lat !== null) {
+      linePts.push(`${xAt(idx).toFixed(1)},${yAt(lat).toFixed(1)}`);
+    }
+  });
+  if (linePts.length > 1) {
+    const poly = document.createElementNS(ns, "polyline");
+    poly.setAttribute("fill", "none");
+    poly.setAttribute("stroke", "var(--c-signal, #38bdf8)");
+    poly.setAttribute("stroke-width", "2");
+    poly.setAttribute("stroke-linejoin", "round");
+    poly.setAttribute("stroke-linecap", "round");
+    poly.setAttribute("points", linePts.join(" "));
+    svg.appendChild(poly);
+  }
+
+  function showTooltip(ev, idx, cx, cy) {
+    const lat = getEventLatency(ev);
+    const status = ev.status || "unknown";
+    const version = ev.version || "(unknown)";
+    const latText = lat !== null
+      ? `${lat.toFixed(1)} ms${lat > LATENCY_THRESHOLD_MS ? " (>500ms)" : ""}`
+      : "latency n/a";
+    tooltip.textContent = "";
+    const line1 = document.createElement("div");
+    line1.textContent = `#${idx + 1} ${version} · ${status} · ${latText}`;
+    const line2 = document.createElement("div");
+    line2.style.color = "var(--c-mute)";
+    line2.textContent = ev.timestamp || "";
+    tooltip.append(line1, line2);
+    if (ev.reason) {
+      const line3 = document.createElement("div");
+      line3.style.color = "var(--c-alarm)";
+      line3.textContent = ev.reason;
+      tooltip.appendChild(line3);
+    }
+    tooltip.style.display = "block";
+    const wrapRect = wrap.getBoundingClientRect();
+    const svgRect = svg.getBoundingClientRect();
+    const px = (cx / width) * svgRect.width + (svgRect.left - wrapRect.left);
+    const py = (cy / height) * svgRect.height + (svgRect.top - wrapRect.top);
+    const tipW = tooltip.offsetWidth || 160;
+    const left = Math.max(8, Math.min(px - tipW / 2, wrapRect.width - tipW - 8));
+    const top = Math.max(6, py - tooltip.offsetHeight - 12);
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
+  }
+
+  list.forEach((ev, idx) => {
+    const lat = getEventLatency(ev);
+    const cx = xAt(idx);
+    const cy = lat !== null ? yAt(lat) : pad.top + plotH;
+    const isOk = ev.status === "success";
+    const color = isOk ? "var(--c-probe)" : "var(--c-alarm)";
+
+    const dot = document.createElementNS(ns, "circle");
+    dot.setAttribute("cx", cx.toFixed(1));
+    dot.setAttribute("cy", cy.toFixed(1));
+    dot.setAttribute("r", lat !== null ? "4.5" : "4");
+    dot.setAttribute("fill", lat !== null ? color : "var(--c-panel-2)");
+    dot.setAttribute("stroke", color);
+    dot.setAttribute("stroke-width", "2");
+    svg.appendChild(dot);
+
+    const hit = document.createElementNS(ns, "circle");
+    hit.setAttribute("cx", cx.toFixed(1));
+    hit.setAttribute("cy", cy.toFixed(1));
+    hit.setAttribute("r", "11");
+    hit.setAttribute("fill", "transparent");
+    hit.setAttribute("class", "spark-point-hit");
+    hit.setAttribute("tabindex", "0");
+    hit.setAttribute("role", "img");
+    hit.setAttribute(
+      "aria-label",
+      `${ev.version || "deploy"} ${ev.status || "unknown"} ${lat !== null ? lat + " ms" : "no latency"}`
+    );
+    hit.addEventListener("mouseenter", () => showTooltip(ev, idx, cx, cy));
+    hit.addEventListener("focus", () => showTooltip(ev, idx, cx, cy));
+    hit.addEventListener("mouseleave", () => { tooltip.style.display = "none"; });
+    hit.addEventListener("blur", () => { tooltip.style.display = "none"; });
+    svg.appendChild(hit);
+  });
+
+  container.appendChild(svg);
+}
+
+function updateFilterCounts(events) {
+  const list = Array.isArray(events) ? events : [];
+  const counts = {
+    all: list.length,
+    success: list.filter((e) => e.status === "success").length,
+    rollback: list.filter((e) => e.status === "rollback").length,
+    failed: list.filter((e) => e.status === "failed").length,
+  };
+  const labels = {
+    all: "All",
+    success: "Success",
+    rollback: "Rolled Back",
+    failed: "Failed",
+  };
+  document.querySelectorAll("#statusFilters .filter-pill").forEach((btn) => {
+    const key = btn.getAttribute("data-filter");
+    btn.textContent = `${labels[key]} (${counts[key] ?? 0})`;
+  });
+}
+
+function renderTimeline(events) {
   const container = document.getElementById("events");
   const empty = document.getElementById("empty");
   container.innerHTML = "";
+
   if (!Array.isArray(events) || events.length === 0) {
     empty.innerHTML = EMPTY_HTML;
     empty.style.display = "block";
     return;
   }
+
+  const filtered = activeFilter === "all"
+    ? events
+    : events.filter((e) => e.status === activeFilter);
+
+  if (filtered.length === 0) {
+    empty.textContent = `No deployments with status "${activeFilter}".`;
+    empty.style.display = "block";
+    return;
+  }
+
   empty.style.display = "none";
-  events.slice().reverse().forEach(e => {
+  filtered.slice().reverse().forEach(e => {
     const status = e.status || "unknown";
     const li = document.createElement("li");
     li.className = "event " + status;
@@ -280,6 +604,15 @@ function render(events) {
     badge.textContent = status;
     head.append(version, badge);
 
+    const lat = getEventLatency(e);
+    if (lat !== null) {
+      const latBadge = document.createElement("span");
+      latBadge.className = "meta";
+      latBadge.style.marginTop = "0";
+      latBadge.textContent = `${lat.toFixed(1)} ms`;
+      head.appendChild(latBadge);
+    }
+
     const meta = document.createElement("div");
     meta.className = "meta";
     meta.textContent = e.timestamp || "";
@@ -296,6 +629,14 @@ function render(events) {
     li.append(icon, body);
     container.appendChild(li);
   });
+}
+
+function render(events) {
+  loadedEvents = Array.isArray(events) ? events : [];
+  renderMetrics(loadedEvents);
+  renderSparkline(loadedEvents);
+  updateFilterCounts(loadedEvents);
+  renderTimeline(loadedEvents);
 }
 
 function setAutoRefresh(enabled) {
@@ -346,6 +687,17 @@ urlInput.addEventListener("keydown", (ev) => {
 });
 document.getElementById("autoRefreshToggle").addEventListener("change", (ev) => {
   setAutoRefresh(ev.target.checked);
+});
+document.getElementById("statusFilters").addEventListener("click", (ev) => {
+  const btn = ev.target.closest(".filter-pill");
+  if (!btn) return;
+  activeFilter = btn.getAttribute("data-filter") || "all";
+  document.querySelectorAll("#statusFilters .filter-pill").forEach((pill) => {
+    const isSelected = pill === btn;
+    pill.classList.toggle("active", isSelected);
+    pill.setAttribute("aria-pressed", isSelected ? "true" : "false");
+  });
+  renderTimeline(loadedEvents);
 });
 
 loadFromUrl(urlInput.value);

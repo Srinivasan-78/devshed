@@ -462,3 +462,130 @@ def test_ttl_hours_validation_and_expires_at(monkeypatch):
     )
     assert res_bad.status_code == 302
     assert called == []
+
+
+def test_destroy_all_resources_and_fragment_ui(monkeypatch):
+    from app import create_app, db
+
+    app = create_app()
+    client = app.test_client()
+
+    # Missing CSRF token is rejected with 403; unauthenticated with CSRF redirects to login
+    no_csrf = client.post("/resources/destroy-all")
+    assert no_csrf.status_code == 403
+
+    token = _csrf_token(client)
+    unauth = client.post("/resources/destroy-all", data={"csrf_token": token})
+    assert unauth.status_code == 302
+    with client.session_transaction() as sess:
+        sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+        sess["_csrf_token"] = token
+
+    monkeypatch.setattr(
+        db,
+        "query_one",
+        lambda sql, params=None: {"id": "11111111-1111-1111-1111-111111111111", "email": "u@example.com"},
+    )
+
+    executed = []
+
+    def fake_execute(sql, params=None):
+        executed.append((sql, params))
+        return 2
+
+    monkeypatch.setattr(db, "execute", fake_execute)
+
+    res = client.post("/resources/destroy-all", data={"csrf_token": token})
+    assert res.status_code == 302
+    assert len(executed) == 1
+    sql, params = executed[0]
+    assert "UPDATE resources" in sql
+    assert "status = 'destroying'" in sql
+    assert "status = 'active'" in sql
+    assert params == {"uid": "11111111-1111-1111-1111-111111111111"}
+
+    # Zero active resources still succeeds cleanly
+    monkeypatch.setattr(db, "execute", lambda sql, params=None: 0)
+    res_empty = client.post("/resources/destroy-all", data={"csrf_token": token})
+    assert res_empty.status_code == 302
+
+    # Fragment renders quota gauge, Destroy All Active, and SSH Quick-Connect Copy buttons
+    monkeypatch.setattr(
+        db,
+        "query_all",
+        lambda sql, params=None: [
+            {
+                "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                "provider": "aws",
+                "resource_type": "compute",
+                "status": "active",
+                "spec": {},
+                "outputs": {"public_ip": {"value": "198.51.100.10"}},
+                "error_message": None,
+                "auto_destroy_at": None,
+                "expires_at": None,
+                "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+            },
+            {
+                "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                "provider": "gcp",
+                "resource_type": "compute",
+                "status": "active",
+                "spec": {},
+                "outputs": {"public_ip": {"value": "203.0.113.20"}},
+                "error_message": None,
+                "auto_destroy_at": None,
+                "expires_at": None,
+                "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+            },
+        ],
+    )
+    frag = client.get("/resources/fragment")
+    assert frag.status_code == 200
+    body = frag.get_data(as_text=True)
+    assert "2 / 3 active" in body
+    assert "Destroy All Active" in body
+    assert 'data-ssh-cmd="ssh ec2-user@198.51.100.10"' in body
+    assert 'data-ssh-cmd="ssh 203.0.113.20"' in body
+
+
+def test_pricing_ttl_cache(monkeypatch):
+    from app import pricing
+
+    pricing.clear_cache()
+    now = [100.0]
+    monkeypatch.setattr(pricing.time, "monotonic", lambda: now[0])
+
+    calls = [0]
+
+    def loader():
+        calls[0] += 1
+        return {"count": calls[0]}
+
+    first = pricing.get_or_set("test-key", loader, ttl_seconds=60.0)
+    first["count"] = 999  # mutating returned dict must not corrupt cache
+    second = pricing.get_or_set("test-key", loader, ttl_seconds=60.0)
+    assert second == {"count": 1}
+    assert calls[0] == 1
+
+    # Advance past TTL -> recomputes
+    now[0] = 161.0
+    third = pricing.get_or_set("test-key", loader, ttl_seconds=60.0)
+    assert third == {"count": 2}
+    assert calls[0] == 2
+
+    # estimate() uses cache and returns fresh copies
+    compute_calls = [0]
+    orig_compute = pricing._compute_estimate
+
+    def tracked_compute(provider, resource_type):
+        compute_calls[0] += 1
+        return orig_compute(provider, resource_type)
+
+    monkeypatch.setattr(pricing, "_compute_estimate", tracked_compute)
+    pricing.clear_cache()
+    est1 = pricing.estimate("aws", "compute")
+    est2 = pricing.estimate("aws", "compute")
+    assert est1 == est2
+    assert compute_calls[0] == 1
+    pricing.clear_cache()
