@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.1](https://github.com/Srinivasan-78/devshed/compare/v0.7.0...v0.7.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **backend:** harden null YAML with-blocks, CLI profile errors, nan/inf hours, and relpath fallback ([#213](https://github.com/Srinivasan-78/devshed/issues/213)) ([096d31e](https://github.com/Srinivasan-78/devshed/commit/096d31e7972311c8522de2fe46a6d204c54bd398))
+* **frontend:** bulletproof PDF downloads, PDF.js worker fallback, dashboard listeners, and panel UX ([#208](https://github.com/Srinivasan-78/devshed/issues/208)) ([51dd410](https://github.com/Srinivasan-78/devshed/commit/51dd410a3b8481ebc5288cb03d7ab5dbd40812e8))
+* **frontend:** resolve CodeQL alert [#9](https://github.com/Srinivasan-78/devshed/issues/9) and harden SVG/CDN/DOM handling ([#212](https://github.com/Srinivasan-78/devshed/issues/212)) ([9acacce](https://github.com/Srinivasan-78/devshed/commit/9acacce06add5b01e5f0218747093cedffca9101))
+* harden Python and Rust backends from adversarial audit ([#209](https://github.com/Srinivasan-78/devshed/issues/209)) ([1443281](https://github.com/Srinivasan-78/devshed/commit/14432811b4f4052049bc58b9445f28375ffad43c))
+* **infra:** harden edge worker SSRF/limits, CSP, CI checks, TF/Ansible, and bash scripts ([#210](https://github.com/Srinivasan-78/devshed/issues/210)) ([e7c689a](https://github.com/Srinivasan-78/devshed/commit/e7c689af6511dc80f6c0fa948829e3a282ce983f))
+* **infra:** resolve CodeQL workflow alerts and IPv6 ULA SSRF host check ([#214](https://github.com/Srinivasan-78/devshed/issues/214)) ([98be186](https://github.com/Srinivasan-78/devshed/commit/98be18699d9f913f201ed3683f6554e5c4a73308))
+
 ## [0.7.0](https://github.com/Srinivasan-78/devshed/compare/v0.6.0...v0.7.0) (2026-12-17)
 
 
