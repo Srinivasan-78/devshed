@@ -27,6 +27,70 @@
       margin-bottom: 0.9rem;
       cursor: pointer;
     }
+    .script-textarea {
+      width: 100%;
+      min-height: 170px;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      line-height: 1.45;
+      resize: vertical;
+      margin-bottom: 0.75rem;
+    }
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 0.65rem;
+      margin: 0.85rem 0;
+    }
+    .metric-box {
+      padding: 0.65rem 0.75rem;
+      border: 1px solid var(--c-rule);
+      border-radius: var(--ds-radius-sm);
+      background: var(--c-panel-2);
+    }
+    .metric-label {
+      font-size: 0.72rem;
+      color: var(--c-mute);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .metric-value {
+      font-family: var(--font-mono);
+      font-size: 1.05rem;
+      font-weight: 600;
+      color: var(--c-body);
+      margin-top: 0.2rem;
+    }
+    .script-status {
+      padding: 0.65rem 0.85rem;
+      border: 1px solid var(--c-rule);
+      border-radius: var(--ds-radius-sm);
+      background: var(--c-panel-2);
+      font-size: 0.82rem;
+      line-height: 1.45;
+    }
+    .script-status[data-state="ok"] {
+      border-color: var(--c-probe);
+      background: var(--c-probe-wash);
+      color: var(--c-probe);
+    }
+    .script-status[data-state="warn"] {
+      border-color: var(--c-alarm);
+      background: var(--c-alarm-wash);
+      color: var(--c-alarm);
+    }
+    .script-status[data-state="note"] {
+      border-color: var(--c-rule-strong);
+      background: var(--c-panel-2);
+      color: var(--c-body);
+    }
+    .script-status-list {
+      margin: 0.35rem 0 0;
+      padding-left: 1.15rem;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--c-body);
+    }
   </style>
 </head>
 <body>
@@ -94,6 +158,38 @@
         <button id="copy-btn" class="ds-btn ds-btn-primary" type="button">Copy Commands</button>
         <a class="ds-btn" href="https://github.com/Srinivasan-78/devshed/actions/workflows/generate-study-video.yml" target="_blank" rel="noopener">Run in GitHub Actions ↗</a>
         <a class="ds-btn" href="https://github.com/Srinivasan-78/devshed/tree/main/study-brainrot-generator" target="_blank" rel="noopener">Browse Source ↗</a>
+      </div>
+    </section>
+
+    <section class="ds-card">
+      <h2>Live Script JSON Validator &amp; Word/Duration Estimator</h2>
+      <p style="margin:0 0 0.75rem;color:var(--c-mute);font-size:0.88rem">Paste or preview a <code>build/script.json</code> payload to validate schema rules (6–16 chunks, ≤60 words/chunk) and estimate spoken duration &amp; 55s video part splits at 150 WPM.</p>
+      <label class="ds-label" for="script-json-input">script.json Payload</label>
+      <textarea id="script-json-input" class="ds-input script-textarea" spellcheck="false" placeholder='{"topic": "TCP/IP", "chunks": [{"text": "..."}]}'></textarea>
+      <div class="ds-actions" style="margin-top:0">
+        <button id="load-sample-script" class="ds-btn ds-btn-primary" type="button">Load Sample script.json</button>
+        <button id="clear-script" class="ds-btn" type="button">Clear</button>
+      </div>
+      <div class="metrics-grid" aria-live="polite">
+        <div class="metric-box">
+          <div class="metric-label">Chunks</div>
+          <div id="m-chunks" class="metric-value">—</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Total Words</div>
+          <div id="m-words" class="metric-value">—</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Est. Duration (150 WPM)</div>
+          <div id="m-duration" class="metric-value">—</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Part Splits (≤55s)</div>
+          <div id="m-parts" class="metric-value">—</div>
+        </div>
+      </div>
+      <div id="script-status" class="script-status" role="status" aria-live="polite" data-state="note">
+        Paste <code>script.json</code> above or click <strong>Load Sample script.json</strong> to validate and estimate.
       </div>
     </section>
   </main>
@@ -173,6 +269,150 @@
         copyBtn.textContent = "Copy failed - select the text";
       }
       setTimeout(() => (copyBtn.textContent = "Copy Commands"), 1500);
+    });
+
+    const scriptInput = document.getElementById("script-json-input");
+    const loadSampleBtn = document.getElementById("load-sample-script");
+    const clearScriptBtn = document.getElementById("clear-script");
+    const mChunks = document.getElementById("m-chunks");
+    const mWords = document.getElementById("m-words");
+    const mDuration = document.getElementById("m-duration");
+    const mParts = document.getElementById("m-parts");
+    const scriptStatus = document.getElementById("script-status");
+
+    const SAMPLE_SCRIPT = {
+      topic: "TCP/IP",
+      chunks: [
+        { text: "Every single meme you send across the internet survives a four-layer obstacle course called TCP/IP, and without it your packets would vanish into the void instantly." },
+        { text: "First up is the Application Layer where HTTP and DNS live. Your browser asks for a webpage, and DNS translates that human name into a real IP address." },
+        { text: "Next is the Transport Layer powered by TCP. It chops your data into numbered packets, checks for errors, and forces lost packets to be resent in exact order." },
+        { text: "Need speed over perfection like live gaming or voice calls? UDP skips the handshake and blasts packets straight through without waiting around for confirmations." },
+        { text: "Drop down to the Internet Layer where IP takes over. Routers read destination IP headers like postal zip codes and bounce your packets across continents in milliseconds." },
+        { text: "At the bottom sits the Network Access Layer. Ethernet cables, Wi-Fi radios, and MAC addresses turn those digital bits into raw electrical or radio waves." },
+        { text: "Before any TCP data moves, both machines run a three-way handshake: SYN, SYN-ACK, ACK. Three tiny messages lock in sequence numbers and prevent garbled streams." },
+        { text: "So next time a 4K video loads in half a second, remember four layers quietly splitting, routing, checking, and reassembling millions of bytes right under your thumb." }
+      ]
+    };
+
+    function formatSeconds(sec) {
+      const rounded = Math.round(sec);
+      const m = Math.floor(rounded / 60);
+      const s = rounded % 60;
+      return m > 0 ? `${m}m ${s}s` : `${s}s`;
+    }
+
+    function countParts(chunkDurations, maxVideoSeconds = 55) {
+      if (!chunkDurations.length) return 0;
+      let parts = 0;
+      let current = 0;
+      for (const d of chunkDurations) {
+        if (current > 0 && current + d > maxVideoSeconds) {
+          parts += 1;
+          current = 0;
+        }
+        current += d;
+      }
+      return parts + 1;
+    }
+
+    function evaluateScriptJson() {
+      const raw = scriptInput.value.trim();
+      if (!raw) {
+        mChunks.textContent = "—";
+        mWords.textContent = "—";
+        mDuration.textContent = "—";
+        mParts.textContent = "—";
+        scriptStatus.dataset.state = "note";
+        scriptStatus.textContent = "Paste script.json above or click Load Sample script.json to validate and estimate.";
+        return;
+      }
+
+      let data;
+      try {
+        data = JSON.parse(raw);
+      } catch (err) {
+        mChunks.textContent = "ERR";
+        mWords.textContent = "—";
+        mDuration.textContent = "—";
+        mParts.textContent = "—";
+        scriptStatus.dataset.state = "warn";
+        scriptStatus.textContent = `Invalid JSON: ${err.message}`;
+        return;
+      }
+
+      const errors = [];
+      const notes = [];
+      if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(data.chunks)) {
+        errors.push("Missing top-level 'chunks' array.");
+      }
+
+      const chunks = Array.isArray(data?.chunks) ? data.chunks : [];
+      if (chunks.length < 6 || chunks.length > 16) {
+        errors.push(`Expected 6–16 chunks, got ${chunks.length}.`);
+      }
+
+      let totalWords = 0;
+      const chunkDurations = [];
+      chunks.forEach((c, i) => {
+        if (!c || typeof c !== "object" || typeof c.text !== "string" || !c.text.trim()) {
+          errors.push(`Chunk ${i + 1}: missing or empty 'text' field.`);
+          return;
+        }
+        const words = c.text.trim().split(/\s+/).length;
+        totalWords += words;
+        const spokenSec = (words / 150) * 60 + 0.6; // 150 WPM + LEAD_IN(0.25) + TAIL(0.35)
+        chunkDurations.push(spokenSec);
+        if (words > 60) {
+          errors.push(`Chunk ${i + 1}: ${words} words exceeds the 60-word hard limit.`);
+        } else if (words < 25 || words > 35) {
+          notes.push(`Chunk ${i + 1}: ${words} words (target is 25–35 words).`);
+        }
+      });
+
+      const spokenOnlySec = (totalWords / 150) * 60;
+      const parts = countParts(chunkDurations, 55);
+
+      mChunks.textContent = `${chunks.length} (6–16)`;
+      mWords.textContent = String(totalWords);
+      mDuration.textContent = `${formatSeconds(spokenOnlySec)}`;
+      mParts.textContent = parts > 0 ? `${parts} part${parts === 1 ? "" : "s"}` : "0";
+
+      scriptStatus.replaceChildren();
+      const state = errors.length > 0 ? "warn" : notes.length > 0 ? "note" : "ok";
+      scriptStatus.dataset.state = state;
+
+      const heading = document.createElement("div");
+      heading.style.fontWeight = "600";
+      if (errors.length > 0) {
+        heading.textContent = `⚠ Validation failed (${errors.length} error${errors.length === 1 ? "" : "s"})`;
+      } else if (notes.length > 0) {
+        heading.textContent = `✓ Schema valid — ${notes.length} pacing note${notes.length === 1 ? "" : "s"}`;
+      } else {
+        heading.textContent = "✓ Schema valid — ready for voice_gen.py & assemble.py";
+      }
+      scriptStatus.appendChild(heading);
+
+      const items = [...errors, ...notes];
+      if (items.length > 0) {
+        const ul = document.createElement("ul");
+        ul.className = "script-status-list";
+        for (const msg of items) {
+          const li = document.createElement("li");
+          li.textContent = msg;
+          ul.appendChild(li);
+        }
+        scriptStatus.appendChild(ul);
+      }
+    }
+
+    scriptInput.addEventListener("input", evaluateScriptJson);
+    loadSampleBtn.addEventListener("click", () => {
+      scriptInput.value = JSON.stringify(SAMPLE_SCRIPT, null, 2);
+      evaluateScriptJson();
+    });
+    clearScriptBtn.addEventListener("click", () => {
+      scriptInput.value = "";
+      evaluateScriptJson();
     });
   </script>
 </body>

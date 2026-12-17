@@ -4,6 +4,7 @@
 Emits one MP4 per ~MAX_VIDEO_SECONDS of content so a long script becomes several
 short-form videos rather than one over-long one.
 """
+import concurrent.futures
 import glob
 import json
 import os
@@ -20,7 +21,9 @@ SEGMENTS_DIR = f"{BUILD_DIR}/segments"
 WORDS_PER_LINE = 3
 FPS = 30
 CRF = "23"
-PRESET = "veryfast"
+FFMPEG_PRESET = (os.environ.get("FFMPEG_PRESET") or "veryfast").strip()
+PRESET = FFMPEG_PRESET
+ASSEMBLE_WORKERS = max(1, int(os.environ.get("ASSEMBLE_WORKERS") or min(4, os.cpu_count() or 1)))
 
 # Short-form target. A chunk is never split across videos.
 # `or` not a default arg: an unset GitHub Actions variable expands to an empty string.
@@ -237,9 +240,10 @@ def rotated_list(playlist, durations, seek, list_path):
     return list_path, remaining
 
 
-def make_segment(index, audio_path, boundaries_path, bg_list, out_path, trim=0.0):
-    speech = get_duration(audio_path)
-    duration = speech + LEAD_IN + TAIL
+def make_segment(index, audio_path, boundaries_path, bg_list, out_path, trim=0.0, duration=None):
+    if duration is None:
+        speech = get_duration(audio_path)
+        duration = speech + LEAD_IN + TAIL
 
     with open(boundaries_path, encoding="utf-8") as f:
         boundaries = json.load(f)
@@ -276,12 +280,24 @@ def make_segment(index, audio_path, boundaries_path, bg_list, out_path, trim=0.0
         "-map", "0:v:0", "-map", "1:a:0",
         "-t", f"{duration:.3f}",
         "-r", str(FPS),
-        "-c:v", "libx264", "-preset", PRESET, "-crf", CRF,
+        "-c:v", "libx264", "-preset", FFMPEG_PRESET, "-crf", CRF,
         "-c:a", "aac", "-ar", "24000", "-ac", "1",
         "-pix_fmt", "yuv420p",
         out_path,
     ])
     return duration
+
+
+def render_segments_parallel(jobs, max_workers=None):
+    """Render prepared segment jobs in parallel using a thread pool."""
+    if not jobs:
+        return []
+    workers = max(1, min(len(jobs), int(max_workers or ASSEMBLE_WORKERS)))
+    if workers == 1:
+        return [make_segment(**job) for job in jobs]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(make_segment, **job) for job in jobs]
+        return [future.result() for future in futures]
 
 
 def concat_segments(segment_paths, out_path):
@@ -331,8 +347,9 @@ def main():
         sys.exit(1)
     print(f"[assemble] series timeline: {series_duration:.0f}s total")
 
-    seek = 0.0
-    segment_paths, segment_durations = [], []
+    audio_paths = []
+    boundaries_paths = []
+    segment_paths = []
     for i in range(n_chunks):
         audio_path = f"{AUDIO_DIR}/chunk_{i:02d}.mp3"
         boundaries_path = f"{AUDIO_DIR}/chunk_{i:02d}.json"
@@ -343,28 +360,57 @@ def main():
         if not os.path.exists(boundaries_path):
             print(f"ERROR: missing boundaries file {boundaries_path}", file=sys.stderr)
             sys.exit(1)
+        audio_paths.append(audio_path)
+        boundaries_paths.append(boundaries_path)
+        segment_paths.append(out_path)
 
+    planned_durations = [get_duration(p) + LEAD_IN + TAIL for p in audio_paths]
+
+    seek = 0.0
+    jobs = []
+    for i in range(n_chunks):
         bg_list, trim = rotated_list(
             playlist, clip_durations, seek, f"{BUILD_DIR}/bg_{i:02d}.txt"
         )
         print(f"[assemble] segment {i + 1}/{n_chunks}: series @ {seek:.1f}s")
-        used = make_segment(
-            i, audio_path, boundaries_path, bg_list, out_path, trim=trim
-        )
-        seek = (seek + used) % series_duration
-        segment_paths.append(out_path)
-        segment_durations.append(used)
+        jobs.append({
+            "index": i,
+            "audio_path": audio_paths[i],
+            "boundaries_path": boundaries_paths[i],
+            "bg_list": bg_list,
+            "out_path": segment_paths[i],
+            "trim": trim,
+            "duration": planned_durations[i],
+        })
+        seek = (seek + planned_durations[i]) % series_duration
+
+    print(
+        f"[assemble] rendering {n_chunks} segment(s) with {ASSEMBLE_WORKERS} worker(s) "
+        f"(preset={FFMPEG_PRESET})"
+    )
+    segment_durations = render_segments_parallel(jobs, max_workers=ASSEMBLE_WORKERS)
 
     videos = plan_videos(segment_durations)
     print(f"[assemble] packing {n_chunks} chunks into {len(videos)} video(s)")
 
     outputs = []
+    concat_jobs = []
     for n, indices in enumerate(videos, 1):
         out_path = f"{BUILD_DIR}/output_{n:02d}.mp4"
         length = sum(segment_durations[i] for i in indices)
         print(f"[assemble] video {n}: chunks {indices[0] + 1}-{indices[-1] + 1}, {length:.0f}s")
-        concat_segments([segment_paths[i] for i in indices], out_path)
+        concat_jobs.append(([segment_paths[i] for i in indices], out_path))
         outputs.append(out_path)
+
+    concat_workers = max(1, min(len(concat_jobs), ASSEMBLE_WORKERS))
+    if concat_workers == 1:
+        for segs, out_path in concat_jobs:
+            concat_segments(segs, out_path)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=concat_workers) as pool:
+            futures = [pool.submit(concat_segments, segs, out_path) for segs, out_path in concat_jobs]
+            for future in futures:
+                future.result()
 
     print(f"[assemble] wrote {len(outputs)} file(s): {', '.join(outputs)}")
 

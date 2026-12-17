@@ -310,3 +310,64 @@ def test_ffmpeg_filter_escape():
     escaped = assemble.ffmpeg_filter_escape(r"C:\tmp\a'b[1],c;d.ass")
     assert escaped == r"C\:/tmp/a\'b\[1\]\,c\;d.ass"
     assert json.dumps({"ok": True})  # sanity keep json imported cleanly
+
+
+def test_assemble_workers_and_preset_config(monkeypatch):
+    assemble = importlib.import_module("assemble")
+    monkeypatch.delenv("ASSEMBLE_WORKERS", raising=False)
+    monkeypatch.delenv("FFMPEG_PRESET", raising=False)
+    monkeypatch.setattr("os.cpu_count", lambda: 8)
+    reloaded = importlib.reload(assemble)
+    assert reloaded.ASSEMBLE_WORKERS == 4
+    assert reloaded.FFMPEG_PRESET == "veryfast"
+
+    monkeypatch.setenv("ASSEMBLE_WORKERS", "2")
+    monkeypatch.setenv("FFMPEG_PRESET", "ultrafast")
+    reloaded = importlib.reload(assemble)
+    assert reloaded.ASSEMBLE_WORKERS == 2
+    assert reloaded.FFMPEG_PRESET == "ultrafast"
+
+    # Restore default module state for subsequent tests
+    monkeypatch.delenv("ASSEMBLE_WORKERS", raising=False)
+    monkeypatch.delenv("FFMPEG_PRESET", raising=False)
+    importlib.reload(assemble)
+
+
+def test_render_segments_parallel_and_preset_arg(tmp_path, monkeypatch):
+    assemble = importlib.import_module("assemble")
+    monkeypatch.setattr(assemble, "SEGMENTS_DIR", str(tmp_path / "segments"))
+    (tmp_path / "segments").mkdir()
+    monkeypatch.setattr(assemble, "FFMPEG_PRESET", "superfast")
+
+    recorded_cmds = []
+
+    def fake_run(cmd, timeout=None):
+        recorded_cmds.append(cmd)
+        return ""
+
+    monkeypatch.setattr(assemble, "run", fake_run)
+
+    jobs = []
+    for idx in range(3):
+        b_path = tmp_path / f"chunk_{idx:02d}.json"
+        b_path.write_text(
+            json.dumps([{"text": f"word{idx}", "offset_s": 0.0, "duration_s": 0.4}]),
+            encoding="utf-8",
+        )
+        jobs.append({
+            "index": idx,
+            "audio_path": str(tmp_path / f"chunk_{idx:02d}.mp3"),
+            "boundaries_path": str(b_path),
+            "bg_list": str(tmp_path / f"bg_{idx:02d}.txt"),
+            "out_path": str(tmp_path / "segments" / f"chunk_{idx:02d}.mp4"),
+            "trim": float(idx),
+            "duration": 1.0 + idx * 0.5,
+        })
+
+    assert assemble.render_segments_parallel([]) == []
+    durations = assemble.render_segments_parallel(jobs, max_workers=2)
+    assert durations == [1.0, 1.5, 2.0]
+    assert len(recorded_cmds) == 3
+    for cmd in recorded_cmds:
+        preset_idx = cmd.index("-preset")
+        assert cmd[preset_idx + 1] == "superfast"
