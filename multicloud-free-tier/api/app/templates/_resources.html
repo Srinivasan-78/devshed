@@ -1,4 +1,23 @@
 <div id="resources" class="resources">
+  {% set active_count = resources | selectattr("status", "equalto", "active") | list | length %}
+  {% set quota_max = 3 %}
+  {% set quota_pct = [((active_count / quota_max) * 100) | round | int, 100] | min %}
+  <div class="quota-bar-row">
+    <div class="quota-meta">
+      <div class="row spread">
+        <span class="small"><strong>Free-Tier Quota</strong></span>
+        <span class="small muted">{{ active_count }} / {{ quota_max }} active</span>
+      </div>
+      <div class="quota-track" role="progressbar" aria-valuenow="{{ active_count }}" aria-valuemin="0" aria-valuemax="{{ quota_max }}" aria-label="Free-tier active resource quota">
+        <div class="quota-fill{% if active_count >= quota_max %} quota-full{% endif %}" style="width: {{ quota_pct }}%;"></div>
+      </div>
+    </div>
+    <form method="post" action="{{ url_for('resources.destroy_all_resources') }}" data-confirm-destroy-all="{{ active_count }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="danger" {% if active_count == 0 %}disabled{% endif %}>Destroy All Active</button>
+    </form>
+  </div>
+
   {% if not resources %}
     <p class="muted">Nothing provisioned yet.</p>
   {% endif %}
@@ -20,12 +39,18 @@
           <div class="flash error small">{{ r.error_message }}</div>
         {% endif %}
       </div>
-      {% if r.status in ("active", "error") %}
-        <form method="post" action="{{ url_for('resources.destroy_resource', resource_id=r.id) }}">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <button type="submit" class="danger" aria-label="Destroy {{ r.provider }} {{ r.resource_type }} ({{ r.id }})">Destroy</button>
-        </form>
-      {% endif %}
+      <div class="row">
+        {% if r.status == "active" and r.outputs and r.outputs.public_ip and r.outputs.public_ip.value %}
+          {% set ssh_cmd = "ssh ec2-user@" ~ r.outputs.public_ip.value if r.provider == "aws" else "ssh " ~ r.outputs.public_ip.value %}
+          <button type="button" class="secondary small copy-ssh-btn" data-ssh-cmd="{{ ssh_cmd }}" aria-label="Copy SSH command {{ ssh_cmd }}">Copy SSH</button>
+        {% endif %}
+        {% if r.status in ("active", "error") %}
+          <form method="post" action="{{ url_for('resources.destroy_resource', resource_id=r.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="danger" aria-label="Destroy {{ r.provider }} {{ r.resource_type }} ({{ r.id }})">Destroy</button>
+          </form>
+        {% endif %}
+      </div>
     </div>
   {% endfor %}
 </div>

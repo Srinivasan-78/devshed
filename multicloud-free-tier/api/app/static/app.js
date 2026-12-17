@@ -24,5 +24,47 @@
     }
   }
 
+  document.addEventListener("submit", function (ev) {
+    var form = ev.target;
+    if (!form || !form.hasAttribute("data-confirm-destroy-all")) return;
+    var count = form.getAttribute("data-confirm-destroy-all") || "0";
+    if (!window.confirm("Queue teardown for all " + count + " active resource(s)?")) {
+      ev.preventDefault();
+    }
+  });
+
+  document.addEventListener("click", function (ev) {
+    var btn = ev.target.closest ? ev.target.closest(".copy-ssh-btn") : null;
+    if (!btn) return;
+    var cmd = btn.getAttribute("data-ssh-cmd");
+    if (!cmd) return;
+    var announce = function () {
+      var orig = btn.textContent;
+      btn.textContent = "Copied!";
+      var status = document.getElementById("resources-status");
+      if (status) status.textContent = "Copied SSH command: " + cmd;
+      setTimeout(function () {
+        btn.textContent = orig;
+      }, 1500);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(cmd).then(announce).catch(function () {});
+    } else {
+      var ta = document.createElement("textarea");
+      ta.value = cmd;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "absolute";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        announce();
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+  });
+
   setInterval(poll, INTERVAL_MS);
 })();

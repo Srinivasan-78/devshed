@@ -56,33 +56,39 @@ def compute_expires_at(ttl_hours: int, now: datetime | None = None) -> datetime 
 
 
 def _catalog():
-    return {
-        provider: {
-            "implemented": provider in IMPLEMENTED_PROVIDERS,
-            "resource_types": types,
-        }
-        for provider, types in FREE_TIER_ALLOWLIST.items()
-    }
+    return pricing.get_or_set(
+        "resources:catalog",
+        lambda: {
+            provider: {
+                "implemented": provider in IMPLEMENTED_PROVIDERS,
+                "resource_types": types,
+            }
+            for provider, types in FREE_TIER_ALLOWLIST.items()
+        },
+    )
 
 
 def _estimates():
-    rows = []
-    for provider, types in FREE_TIER_ALLOWLIST.items():
-        for rtype, spec in types.items():
-            est = pricing.estimate(provider, rtype)
-            rows.append(
-                {
-                    "provider": provider,
-                    "resource_type": rtype,
-                    "instance_label": spec.get("instance_type")
-                    or spec.get("machine_type")
-                    or spec.get("vm_size")
-                    or spec.get("shape", ""),
-                    "hourly_usd": est["hourly_usd"],
-                    "monthly_usd_if_paid": est["monthly_usd_if_paid"],
-                }
-            )
-    return rows
+    def _build():
+        rows = []
+        for provider, types in FREE_TIER_ALLOWLIST.items():
+            for rtype, spec in types.items():
+                est = pricing.estimate(provider, rtype)
+                rows.append(
+                    {
+                        "provider": provider,
+                        "resource_type": rtype,
+                        "instance_label": spec.get("instance_type")
+                        or spec.get("machine_type")
+                        or spec.get("vm_size")
+                        or spec.get("shape", ""),
+                        "hourly_usd": est["hourly_usd"],
+                        "monthly_usd_if_paid": est["monthly_usd_if_paid"],
+                    }
+                )
+        return rows
+
+    return pricing.get_or_set("resources:estimates", _build)
 
 
 def _resources_for(user):
@@ -198,6 +204,22 @@ def create_resource(user):
         )
         return redirect(url_for("resources.dashboard"))
     flash(f"queued {provider} {resource_type} — provisioning shortly", "ok")
+    return redirect(url_for("resources.dashboard"))
+
+
+@bp.post("/resources/destroy-all")
+@login_required
+def destroy_all_resources(user):
+    count = db.execute(
+        "UPDATE resources SET status = 'destroying', claimed_at = NULL, "
+        "error_message = NULL, updated_at = now() "
+        "WHERE user_id = %(uid)s AND status = 'active'",
+        {"uid": user["id"]},
+    )
+    if count:
+        flash(f"teardown queued for {count} active resource(s)", "ok")
+    else:
+        flash("no active resources to destroy", "ok")
     return redirect(url_for("resources.dashboard"))
 
 
