@@ -1092,7 +1092,7 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
                     if let Some((cache_val, _)) = dependency_setup_info(&uses_base) {
                         if !has_explicit_cache {
                             let with_key = Yaml::String("with".to_string());
-                            if !step_map.contains_key(&with_key) {
+                            if step_map.get(&with_key).is_none_or(is_yaml_null) {
                                 step_map.insert(with_key.clone(), Yaml::Hash(Hash::new()));
                             }
                             if let Some(with_map) =
@@ -1115,7 +1115,7 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
 
                     if uses_base == "docker/build-push-action" {
                         let with_key = Yaml::String("with".to_string());
-                        if !step_map.contains_key(&with_key) {
+                        if step_map.get(&with_key).is_none_or(is_yaml_null) {
                             step_map.insert(with_key.clone(), Yaml::Hash(Hash::new()));
                         }
                         if let Some(with_map) =
@@ -1711,5 +1711,31 @@ jobs:
         assert_eq!(changes.len(), 1);
         assert!(optimized.contains("my-custom-group"));
         assert!(optimized.contains("cancel-in-progress: true"));
+    }
+
+    #[test]
+    fn optimizer_handles_null_with_mapping() {
+        let yaml = r#"
+name: NullWith
+on:
+  push:
+    paths-ignore: ['**.md']
+concurrency:
+  group: g
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+      - uses: docker/build-push-action@v5
+        with:
+"#;
+        let (optimized, changes) = optimize_workflow_str(yaml);
+        assert_eq!(changes.len(), 2);
+        assert!(optimized.contains("cache: pip"));
+        assert!(optimized.contains("cache-from: type=gha"));
     }
 }

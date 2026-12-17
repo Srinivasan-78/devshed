@@ -78,3 +78,22 @@ jobs:
     rc = main(["open-pr", str(tmp_path), "--dry-run"])
     assert rc == 0
     assert "already optimized" in capsys.readouterr().out
+
+
+def test_cli_profile_failure_returns_nonzero(tmp_path: Path, monkeypatch, capsys) -> None:
+    import urllib.error
+
+    from ci_cost_optimizer import cli
+
+    def _boom(*args, **kwargs):
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr(cli, "profile_repo", _boom)
+
+    rc_profile = main(["profile", "owner/repo", "--path", str(tmp_path)])
+    assert rc_profile == 1
+    assert "profile failed:" in capsys.readouterr().err
+
+    rc_analyze = main(["analyze", str(tmp_path), "--repo", "owner/repo"])
+    assert rc_analyze == 1
+    assert "profile failed:" in capsys.readouterr().err

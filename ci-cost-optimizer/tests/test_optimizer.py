@@ -83,3 +83,29 @@ def test_optimizer_preserves_existing_concurrency_group_and_non_pr_list():
     optimized2, changes2 = optimize_workflow_dict(wf_push)
     assert optimized2["concurrency"] == {"group": "my-custom-group", "cancel-in-progress": True}
     assert len(changes2) == 1
+
+
+def test_optimizer_handles_null_with_mapping():
+    from ci_cost_optimizer.optimizer import optimize_workflow_dict
+
+    wf = {
+        "name": "NullWith",
+        "on": {"push": {"paths-ignore": ["**.md"]}},
+        "concurrency": {"group": "g", "cancel-in-progress": True},
+        "jobs": {
+            "build": {
+                "runs-on": "ubuntu-latest",
+                "timeout-minutes": 10,
+                "steps": [
+                    {"uses": "actions/setup-python@v5", "with": None},
+                    {"uses": "docker/build-push-action@v5", "with": None},
+                ],
+            }
+        },
+    }
+    optimized, changes = optimize_workflow_dict(wf)
+    steps = optimized["jobs"]["build"]["steps"]
+    assert steps[0]["with"]["cache"] == "pip"
+    assert steps[1]["with"]["cache-from"] == "type=gha"
+    assert steps[1]["with"]["cache-to"] == "type=gha,mode=max"
+    assert len(changes) == 2

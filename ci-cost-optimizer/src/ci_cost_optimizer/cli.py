@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
+import urllib.error
 from pathlib import Path
 
 from .analyzer import analyze_repo
-from .models import RepoReport
+from .models import ProfileSummary, RepoReport
 from .optimizer import optimize_workflow_file
 from .profiler import profile_repo
 from .reporter import format_json, format_markdown, format_terminal
@@ -66,13 +68,34 @@ def _render(report: RepoReport, fmt: str) -> str:
     return format_terminal(report)
 
 
+def _safe_profile_repo(repo: str, days: int) -> tuple[ProfileSummary | None, bool]:
+    """Fetch live workflow run profile, printing a clean error on failure."""
+    try:
+        return profile_repo(repo, days=days), True
+    except (
+        subprocess.CalledProcessError,
+        FileNotFoundError,
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+        json.JSONDecodeError,
+    ) as exc:
+        err = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
+        print(f"profile failed: {err}", file=sys.stderr)
+        return None, False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
     if args.command == "analyze":
         root = Path(args.path).resolve()
-        profile = profile_repo(args.repo, days=args.days) if args.repo else None
+        profile: ProfileSummary | None = None
+        if args.repo:
+            profile, ok = _safe_profile_repo(args.repo, days=args.days)
+            if not ok:
+                return 1
         count, findings = analyze_repo(root, profile=profile)
         report = RepoReport(
             target=args.repo or root.name,
@@ -87,7 +110,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "profile":
         root = Path(args.path).resolve()
-        profile = profile_repo(args.repo, days=args.days)
+        profile, ok = _safe_profile_repo(args.repo, days=args.days)
+        if not ok:
+            return 1
         count, findings = analyze_repo(root, profile=profile)
         report = RepoReport(
             target=args.repo,

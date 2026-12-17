@@ -636,3 +636,14 @@ def test_auth_rate_limit_evicts_stale_keys(monkeypatch):
     assert auth._is_rate_limited("1.1.1.4", "d@example.com") is False
     assert list(auth._LOGIN_ATTEMPTS.keys()) == [("1.1.1.4", "d@example.com")]
     auth._LOGIN_ATTEMPTS.clear()
+
+
+def test_bin_db_set_active_rejects_non_finite_hours(tmp_path):
+    from bin import db as bin_db
+
+    outputs_file = tmp_path / "outputs.json"
+    outputs_file.write_text("{}", encoding="utf-8")
+
+    for bad_hours in ("nan", "inf", "-inf", "0", "-5", "abc"):
+        with pytest.raises(ValueError, match="hours must be"):
+            bin_db.set_active("res-1", str(outputs_file), bad_hours)
