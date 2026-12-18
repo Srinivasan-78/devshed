@@ -252,3 +252,28 @@ def test_main_concurrent_conversion_determinism(tmp_path, monkeypatch):
 def test_extract_summary_handles_unclosed_hr():
     doc = "---\nActual summary line after horizontal rule.\n"
     assert convert._extract_summary(doc) == "Actual summary line after horizontal rule."
+
+
+def test_compact_markdown_empty_returns_empty_string():
+    assert convert.compact_markdown("") == ""
+    assert convert.compact_markdown("   \n\n\t  \n") == ""
+
+
+def test_convert_one_missing_file_records_failed_instead_of_crashing(tmp_path):
+    cfg = convert.Config(
+        patterns=["*.txt"],
+        output_dir=tmp_path / "out",
+        ocr="off",
+        ocr_lang="eng",
+        ocr_dpi=200,
+        min_chars_per_page=100,
+        max_file_bytes=0,
+        compact=True,
+        merge_into="",
+        fail_on_error=False,
+    )
+    missing = tmp_path / "vanished.txt"
+    result, doc = convert._convert_one(missing, cfg)
+    assert result.status == "failed"
+    assert "FileNotFoundError" in result.error
+    assert doc == ""

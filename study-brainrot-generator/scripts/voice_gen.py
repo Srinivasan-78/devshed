@@ -176,6 +176,14 @@ async def synth_with_retry(i, text, audio_path, boundaries_path):
     raise RuntimeError(f"chunk {i}: TTS failed after {MAX_ATTEMPTS} attempts")
 
 
+MAX_CONCURRENCY = 3
+
+
+async def _synth_bounded(sem, i, text, audio_path, boundaries_path):
+    async with sem:
+        return await synth_with_retry(i, text, audio_path, boundaries_path)
+
+
 async def main_async():
     print(
         f"[voice_gen] starting, edge-tts {getattr(edge_tts, '__version__', 'unknown')}, "
@@ -189,21 +197,22 @@ async def main_async():
     os.makedirs("build/audio", exist_ok=True)
     print(f"[voice_gen] {len(chunks)} chunks to synthesize", flush=True)
 
+    sem = asyncio.Semaphore(MAX_CONCURRENCY)
+    tasks = []
     for i, chunk in enumerate(chunks):
         text = chunk["text"]
         audio_path = f"build/audio/chunk_{i:02d}.mp3"
         boundaries_path = f"build/audio/chunk_{i:02d}.json"
         print(f"[voice_gen] chunk {i + 1}/{len(chunks)}: {len(text.split())} words...", flush=True)
+        tasks.append(_synth_bounded(sem, i, text, audio_path, boundaries_path))
 
-        n_words, n_bytes, estimated = await synth_with_retry(
-            i, text, audio_path, boundaries_path
-        )
-
+    results = await asyncio.gather(*tasks)
+    for i, (n_words, n_bytes, estimated) in enumerate(results):
         if n_words == 0:
             print(f"ERROR: chunk {i} yielded no timings at all", file=sys.stderr, flush=True)
             sys.exit(1)
         source = "estimated" if estimated else "from voice"
-        print(f"[voice_gen]   ok: {n_bytes} bytes, {n_words} word timings ({source})", flush=True)
+        print(f"[voice_gen]   chunk {i + 1} ok: {n_bytes} bytes, {n_words} word timings ({source})", flush=True)
         if estimated and i == 0:
             print(
                 f"[voice_gen] NOTE: voice '{VOICE}' emits no WordBoundary events; "

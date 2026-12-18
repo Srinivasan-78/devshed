@@ -98,7 +98,9 @@ pub fn validate_server_properties(props: &BTreeMap<String, String>) -> Vec<Valid
         }
     }
 
-    let whitelist_enabled = props.get("white-list").map(String::as_str) == Some("true");
+    let whitelist_enabled = props
+        .get("white-list")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
     if !whitelist_enabled {
         issues.push(ValidationIssue {
             key: "white-list".to_string(),
@@ -107,7 +109,10 @@ pub fn validate_server_properties(props: &BTreeMap<String, String>) -> Vec<Valid
                 "white-list is not enabled ('true'); server is open to any authenticated player"
                     .to_string(),
         });
-    } else if props.get("enforce-whitelist").map(String::as_str) != Some("true") {
+    } else if !props
+        .get("enforce-whitelist")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
         issues.push(ValidationIssue {
             key: "enforce-whitelist".to_string(),
             severity: Severity::Warning,
@@ -397,5 +402,13 @@ mod tests {
         assert!(verify_checksum(&path, ChecksumAlgo::Sha256, "deadbeef").is_err());
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn validate_server_properties_whitelist_case_insensitive() {
+        let raw = "online-mode=TRUE\nenable-rcon=false\nwhite-list=TRUE\nenforce-whitelist=TRUE\nmax-players=20\nspawn-protection=16\n";
+        let props = parse_server_properties(raw);
+        let issues = validate_server_properties(&props);
+        assert!(issues.is_empty(), "expected no issues, got {issues:?}");
     }
 }

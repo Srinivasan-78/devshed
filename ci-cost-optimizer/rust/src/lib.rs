@@ -37,7 +37,7 @@ const WINDOWS_SIGNALS: &[&str] = &[
     "powershell",
     "pwsh",
     ".ps1",
-    "choco",
+    "choco ",
     "winget",
     "msbuild",
     "msvc",
@@ -1737,5 +1737,32 @@ jobs:
         assert_eq!(changes.len(), 2);
         assert!(optimized.contains("cache: pip"));
         assert!(optimized.contains("cache-from: type=gha"));
+    }
+
+    #[test]
+    fn windows_signals_does_not_false_match_chocolate() {
+        let yaml = r#"
+name: WinCheck
+on:
+  push:
+    paths-ignore: ['**.md']
+concurrency:
+  group: g
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Print chocolate
+        run: echo chocolate
+"#;
+        let findings = analyze_workflow_str(yaml, ".github/workflows/win.yml");
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule_id == RuleId::ExpensiveRunnerOs),
+            "expected 'chocolate' not to match 'choco ' signal"
+        );
     }
 }

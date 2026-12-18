@@ -97,3 +97,27 @@ def test_cli_profile_failure_returns_nonzero(tmp_path: Path, monkeypatch, capsys
     rc_analyze = main(["analyze", str(tmp_path), "--repo", "owner/repo"])
     assert rc_analyze == 1
     assert "profile failed:" in capsys.readouterr().err
+
+
+def test_cli_open_pr_rejects_dash_branch_and_handles_timeout(tmp_path: Path, monkeypatch, capsys) -> None:
+    import subprocess
+
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "ci.yml").write_text("on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n", encoding="utf-8")
+
+    rc_bad_branch = main(["open-pr", str(tmp_path), "--branch=--evil"])
+    assert rc_bad_branch == 1
+    assert "invalid branch name" in capsys.readouterr().err
+
+    rc_bad_base = main(["open-pr", str(tmp_path), "--base=-evil"])
+    assert rc_bad_base == 1
+    assert "invalid base branch" in capsys.readouterr().err
+
+    def _timeout(*_a, **_kw):
+        raise subprocess.TimeoutExpired(cmd=["git", "checkout"], timeout=30)
+
+    monkeypatch.setattr(subprocess, "run", _timeout)
+    rc_timeout = main(["open-pr", str(tmp_path), "--branch", "chore/test"])
+    assert rc_timeout == 1
+    assert "open-pr failed:" in capsys.readouterr().err

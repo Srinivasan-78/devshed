@@ -647,3 +647,43 @@ def test_bin_db_set_active_rejects_non_finite_hours(tmp_path):
     for bad_hours in ("nan", "inf", "-inf", "0", "-5", "abc"):
         with pytest.raises(ValueError, match="hours must be"):
             bin_db.set_active("res-1", str(outputs_file), bad_hours)
+
+
+def test_app_db_closes_broken_connection_on_operational_error(monkeypatch):
+    import psycopg2
+    from app import db as app_db
+
+    putconn_calls = []
+
+    class FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, *_a, **_kw):
+            raise psycopg2.OperationalError("connection reset by peer")
+
+    class FakeConn:
+        closed = 0
+
+        def cursor(self, **_kw):
+            return FakeCursor()
+
+        def rollback(self):
+            pass
+
+    class FakePool:
+        def getconn(self):
+            return FakeConn()
+
+        def putconn(self, conn, close=False):
+            putconn_calls.append((conn, close))
+
+    monkeypatch.setattr(app_db, "_POOL", FakePool())
+    with pytest.raises(psycopg2.OperationalError):
+        app_db.query_one("SELECT 1")
+
+    assert len(putconn_calls) == 1
+    assert putconn_calls[0][1] is True

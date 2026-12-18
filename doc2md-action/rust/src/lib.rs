@@ -482,16 +482,11 @@ pub fn build_llms_txt(entries: &[DocEntry]) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
-/// Return the largest byte index `<= max_bytes` that lies on a UTF-8 char boundary.
-fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
-    if max_bytes >= s.len() {
-        return s.len();
-    }
-    let mut idx = max_bytes;
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
+/// Return the byte index of the `max_chars`-th Unicode scalar value, or `s.len()`.
+fn byte_index_for_chars(s: &str, max_chars: usize) -> usize {
+    s.char_indices()
+        .nth(max_chars)
+        .map_or(s.len(), |(idx, _)| idx)
 }
 
 /// Concatenate converted Markdown documents into `llms-full.txt`, truncating to
@@ -511,26 +506,33 @@ pub fn build_llms_full_txt(entries: &[DocEntry], token_budget: Option<usize>) ->
     };
 
     let max_chars = budget.saturating_mul(4);
+    let sep_chars = separator.chars().count();
+    let notice_chars = TRUNCATION_NOTICE.chars().count();
     let mut parts: Vec<String> = Vec::new();
-    let mut current_len = 0usize;
+    let mut current_chars = 0usize;
 
     for entry in entries {
         let doc = entry.content.as_str();
-        let prefix = if parts.is_empty() { "" } else { separator };
-        let needed = prefix.len() + doc.len();
-        if current_len + needed <= max_chars {
+        let doc_chars = doc.chars().count();
+        let (prefix, prefix_chars) = if parts.is_empty() {
+            ("", 0)
+        } else {
+            (separator, sep_chars)
+        };
+        let needed_chars = prefix_chars.saturating_add(doc_chars);
+        if current_chars.saturating_add(needed_chars) <= max_chars {
             parts.push(format!("{prefix}{doc}"));
-            current_len += needed;
+            current_chars += needed_chars;
             continue;
         }
 
-        let remaining = max_chars
-            .saturating_sub(current_len)
-            .saturating_sub(prefix.len())
-            .saturating_sub(TRUNCATION_NOTICE.len());
+        let remaining_chars = max_chars
+            .saturating_sub(current_chars)
+            .saturating_sub(prefix_chars)
+            .saturating_sub(notice_chars);
 
-        if remaining >= 40 {
-            let bound = floor_char_boundary(doc, remaining);
+        if remaining_chars >= 40 {
+            let bound = byte_index_for_chars(doc, remaining_chars);
             let mut snippet = &doc[..bound];
             let cut = snippet
                 .rfind('\n')
@@ -544,12 +546,12 @@ pub fn build_llms_full_txt(entries: &[DocEntry], token_budget: Option<usize>) ->
             }
             parts.push(format!("{prefix}{}{TRUNCATION_NOTICE}", snippet.trim_end()));
         } else if parts.is_empty() {
-            let budget_chars = max_chars.saturating_sub(TRUNCATION_NOTICE.len());
+            let budget_chars = max_chars.saturating_sub(notice_chars);
             if budget_chars > 0 {
-                let bound = floor_char_boundary(doc, budget_chars);
+                let bound = byte_index_for_chars(doc, budget_chars);
                 parts.push(format!("{}{TRUNCATION_NOTICE}", doc[..bound].trim_end()));
             } else {
-                let bound = floor_char_boundary(doc, max_chars);
+                let bound = byte_index_for_chars(doc, max_chars);
                 parts.push(doc[..bound].to_string());
             }
         }
@@ -558,7 +560,7 @@ pub fn build_llms_full_txt(entries: &[DocEntry], token_budget: Option<usize>) ->
 
     let mut result = parts.concat();
     if !result.is_empty() && estimate_tokens(&result) > budget {
-        let bound = floor_char_boundary(&result, max_chars);
+        let bound = byte_index_for_chars(&result, max_chars);
         result.truncate(bound);
     }
     result
@@ -715,5 +717,36 @@ mod tests {
             extract_summary(doc, 120),
             "Actual summary line after horizontal rule."
         );
+    }
+
+    #[test]
+    fn compact_markdown_empty_returns_empty() {
+        assert_eq!(compact_markdown(""), "");
+        assert_eq!(compact_markdown("   \n\n\t \n"), "");
+    }
+
+    #[test]
+    fn build_llms_full_txt_counts_utf8_chars_not_bytes() {
+        // 40 emoji = 40 chars (10 tokens), 160 UTF-8 bytes.
+        // With budget=25 (100 chars), both 40-char docs (80 + 7 sep = 87 chars <= 100) fit!
+        let emoji_doc = "🚀".repeat(40);
+        let entries = vec![
+            DocEntry {
+                source: "a.md".to_string(),
+                output: "out/a.md".to_string(),
+                kind: "text".to_string(),
+                content: emoji_doc.clone(),
+            },
+            DocEntry {
+                source: "b.md".to_string(),
+                output: "out/b.md".to_string(),
+                kind: "text".to_string(),
+                content: emoji_doc,
+            },
+        ];
+        let full = build_llms_full_txt(&entries, Some(25));
+        assert!(full.contains("\n\n---\n\n"));
+        assert!(!full.contains(TRUNCATION_NOTICE));
+        assert!(estimate_tokens(&full) <= 25);
     }
 }

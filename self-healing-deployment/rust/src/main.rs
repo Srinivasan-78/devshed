@@ -35,8 +35,8 @@ enum Commands {
         #[arg(long, default_value_t = 10.0)]
         max_delay: f64,
         /// Per-request timeout in seconds (> 0).
-        #[arg(long, default_value_t = 3)]
-        timeout: u64,
+        #[arg(long, default_value_t = 3.0)]
+        timeout: f64,
         /// Maximum acceptable response time in milliseconds (> 0).
         #[arg(long, default_value_t = 1500.0)]
         max_response_ms: f64,

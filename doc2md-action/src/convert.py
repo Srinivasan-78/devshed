@@ -248,7 +248,8 @@ def compact_markdown(text: str) -> str:
                     had_fence_before = True
 
     flush_prose(fence_after=False)
-    return "\n".join(out).strip() + "\n"
+    body = "\n".join(out).strip()
+    return f"{body}\n" if body else ""
 
 
 def approx_tokens(text: str) -> int:
@@ -284,7 +285,7 @@ def ocr_image_bytes(data: bytes, cfg: Config) -> str:
         for frame in ImageSequence.Iterator(image):
             if frame.mode not in {"L", "RGB"}:
                 frame = frame.convert("RGB")
-            text = pytesseract.image_to_string(frame, lang=cfg.ocr_lang).strip()
+            text = pytesseract.image_to_string(frame, lang=cfg.ocr_lang, timeout=60).strip()
             if text and text not in texts:
                 texts.append(text)
     return "\n\n".join(texts)
@@ -690,7 +691,14 @@ def _convert_one(source: Path, cfg: Config) -> tuple[Result, str]:
         display = os.path.relpath(source, Path.cwd())
     except ValueError:
         display = str(source)
-    result = Result(source=display, source_bytes=source.stat().st_size)
+    result = Result(source=display)
+
+    try:
+        result.source_bytes = source.stat().st_size
+    except OSError as exc:
+        result.status = "failed"
+        result.error = f"{type(exc).__name__}: {exc}"
+        return result, ""
 
     if cfg.max_file_bytes and result.source_bytes > cfg.max_file_bytes:
         result.status = "skipped"
