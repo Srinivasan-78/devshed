@@ -16,6 +16,9 @@ install -d -o "$MC_USER" -g "$MC_USER" -m 750 "$MC_BACKUP_DIR"
 # The dimension folders are named after level-name, which is configurable.
 level="$(grep -m1 '^level-name=' "$MC_ROOT/server.properties" 2>/dev/null | cut -d= -f2- | tr -d '\r' || true)"
 level="${level:-world}"
+case "$level" in
+  ""|.|..|*/*|*..*) die "invalid level-name '$level' in $MC_ROOT/server.properties" ;;
+esac
 
 worlds=()
 for d in "$level" "${level}_nether" "${level}_the_end"; do

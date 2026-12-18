@@ -98,8 +98,11 @@ if docker ps -aq --filter "name=^/${APP_NAME}-active$" | grep -q .; then
 fi
 
 # 3. Run new container
-echo "Starting new container on port $HOST_PORT..."
-if ! docker run -d --name "$APP_NAME-active" -p "$HOST_PORT:$CONTAINER_PORT" \
+echo "Starting new container on 127.0.0.1:$HOST_PORT..."
+if ! docker run -d --name "$APP_NAME-active" \
+  --memory "${CONTAINER_MEMORY_LIMIT:-256m}" \
+  --cpus "${CONTAINER_CPU_LIMIT:-0.5}" \
+  -p "127.0.0.1:$HOST_PORT:$CONTAINER_PORT" \
   -e "APP_VERSION=$TARGET_VERSION" -e "FORCE_FAIL=$FORCE_FAIL" \
   -e "STARTUP_DELAY=${STARTUP_DELAY:-0}" \
   "$IMAGE_NAME:$TARGET_VERSION" >/dev/null; then

@@ -129,8 +129,9 @@ function isBlockedHostname(rawHost) {
   if (
     host === "::1" ||
     host === "::" ||
-    host.startsWith("fe80:") ||
+    /^fe[89ab][0-9a-f]:/.test(host) ||
     /^f[cd][0-9a-f]{2}:/.test(host) ||
+    /^ff[0-9a-f]{2}:/.test(host) ||
     host.startsWith("64:ff9b:") ||
     host.startsWith("100::") ||
     host.startsWith("2001:db8:")
@@ -140,6 +141,12 @@ function isBlockedHostname(rawHost) {
   if (host.startsWith("::ffff:")) {
     const mapped = host.slice("::ffff:".length);
     if (isBlockedMappedIpv4(mapped)) return true;
+  } else if (host.startsWith("::")) {
+    const rest = host.slice(2);
+    // IPv4-compatible IPv6 (e.g. [::127.0.0.1] normalized by URL() to ::7f00:1)
+    if (isBlockedMappedIpv4(rest) || /^[0-9a-f]{1,4}$/i.test(rest)) {
+      return true;
+    }
   }
   // Block integer / hex IPv4 literals (e.g. 2130706433 or 0x7f000001)
   if (/^(0x[0-9a-f]+|\d+)$/i.test(host)) {
@@ -216,6 +223,25 @@ function fetchWithTimeout(url, init = {}, timeoutMs = PROBE_TIMEOUT_MS) {
   return fetch(url, opts);
 }
 
+const SAFE_PROXY_MEDIA_TYPES = new Set([
+  "application/json",
+  "text/plain",
+  "text/markdown",
+  "text/csv",
+  "text/tab-separated-values",
+]);
+
+function sanitizeProxyContentType(rawContentType) {
+  const mediaType = String(rawContentType || "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  if (SAFE_PROXY_MEDIA_TYPES.has(mediaType)) {
+    return `${mediaType}; charset=utf-8`;
+  }
+  return "text/plain; charset=utf-8";
+}
+
 async function handleFetchUrl(urlParam) {
   const check = validateExternalUrl(urlParam);
   if (!check.ok) {
@@ -245,11 +271,13 @@ async function handleFetchUrl(urlParam) {
     return jsonResponse({ ok: false, error: bodyResult.error }, bodyResult.status);
   }
 
-  const contentType = upstream.headers.get("content-type") || "text/plain; charset=utf-8";
+  const contentType = sanitizeProxyContentType(upstream.headers.get("content-type"));
   return new Response(bodyResult.text, {
     status: upstream.status,
     headers: {
       "Content-Type": contentType,
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
       "X-Edge-Proxy": "devshed-edge-api",
       ...CORS_HEADERS,
     },
@@ -458,6 +486,8 @@ export async function handleRequest(request, env = {}, ctx = {}) {
       status: 200,
       headers: {
         "Content-Type": "image/svg+xml; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'",
         "Cache-Control": "public, max-age=300",
         ...CORS_HEADERS,
       },
