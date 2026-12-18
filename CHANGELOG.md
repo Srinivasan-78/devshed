@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.7.2](https://github.com/Srinivasan-78/devshed/compare/v0.7.1...v0.7.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **pdf,csp:** allow blob: in frame-src CSP and use native &lt;a download&gt; ([#215](https://github.com/Srinivasan-78/devshed/issues/215)) ([15a399e](https://github.com/Srinivasan-78/devshed/commit/15a399eb10ae83324dc24d6a8c441c6849f8610f))
+* **perf,reliability:** harden Python/Rust backends and parity ([#223](https://github.com/Srinivasan-78/devshed/issues/223)) ([9bdc175](https://github.com/Srinivasan-78/devshed/commit/9bdc1755b1cb5fb751c46669865a256411d75b83))
+* **ux-a11y:** fix contrast, CSS vars, standalone theme toggle, focus, touch targets, and non-blocking PDF dialog ([#224](https://github.com/Srinivasan-78/devshed/issues/224)) ([93a78c5](https://github.com/Srinivasan-78/devshed/commit/93a78c5bcf4702d93bb88cdbef3beb6046145a61))
+
 ## [0.7.1](https://github.com/Srinivasan-78/devshed/compare/v0.7.0...v0.7.1) (2026-12-17)
 
 
