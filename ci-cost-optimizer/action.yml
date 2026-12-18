@@ -20,7 +20,7 @@ runs:
   using: composite
   steps:
     - name: Set up Python
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
       with:
         python-version: "3.13"
 
@@ -37,6 +37,12 @@ runs:
         INPUT_FORMAT: ${{ inputs.format }}
         INPUT_FAIL: ${{ inputs.fail-on-findings }}
       run: |
+        case "$INPUT_PATH" in
+          -*)
+            echo "::error::Invalid path '$INPUT_PATH': must not start with '-'" >&2
+            exit 1
+            ;;
+        esac
         args=("$INPUT_PATH" --format "$INPUT_FORMAT")
         if [ "$INPUT_FAIL" = "true" ]; then
           args+=(--fail-on-findings)

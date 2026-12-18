@@ -41,6 +41,12 @@ test("SSRF policy blocks private, loopback, metadata, non-https, and local hosts
     "https://255.255.255.255/",
     "https://[fc00::1]/",
     "https://[fd12:3456:789a::1]/",
+    "https://[::127.0.0.1]/",
+    "https://[::169.254.169.254]/",
+    "https://[fe81::1]/",
+    "https://[febf::1]/",
+    "https://[ff02::1]/",
+    "https://[64:ff9b:1::127.0.0.1]/",
   ];
 
   for (const url of blocked) {
@@ -112,6 +118,8 @@ test("GET /devshed/api/badge escapes XSS payloads and sanitizes colors", async (
   const res = await worker.fetch(req);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+  assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(res.headers.get("content-security-policy"), "default-src 'none'");
   const text = await res.text();
   assert.match(text, /^<svg /);
   assert.match(text, /CI Cost/);
@@ -150,6 +158,43 @@ test("GET /devshed/api/gh-workflows validates repo format and fetches YAML", asy
     assert.equal(body.count, 1);
     assert.equal(body.workflows[0].name, "ci.yml");
     assert.match(body.workflows[0].content, /name: CI/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("GET /devshed/api/fetch-url neutralizes active Content-Types and sets sandbox CSP", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const activeType of ["text/html; charset=utf-8", "image/svg+xml", "application/xhtml+xml"]) {
+      globalThis.fetch = async () =>
+        new Response("<svg onload=alert(1)>", {
+          status: 200,
+          headers: { "content-type": activeType },
+        });
+      const req = new Request(
+        `https://srinidevops.com/devshed/api/fetch-url?url=${encodeURIComponent("https://example.com/page")}`
+      );
+      const res = await worker.fetch(req);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "text/plain; charset=utf-8");
+      assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(res.headers.get("content-security-policy"), "default-src 'none'; sandbox");
+    }
+
+    globalThis.fetch = async () =>
+      new Response('{"ok":true}', {
+        status: 200,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      });
+    const jsonReq = new Request(
+      `https://srinidevops.com/devshed/api/fetch-url?url=${encodeURIComponent("https://example.com/data.json")}`
+    );
+    const jsonRes = await worker.fetch(jsonReq);
+    assert.equal(jsonRes.status, 200);
+    assert.equal(jsonRes.headers.get("content-type"), "application/json; charset=utf-8");
+    assert.equal(jsonRes.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(jsonRes.headers.get("content-security-policy"), "default-src 'none'; sandbox");
   } finally {
     globalThis.fetch = originalFetch;
   }
