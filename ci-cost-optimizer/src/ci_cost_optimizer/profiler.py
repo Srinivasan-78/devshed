@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -102,6 +103,16 @@ def profile_from_runs_data(
     )
 
 
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def validate_repo_slug(repo: str) -> str:
+    """Ensure `repo` is a strict `owner/repo` slug with no path traversal."""
+    if not _REPO_RE.match(repo or "") or ".." in repo:
+        raise ValueError(f"invalid repository slug {repo!r}; expected owner/repo")
+    return repo
+
+
 def _fetch_runs_page(
     repo: str,
     since: str,
@@ -110,6 +121,7 @@ def _fetch_runs_page(
     opener: urllib.request.OpenerDirector | None = None,
 ) -> dict[str, Any]:
     """Fetch a single page of workflow runs from GitHub."""
+    validate_repo_slug(repo)
     endpoint = f"repos/{repo}/actions/runs?per_page=100&page={page}&created=%3E%3D{since}"
     if token:
         req = urllib.request.Request(
@@ -136,6 +148,7 @@ def _fetch_runs_page(
 
 def fetch_github_runs(repo: str, days: int = 30, max_pages: int = 3) -> list[dict[str, Any]]:
     """Fetch recent workflow runs for `owner/repo` via `gh api` or `GITHUB_TOKEN`."""
+    validate_repo_slug(repo)
     if max_pages < 1:
         return []
 

@@ -74,11 +74,13 @@ def _safe_profile_repo(repo: str, days: int) -> tuple[ProfileSummary | None, boo
         return profile_repo(repo, days=days), True
     except (
         subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
         FileNotFoundError,
         urllib.error.URLError,
         TimeoutError,
         OSError,
         json.JSONDecodeError,
+        ValueError,
     ) as exc:
         err = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
         print(f"profile failed: {err}", file=sys.stderr)
@@ -158,6 +160,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"No workflow YAML files found in {wf_dir}", file=sys.stderr)
             return 1
 
+        if args.branch.startswith("-"):
+            print(f"open-pr failed: invalid branch name {args.branch!r}", file=sys.stderr)
+            return 1
+        if args.base and args.base.startswith("-"):
+            print(f"open-pr failed: invalid base branch {args.base!r}", file=sys.stderr)
+            return 1
+
         count, findings = analyze_repo(root)
         report = RepoReport(
             target=root.name,
@@ -193,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
                 check=True,
                 text=True,
                 capture_output=True,
+                timeout=30,
             )
             changed_paths: list[str] = []
             for wf in files:
@@ -208,13 +218,21 @@ def main(argv: list[str] | None = None) -> int:
                 print("All workflows are already optimized; no PR needed.")
                 return 0
 
-            subprocess.run(["git", "add", *changed_paths], cwd=root, check=True, text=True, capture_output=True)
+            subprocess.run(
+                ["git", "add", *changed_paths],
+                cwd=root,
+                check=True,
+                text=True,
+                capture_output=True,
+                timeout=30,
+            )
             subprocess.run(
                 ["git", "commit", "-m", args.title],
                 cwd=root,
                 check=True,
                 text=True,
                 capture_output=True,
+                timeout=30,
             )
             subprocess.run(
                 ["git", "push", "-u", "origin", args.branch],
@@ -222,14 +240,22 @@ def main(argv: list[str] | None = None) -> int:
                 check=True,
                 text=True,
                 capture_output=True,
+                timeout=60,
             )
             gh_cmd = ["gh", "pr", "create", "--title", args.title, "--body", pr_body]
             if args.base:
                 gh_cmd.extend(["--base", args.base])
-            pr_proc = subprocess.run(gh_cmd, cwd=root, check=True, text=True, capture_output=True)
+            pr_proc = subprocess.run(
+                gh_cmd,
+                cwd=root,
+                check=True,
+                text=True,
+                capture_output=True,
+                timeout=60,
+            )
             print(pr_proc.stdout.strip())
             return 0
-        except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as exc:
             err = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
             print(f"open-pr failed: {err}", file=sys.stderr)
             return 1

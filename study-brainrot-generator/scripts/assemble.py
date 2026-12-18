@@ -21,14 +21,34 @@ SEGMENTS_DIR = f"{BUILD_DIR}/segments"
 WORDS_PER_LINE = 3
 FPS = 30
 CRF = "23"
+def _env_int(name, default, minimum=1):
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return max(minimum, int(raw))
+    except ValueError:
+        return default
+
+
+def _env_float(name, default, minimum=0.1):
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        return val if val >= minimum else default
+    except ValueError:
+        return default
+
+
 FFMPEG_PRESET = (os.environ.get("FFMPEG_PRESET") or "veryfast").strip()
-PRESET = FFMPEG_PRESET
-ASSEMBLE_WORKERS = max(1, int(os.environ.get("ASSEMBLE_WORKERS") or min(4, os.cpu_count() or 1)))
+ASSEMBLE_WORKERS = _env_int("ASSEMBLE_WORKERS", min(4, os.cpu_count() or 1))
 
 # Short-form target. A chunk is never split across videos.
 # `or` not a default arg: an unset GitHub Actions variable expands to an empty string.
-MAX_VIDEO_SECONDS = float(os.environ.get("MAX_VIDEO_SECONDS") or 55)
-FFMPEG_TIMEOUT = int(os.environ.get("FFMPEG_TIMEOUT") or 300)
+MAX_VIDEO_SECONDS = _env_float("MAX_VIDEO_SECONDS", 55.0)
+FFMPEG_TIMEOUT = _env_int("FFMPEG_TIMEOUT", 300)
 
 # Silence padded around each chunk so segments don't cut abruptly.
 LEAD_IN = 0.25
@@ -72,18 +92,13 @@ def get_ass_header(caption_style=None):
     )
 
 
-ASS_HEADER = get_ass_header("bold")
-
-
 def run(cmd, timeout=FFMPEG_TIMEOUT):
     try:
         result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        print(f"ERROR: command timed out after {timeout}s: {' '.join(cmd)}", file=sys.stderr)
-        sys.exit(1)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"command timed out after {timeout}s: {' '.join(cmd)}") from exc
     if result.returncode != 0:
-        print(f"ERROR: command failed: {' '.join(cmd)}\n{result.stderr}", file=sys.stderr)
-        sys.exit(1)
+        raise RuntimeError(f"command failed: {' '.join(cmd)}\n{result.stderr}")
     return result.stdout
 
 
@@ -98,12 +113,10 @@ def get_duration(path):
     raw = out.strip()
     try:
         duration = float(raw)
-    except ValueError:
-        print(f"ERROR: ffprobe returned invalid duration {raw!r} for {path}", file=sys.stderr)
-        sys.exit(1)
+    except ValueError as exc:
+        raise RuntimeError(f"ffprobe returned invalid duration {raw!r} for {path}") from exc
     if duration <= 0:
-        print(f"ERROR: ffprobe returned non-positive duration {duration} for {path}", file=sys.stderr)
-        sys.exit(1)
+        raise RuntimeError(f"ffprobe returned non-positive duration {duration} for {path}")
     return duration
 
 
@@ -248,11 +261,7 @@ def make_segment(index, audio_path, boundaries_path, bg_list, out_path, trim=0.0
     with open(boundaries_path, encoding="utf-8") as f:
         boundaries = json.load(f)
     if not boundaries:
-        print(
-            f"ERROR: chunk {index} has no word timings — captions would be missing.",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+        raise RuntimeError(f"chunk {index} has no word timings — captions would be missing.")
 
     ass_path = f"{SEGMENTS_DIR}/chunk_{index:02d}.ass"
     build_ass(boundaries, ass_path, offset=LEAD_IN)
@@ -416,4 +425,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)

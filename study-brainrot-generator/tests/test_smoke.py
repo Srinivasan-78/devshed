@@ -378,3 +378,58 @@ def test_ass_timestamp_clamps_negative_seconds():
 
     assert assemble.ass_timestamp(-1.5) == "0:00:00.00"
     assert assemble.ass_timestamp(0.0) == "0:00:00.00"
+
+
+def test_assemble_worker_error_raises_runtime_error_and_safe_env(tmp_path, monkeypatch):
+    assemble = importlib.import_module("assemble")
+    monkeypatch.setenv("ASSEMBLE_WORKERS", "not-a-number")
+    monkeypatch.setenv("MAX_VIDEO_SECONDS", "bad-float")
+    reloaded = importlib.reload(assemble)
+    assert reloaded.ASSEMBLE_WORKERS >= 1
+    assert reloaded.MAX_VIDEO_SECONDS == pytest.approx(55.0)
+    monkeypatch.delenv("ASSEMBLE_WORKERS", raising=False)
+    monkeypatch.delenv("MAX_VIDEO_SECONDS", raising=False)
+    importlib.reload(assemble)
+
+    empty_bounds = tmp_path / "empty.json"
+    empty_bounds.write_text("[]", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="no word timings"):
+        assemble.make_segment(
+            0,
+            str(tmp_path / "a.mp3"),
+            str(empty_bounds),
+            str(tmp_path / "bg.txt"),
+            str(tmp_path / "out.mp4"),
+            duration=1.0,
+        )
+
+
+def test_voice_gen_bounded_concurrency_preserves_order(tmp_path, monkeypatch):
+    import asyncio
+
+    voice_gen = importlib.import_module("voice_gen")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "script.json").write_text(
+        json.dumps({"chunks": [{"text": f"chunk {i}"} for i in range(5)]}),
+        encoding="utf-8",
+    )
+
+    in_flight = 0
+    max_seen = 0
+    seen_order = []
+
+    async def fake_synth_with_retry(i, _text, _audio_path, _bounds_path):
+        nonlocal in_flight, max_seen
+        in_flight += 1
+        max_seen = max(max_seen, in_flight)
+        await asyncio.sleep(0.01 * (5 - i))
+        in_flight -= 1
+        seen_order.append(i)
+        return (2, 100 + i, False)
+
+    monkeypatch.setattr(voice_gen, "synth_with_retry", fake_synth_with_retry)
+    asyncio.run(voice_gen.main_async())
+
+    assert 1 <= max_seen <= voice_gen.MAX_CONCURRENCY
+    assert sorted(seen_order) == [0, 1, 2, 3, 4]

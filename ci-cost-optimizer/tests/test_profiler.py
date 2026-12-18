@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from ci_cost_optimizer import profiler
 from ci_cost_optimizer.profiler import fetch_github_runs, profile_from_runs_data
 
@@ -83,3 +85,12 @@ def test_fetch_github_runs_stops_early_when_first_page_incomplete(monkeypatch: A
     runs = fetch_github_runs("acme/app", days=30, max_pages=3)
     assert len(runs) == 10
     assert pages_called == [1]
+
+
+@pytest.mark.parametrize(
+    "bad_repo",
+    ["", "noslash", "a/b/c", "../etc/passwd", "owner/repo?foo=1", "owner/.."],
+)
+def test_fetch_github_runs_rejects_invalid_repo_slug(bad_repo):
+    with pytest.raises(ValueError, match="invalid repository slug"):
+        fetch_github_runs(bad_repo)

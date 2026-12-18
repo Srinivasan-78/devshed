@@ -5,6 +5,7 @@ applied idempotently on container start by ``bin/entrypoint.sh``; there is no
 migration tool — schema changes are made directly in ``db/schema.sql``.
 """
 from contextlib import contextmanager
+import threading
 
 import psycopg2
 import psycopg2.extras
@@ -14,22 +15,45 @@ from app import settings
 
 # .env may still carry the SQLAlchemy-style scheme; psycopg2 wants plain.
 _DSN = settings.DATABASE_URL.replace("postgresql+psycopg2://", "postgresql://")
-_POOL = psycopg2.pool.ThreadedConnectionPool(1, 10, dsn=_DSN)
+_POOL = None
+_POOL_LOCK = threading.Lock()
+_CONNECT_TIMEOUT_SECONDS = 10
+
+
+def _get_pool():
+    global _POOL
+    if _POOL is None:
+        with _POOL_LOCK:
+            if _POOL is None:
+                _POOL = psycopg2.pool.ThreadedConnectionPool(
+                    1, 10, dsn=_DSN, connect_timeout=_CONNECT_TIMEOUT_SECONDS
+                )
+    return _POOL
 
 
 @contextmanager
 def _cursor(commit):
-    conn = _POOL.getconn()
+    pool = _get_pool()
+    conn = pool.getconn()
+    broken = False
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             yield cur
         conn.commit() if commit else conn.rollback()
+    except (psycopg2.OperationalError, psycopg2.InterfaceError):
+        broken = True
+        if not getattr(conn, "closed", True):
+            try:
+                conn.rollback()
+            except psycopg2.Error:
+                pass
+        raise
     except Exception:
-        if not conn.closed:
+        if not getattr(conn, "closed", True):
             conn.rollback()
         raise
     finally:
-        _POOL.putconn(conn, close=bool(conn.closed))
+        pool.putconn(conn, close=bool(getattr(conn, "closed", False)) or broken)
 
 
 def query_all(sql, params=None):

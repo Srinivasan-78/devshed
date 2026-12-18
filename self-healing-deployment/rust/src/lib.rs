@@ -3,6 +3,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fs2::FileExt;
@@ -106,11 +108,16 @@ fn is_healthy_payload(body: &Value) -> bool {
 ///
 /// A check is considered `ok` only when the HTTP status is 200 and the response
 /// body is a JSON object with `"status": "healthy"`.
-pub fn check_once(url: &str, timeout_secs: u64) -> HealthCheckResult {
-    let start = Instant::now();
-    let timeout = Duration::from_secs(timeout_secs);
+pub fn check_once(url: &str, timeout_secs: f64) -> HealthCheckResult {
+    let agent = ureq::Agent::new();
+    check_once_with_agent(&agent, url, timeout_secs)
+}
 
-    match ureq::get(url).timeout(timeout).call() {
+fn check_once_with_agent(agent: &ureq::Agent, url: &str, timeout_secs: f64) -> HealthCheckResult {
+    let start = Instant::now();
+    let timeout = Duration::from_secs_f64(timeout_secs.max(0.001));
+
+    match agent.get(url).timeout(timeout).call() {
         Ok(resp) => {
             let status = resp.status();
             let elapsed_ms = round_one_decimal(start.elapsed().as_secs_f64() * 1000.0);
@@ -191,7 +198,7 @@ pub fn validate(
     delay_secs: f64,
     backoff: f64,
     max_delay_secs: f64,
-    timeout_secs: u64,
+    timeout_secs: f64,
     max_response_ms: f64,
 ) -> Result<ValidationSummary, String> {
     if url.trim().is_empty() {
@@ -209,18 +216,21 @@ pub fn validate(
     if !max_delay_secs.is_finite() || max_delay_secs < 0.0 {
         return Err("--max-delay must be >= 0".to_string());
     }
-    if timeout_secs == 0 {
+    if !timeout_secs.is_finite() || timeout_secs <= 0.0 {
         return Err("--timeout must be > 0".to_string());
     }
     if !max_response_ms.is_finite() || max_response_ms <= 0.0 {
         return Err("--max-response-ms must be > 0".to_string());
     }
 
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs_f64(timeout_secs))
+        .build();
     let mut attempts = Vec::with_capacity(retries as usize);
     let mut wait = delay_secs;
 
     for attempt in 1..=retries {
-        let mut result = check_once(url, timeout_secs);
+        let mut result = check_once_with_agent(&agent, url, timeout_secs);
         result.attempt = Some(attempt);
 
         if result.ok {
@@ -414,8 +424,19 @@ fn append_log_event_locked(
     Ok(total_events)
 }
 
-/// Runs a minimal synchronous HTTP server on `addr` exposing `/`, `/health`,
-/// and `/version` without an async runtime.
+const MAX_HTTP_WORKERS: usize = 32;
+
+struct ActiveConnectionGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveConnectionGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Runs a minimal HTTP server on `addr` exposing `/`, `/health`, and `/version`,
+/// handling each connection on a bounded worker thread so a stalled client cannot
+/// head-of-line block other health checks.
 pub fn serve(
     addr: &str,
     version: &str,
@@ -429,11 +450,23 @@ pub fn serve(
     let started_at = Instant::now();
     let listener =
         TcpListener::bind(addr).map_err(|err| format!("failed to bind {addr}: {err}"))?;
+    let version: Arc<str> = Arc::from(version);
+    let active = Arc::new(AtomicUsize::new(0));
 
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
-                handle_http_connection(stream, version, force_fail, started_at);
+                if active.load(Ordering::Acquire) >= MAX_HTTP_WORKERS {
+                    drop(stream);
+                    continue;
+                }
+                active.fetch_add(1, Ordering::AcqRel);
+                let active_clone = Arc::clone(&active);
+                let version_clone = Arc::clone(&version);
+                std::thread::spawn(move || {
+                    let _guard = ActiveConnectionGuard(active_clone);
+                    handle_http_connection(stream, &version_clone, force_fail, started_at);
+                });
             }
             Err(err) => {
                 eprintln!("accept error: {err}");
@@ -517,7 +550,7 @@ fn handle_http_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
     use std::thread;
 
@@ -604,7 +637,7 @@ mod tests {
             )
         });
 
-        let res = check_once(&server.url("/health"), 2);
+        let res = check_once(&server.url("/health"), 2.0);
         assert!(res.ok);
         assert_eq!(res.http_status, Some(200));
         assert!(res.elapsed_ms.is_some());
@@ -621,7 +654,7 @@ mod tests {
             )
         });
 
-        let res = check_once(&server.url("/health"), 2);
+        let res = check_once(&server.url("/health"), 2.0);
         assert!(!res.ok);
         assert_eq!(res.http_status, Some(500));
         assert!(res.error.is_some());
@@ -637,7 +670,7 @@ mod tests {
             )
         });
 
-        let res = check_once(&server.url("/health"), 2);
+        let res = check_once(&server.url("/health"), 2.0);
         assert!(!res.ok);
         assert_eq!(res.http_status, Some(200));
         assert_eq!(res.body, Some(serde_json::json!(["healthy"])));
@@ -662,7 +695,7 @@ mod tests {
             }
         });
 
-        let summary = validate(&server.url("/health"), 4, 0.01, 2.0, 0.1, 2, 1500.0)
+        let summary = validate(&server.url("/health"), 4, 0.01, 2.0, 0.1, 2.0, 1500.0)
             .expect("validate should succeed");
         assert!(summary.healthy);
         assert_eq!(summary.attempts.len(), 3);
@@ -683,7 +716,7 @@ mod tests {
             )
         });
 
-        let summary = validate(&server.url("/health"), 2, 0.0, 1.0, 1.0, 2, 10.0)
+        let summary = validate(&server.url("/health"), 2, 0.0, 1.0, 1.0, 2.0, 10.0)
             .expect("validate should return summary");
         assert!(!summary.healthy);
         assert_eq!(summary.attempts.len(), 2);
@@ -697,13 +730,13 @@ mod tests {
     #[test]
     fn validate_rejects_invalid_cli_bounds() {
         let url = "http://127.0.0.1:8080/health";
-        assert!(validate("", 3, 1.0, 1.0, 5.0, 2, 1000.0).is_err());
-        assert!(validate(url, 0, 1.0, 1.0, 5.0, 2, 1000.0).is_err());
-        assert!(validate(url, 3, -0.1, 1.0, 5.0, 2, 1000.0).is_err());
-        assert!(validate(url, 3, 1.0, 0.5, 5.0, 2, 1000.0).is_err());
-        assert!(validate(url, 3, 1.0, 1.0, -1.0, 2, 1000.0).is_err());
-        assert!(validate(url, 3, 1.0, 1.0, 5.0, 0, 1000.0).is_err());
-        assert!(validate(url, 3, 1.0, 1.0, 5.0, 2, 0.0).is_err());
+        assert!(validate("", 3, 1.0, 1.0, 5.0, 2.0, 1000.0).is_err());
+        assert!(validate(url, 0, 1.0, 1.0, 5.0, 2.0, 1000.0).is_err());
+        assert!(validate(url, 3, -0.1, 1.0, 5.0, 2.0, 1000.0).is_err());
+        assert!(validate(url, 3, 1.0, 0.5, 5.0, 2.0, 1000.0).is_err());
+        assert!(validate(url, 3, 1.0, 1.0, -1.0, 2.0, 1000.0).is_err());
+        assert!(validate(url, 3, 1.0, 1.0, 5.0, 0.0, 1000.0).is_err());
+        assert!(validate(url, 3, 1.0, 1.0, 5.0, 2.0, 0.0).is_err());
     }
 
     #[test]
@@ -809,5 +842,60 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
         drop(stream);
         let _ = client_thread.join();
+    }
+
+    #[test]
+    fn check_once_supports_fractional_timeout() {
+        let server = spawn_mock_server(1, |_, _| {
+            (
+                "200 OK".to_string(),
+                r#"{"status":"healthy"}"#.to_string(),
+                Duration::from_millis(250),
+            )
+        });
+        let res = check_once(&server.url("/health"), 0.05);
+        assert!(!res.ok);
+        assert!(res.error.is_some());
+    }
+
+    #[test]
+    fn serve_handles_concurrent_requests_without_hol_blocking() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let started_at = Instant::now();
+        let active = Arc::new(AtomicUsize::new(0));
+        let version: Arc<str> = Arc::from("1.0.0");
+
+        let server_thread = {
+            let active = Arc::clone(&active);
+            let version = Arc::clone(&version);
+            thread::spawn(move || {
+                for _ in 0..2 {
+                    if let Ok((stream, _)) = listener.accept() {
+                        active.fetch_add(1, Ordering::AcqRel);
+                        let a = Arc::clone(&active);
+                        let v = Arc::clone(&version);
+                        thread::spawn(move || {
+                            let _g = ActiveConnectionGuard(a);
+                            handle_http_connection(stream, &v, false, started_at);
+                        });
+                    }
+                }
+            })
+        };
+
+        // First client connects and stalls without sending HTTP request line.
+        let stalled = TcpStream::connect(addr).expect("connect stalled");
+        // Second client should be served immediately, not blocked for 5s.
+        let start = Instant::now();
+        let res = check_once(&format!("http://{addr}/health"), 1.0);
+        assert!(
+            res.ok,
+            "expected healthy response while another client stalled"
+        );
+        assert!(start.elapsed() < Duration::from_secs(2));
+
+        drop(stalled);
+        let _ = server_thread.join();
     }
 }

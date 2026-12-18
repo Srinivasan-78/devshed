@@ -21,7 +21,7 @@ import psycopg2.extras
 
 def _connect():
     dsn = os.environ["DATABASE_URL"].replace("postgresql+psycopg2://", "postgresql://")
-    return psycopg2.connect(dsn)
+    return psycopg2.connect(dsn, connect_timeout=10)
 
 
 def get_job(resource_id):

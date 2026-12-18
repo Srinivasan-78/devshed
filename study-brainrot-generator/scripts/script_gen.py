@@ -57,7 +57,7 @@ def strip_fences(s):
     return s.strip()
 
 
-def rank_gemini_models(client=None):
+def rank_gemini_models():
     """Return candidate model names, respecting GEMINI_MODEL env override."""
     override = os.environ.get("GEMINI_MODEL")
     if override:
@@ -78,7 +78,7 @@ def call_gemini(prompt, api_key):
         transient_errors = (errors.ServerError, TimeoutError, ConnectionError, OSError)
 
     client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=120_000))  # ms
-    candidates = rank_gemini_models(client)
+    candidates = rank_gemini_models()
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_PROMPT,
         response_mime_type="application/json",
