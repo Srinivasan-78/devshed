@@ -45,7 +45,15 @@
       margin-bottom: 0.25rem;
     }
     .sev-high { color: var(--c-alarm); font-family: var(--font-mono); font-size: 0.78rem; }
-    .sev-med { color: var(--c-signal); font-family: var(--font-mono); font-size: 0.78rem; }
+    .sev-med {
+      color: var(--c-body);
+      background: var(--c-signal-wash);
+      border: 1px solid var(--c-signal);
+      border-radius: 4px;
+      padding: 0.05rem 0.35rem;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+    }
     .sev-ok { color: var(--c-probe); font-family: var(--font-mono); font-size: 0.78rem; }
     .finding-meta { color: var(--c-mute); font-size: 0.85rem; }
     .opt-preview-head {
@@ -127,7 +135,7 @@
     }
     .chart-cat {
       font-family: var(--font-mono);
-      color: var(--c-ink);
+      color: var(--c-body);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -216,7 +224,7 @@
       border: 1px solid var(--c-rule);
       border-radius: var(--ds-radius);
       background: var(--c-panel);
-      color: var(--c-ink);
+      color: var(--c-body);
       padding: 0.55rem 0.65rem;
       cursor: pointer;
       display: grid;

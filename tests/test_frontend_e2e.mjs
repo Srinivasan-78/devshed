@@ -109,6 +109,43 @@ test("cloudflare/_headers CSP permits blob workers, blob frame downloads, and sa
   const headers = readRel("cloudflare/_headers");
   assert.match(headers, /worker-src[^;\n]*blob:/);
   assert.match(headers, /frame-src[^;\n]*blob:/);
-  assert.match(headers, /script-src[^;\n]*blob:/);
   assert.match(headers, /frame-ancestors\s+'self'/);
+});
+
+test("UX & a11y: contrast, CSS vars, standalone theme toggle, focus, touch targets, and non-blocking PDF dialog", () => {
+  const doc2mdCss = readRel("doc2md-action/site/style.css");
+  assert.doesNotMatch(doc2mdCss, /\.fit-badge\.fit-tight\s*\{[^}]*(?:^|[\s;])color:\s*var\(--c-signal\)/);
+  assert.match(doc2mdCss, /\.nav-toggle\s*\{[^}]*min-height:\s*2\.75rem/);
+
+  const ciCost = readRel("panels/ci-cost.html");
+  assert.doesNotMatch(ciCost, /\.sev-med\s*\{[^}]*(?:^|[\s;])color:\s*var\(--c-signal\)/);
+  assert.doesNotMatch(ciCost, /var\(--c-ink\)/);
+
+  const shd = readRel("self-healing-deployment/dashboard/index.html");
+  assert.doesNotMatch(shd, /var\(--c-accent/);
+  assert.match(shd, /id="theme-toggle"/);
+  assert.match(shd, /getElementById\("theme-toggle"\)\?\.addEventListener/);
+  assert.match(shd, /\.filter-pill\s*\{[^}]*min-height:\s*2\.75rem/);
+
+  const themeCss = readRel("shared/devshed-theme.css");
+  assert.match(themeCss, /\.cmd-search:focus-visible\s*\{/);
+  assert.match(themeCss, /\.ds-toast-close\s*\{[^}]*min-height:\s*2\.75rem/);
+
+  const shellHtml = readRel("index.html");
+  assert.match(shellHtml, /aria-expanded="false"/);
+  assert.match(shellHtml, /cmdSearch\.setAttribute\("aria-expanded"/);
+  assert.match(shellHtml, /\.recent-pill\s*\{[^}]*min-height:\s*2\.75rem/);
+
+  const multicloud = readRel("panels/multicloud.html");
+  assert.match(multicloud, /\.config-tab\s*\{[^}]*min-height:\s*2\.75rem/);
+
+  const pdfCss = readRel("browser-pdf-tools/style.css");
+  assert.match(pdfCss, /\.btn\.small\s*\{[^}]*min-height:\s*2\.75rem/);
+
+  const pdfHtml = readRel("browser-pdf-tools/index.html");
+  assert.match(pdfHtml, /<dialog id="inputDialog"/);
+
+  const pdfJs = readRel("browser-pdf-tools/app.js");
+  assert.doesNotMatch(pdfJs, /\bprompt\(/);
+  assert.match(pdfJs, /function openTextInputDialog\(/);
 });

@@ -19,11 +19,14 @@ main:focus { outline: none; }
 .nav-links { display: flex; align-items: center; gap: 1rem; }
 
 .nav-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
   font-family: var(--font-sans);
-  font-size: 0.72rem;
-  padding: 0.35rem 0.7rem;
+  font-size: 0.78rem;
+  padding: 0 0.85rem;
   border: 1px solid var(--c-rule-strong);
-  border-radius: var(--ds-radius-sm);
+  border-radius: var(--ds-pill);
   background: var(--c-ground);
   color: var(--c-body);
   cursor: pointer;
@@ -147,7 +150,7 @@ td button + button { margin-left: 0.3rem; }
   color: var(--c-body);
 }
 .fit-badge.fit-ok { border-color: var(--c-probe); color: var(--c-probe); }
-.fit-badge.fit-tight { border-color: var(--c-signal); color: var(--c-signal); }
+.fit-badge.fit-tight { border-color: var(--c-signal); background: var(--c-signal-wash); color: var(--c-body); }
 .fit-badge.fit-over { border-color: var(--c-alarm); color: var(--c-alarm); }
 
 .preview-head {

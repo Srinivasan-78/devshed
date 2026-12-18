@@ -119,6 +119,18 @@
 
 </main>
 
+<dialog id="inputDialog" class="pdf-input-dialog" aria-labelledby="inputDialogTitle">
+  <form id="inputDialogForm" method="dialog">
+    <h2 id="inputDialogTitle">Enter value</h2>
+    <label id="inputDialogLabel" class="ds-label" for="inputDialogField">Value</label>
+    <input id="inputDialogField" class="ds-input" type="text" autocomplete="off">
+    <div class="ds-actions">
+      <button type="button" class="ds-btn" id="inputDialogCancel">Cancel</button>
+      <button type="submit" class="ds-btn ds-btn-primary" id="inputDialogConfirm">Confirm</button>
+    </div>
+  </form>
+</dialog>
+
 <script defer src="app.js"></script>
 </body>
 </html>
