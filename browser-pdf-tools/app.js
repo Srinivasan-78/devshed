@@ -50,6 +50,63 @@ if (themeBtn) {
 
 const $ = id => document.getElementById(id);
 
+function openTextInputDialog({ title, label, placeholder = '', defaultValue = '', allowEmpty = false }) {
+  const dlg = $('inputDialog');
+  const form = $('inputDialogForm');
+  const titleEl = $('inputDialogTitle');
+  const labelEl = $('inputDialogLabel');
+  const field = $('inputDialogField');
+  const cancelBtn = $('inputDialogCancel');
+  if (!dlg || !form || !field || typeof dlg.showModal !== 'function') {
+    return Promise.resolve(null);
+  }
+  const prevFocus = document.activeElement;
+  titleEl.textContent = title || 'Enter value';
+  labelEl.textContent = label || 'Value';
+  field.placeholder = placeholder;
+  field.value = defaultValue;
+  field.required = !allowEmpty;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      form.removeEventListener('submit', onSubmit);
+      cancelBtn.removeEventListener('click', onCancel);
+      dlg.removeEventListener('cancel', onCancel);
+      dlg.removeEventListener('close', onClose);
+      if (dlg.open) dlg.close();
+      if (prevFocus && typeof prevFocus.focus === 'function' && prevFocus.isConnected) {
+        prevFocus.focus({ preventScroll: true });
+      }
+      resolve(val);
+    };
+    const onSubmit = (e) => {
+      e.preventDefault();
+      const val = field.value;
+      if (!allowEmpty && !val.trim()) {
+        field.focus();
+        return;
+      }
+      finish(val);
+    };
+    const onCancel = (e) => {
+      if (e && e.type === 'cancel') e.preventDefault();
+      finish(null);
+    };
+    const onClose = () => finish(null);
+
+    form.addEventListener('submit', onSubmit);
+    cancelBtn.addEventListener('click', onCancel);
+    dlg.addEventListener('cancel', onCancel);
+    dlg.addEventListener('close', onClose);
+    dlg.showModal();
+    field.focus();
+    field.select();
+  });
+}
+
 const TOOLS = [
   { id:'merge',    num:'01 // Combine',   name:'Merge PDF',        desc:'Combine multiple PDFs in order',       multi:true },
   { id:'split',    num:'02 // Split',     name:'Split PDF',        desc:'Export each page as its own file',     multi:false },
@@ -287,8 +344,14 @@ async function enterWorkspace(){
     cfgBtn.className = 'btn secondary small';
     cfgBtn.type = 'button';
     cfgBtn.textContent = currentUrl ? 'Change Backend URL' : 'Set Backend URL';
-    cfgBtn.onclick = () => {
-      const next = prompt('Enter PDF backend URL (e.g. http://localhost:8000), or leave empty to clear:', getBackendUrl());
+    cfgBtn.onclick = async () => {
+      const next = await openTextInputDialog({
+        title: 'PDF Backend URL',
+        label: 'Enter PDF backend URL (e.g. http://localhost:8000), or leave empty to clear',
+        placeholder: 'http://localhost:8000',
+        defaultValue: getBackendUrl(),
+        allowEmpty: true,
+      });
       if (next === null) return;
       const trimmed = next.trim();
       if (trimmed) {
@@ -969,11 +1032,16 @@ async function openTextEditor(pos){
   }
   redraw();
 
-  canvas.onclick = (e)=>{
+  canvas.onclick = async (e)=>{
     const rect = canvas.getBoundingClientRect();
     const x = (e.clientX-rect.left) * (canvas.width/rect.width);
     const y = (e.clientY-rect.top) * (canvas.height/rect.height);
-    const text = prompt('Text to add:');
+    const text = await openTextInputDialog({
+      title: 'Add Text Annotation',
+      label: 'Text to add at selected position',
+      placeholder: 'Type annotation text…',
+      allowEmpty: false,
+    });
     if (!text) return;
     state.texts[origIdx].push({x,y,text,scale});
     redraw();

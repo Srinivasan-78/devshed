@@ -97,7 +97,7 @@
 .btn:hover { opacity: 0.9; }
 .btn.secondary { background: var(--c-panel); color: var(--c-body); border-color: var(--c-rule-strong); font-weight: 500; }
 .btn.secondary:hover { border-color: var(--c-body); background: var(--c-panel-2); }
-.btn.small { min-height: 1.9rem; padding: 0.3rem 0.65rem; font-size: 0.72rem; }
+.btn.small { min-height: 2.75rem; padding: 0.3rem 0.75rem; font-size: 0.78rem; }
 
 .toolbar-row { display: flex; gap: 0.6rem; align-items: center; margin: 1rem 0; flex-wrap: wrap; }
 
@@ -205,6 +205,29 @@
 #textLayer span.edited { background: #fff; color: #000 !important; border-bottom: 1px solid var(--c-signal); }
 
 .hidden { display: none; }
+
+.pdf-input-dialog {
+  width: min(28rem, calc(100vw - 2rem));
+  padding: 1.25rem 1.35rem;
+  border: 1px solid var(--c-rule-strong);
+  border-radius: var(--ds-radius);
+  background: var(--c-panel);
+  color: var(--c-body);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+}
+.pdf-input-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(3px);
+}
+.pdf-input-dialog h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+.pdf-input-dialog .ds-actions {
+  justify-content: flex-end;
+  margin-top: 1rem;
+}
 
 .file-list { list-style: none; padding: 0; margin: 1rem 0; }
 .file-list li {

@@ -51,6 +51,7 @@
   #empty { color: var(--c-mute); padding: 0.5rem 0; }
   .upload-row { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-top: 0.5rem; }
   .url-row { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin-top: 0.85rem; }
+  .url-row .ds-label { margin-bottom: 0; }
   .url-row .ds-input { flex: 1 1 240px; min-width: 0; }
   .toggle-label {
     display: inline-flex;
@@ -112,7 +113,7 @@
   .filter-pill:focus-visible,
   .spark-point-hit:focus-visible,
   .toggle-label input[type="checkbox"]:focus-visible {
-    outline: 2px solid var(--c-accent, #2563eb);
+    outline: 2px solid var(--c-body);
     outline-offset: 2px;
   }
   .sparkline-wrap {
@@ -196,13 +197,16 @@
   }
   .filter-pill {
     appearance: none;
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
     border: 1px solid var(--c-rule);
     background: var(--c-panel-2);
     color: var(--c-mute);
     font-family: var(--font-sans);
     font-size: 0.78rem;
     font-weight: 500;
-    padding: 0.3rem 0.7rem;
+    padding: 0 0.85rem;
     border-radius: 999px;
     cursor: pointer;
     transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
@@ -305,7 +309,13 @@
 <body>
 <div class="ds-standalone-bar ds-standalone-only">
   <a href="../../#deploy">&larr; Back to DevShed</a>
-  <span>03 // SRE / BLUE-GREEN</span>
+  <div style="display:flex;align-items:center;gap:0.75rem">
+    <span>03 // SRE / BLUE-GREEN</span>
+    <button id="theme-toggle" class="ds-btn" type="button" style="padding:0 0.85rem;font-size:0.78rem">
+      <span class="theme-opt-light"><span aria-hidden="true">&#9632;</span> Dark</span>
+      <span class="theme-opt-dark"><span aria-hidden="true">&#9633;</span> Light</span>
+    </button>
+  </div>
 </div>
 
 <main class="ds-page">
@@ -1044,6 +1054,10 @@ document.getElementById("fileInput").addEventListener("change", (ev) => {
     }
   };
   reader.readAsText(file);
+});
+
+document.getElementById("theme-toggle")?.addEventListener("click", () => {
+  if (window.DevShedTheme) window.DevShedTheme.toggleTheme();
 });
 </script>
 </body>
