@@ -11,7 +11,7 @@ source "$REPO_DIR/scripts/lib.sh"
 timeout="${1:-120}"
 case "$timeout" in ''|*[!0-9]*) die "timeout must be a number of seconds: $timeout" ;; esac
 
-port="$(grep -m1 '^server-port=' "$MC_ROOT/server.properties" 2>/dev/null | cut -d= -f2 | tr -d '\r' || true)"
+port="$(grep -m1 '^server-port=' <<<"$(as_mc cat "$MC_ROOT/server.properties" 2>/dev/null)" | cut -d= -f2 | tr -d '\r' || true)"
 case "$port" in ''|*[!0-9]*) port=25565 ;; esac
 
 deadline=$((SECONDS + timeout))

@@ -69,9 +69,12 @@ def open_pdf(data: bytes):
 def _content_size(doc, xref: int, cap: int) -> int:
     """Decoded size of one content stream, inflating at most cap+1 bytes of plain Flate."""
     kind, value = doc.xref_get_key(xref, "Filter")
+    if kind == "xref":  # indirect /Filter: read the object it points to
+        value = doc.xref_object(int(value.split()[0]), compressed=True)
+        kind = "null" if value == "null" else kind
     if kind == "null":
         return len(doc.xref_stream_raw(xref))
-    if value.replace(" ", "") in ("/FlateDecode", "[/FlateDecode]"):
+    if value.replace(" ", "") in ("/FlateDecode", "[/FlateDecode]", "/Fl", "[/Fl]"):
         try:
             return len(zlib.decompressobj().decompress(doc.xref_stream_raw(xref), cap + 1))
         except zlib.error:

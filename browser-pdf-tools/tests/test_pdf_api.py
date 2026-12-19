@@ -242,7 +242,8 @@ def test_pdf_complexity_caps(monkeypatch):
     assert exc.value.status_code == 413
 
 
-def test_content_check_inflates_flate_only_up_to_cap(monkeypatch):
+@pytest.mark.parametrize("filt", [b"/FlateDecode", b"/Fl", b"[/FlateDecode]", b"5 0 R"])
+def test_content_check_inflates_flate_only_up_to_cap(monkeypatch, filt):
     """A tiny upload that inflates far past the cap is rejected without inflating it all."""
     import zlib
 
@@ -255,7 +256,8 @@ def test_content_check_inflates_flate_only_up_to_cap(monkeypatch):
         b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
         b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
         b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R>>endobj\n"
-        b"4 0 obj<</Length " + str(len(comp)).encode() + b"/Filter/FlateDecode>>stream\n" + comp
+        b"5 0 obj/FlateDecode endobj\n"
+        b"4 0 obj<</Length " + str(len(comp)).encode() + b"/Filter " + filt + b">>stream\n" + comp
         + b"\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF"
     )
     with pytest.raises(HTTPException) as exc:

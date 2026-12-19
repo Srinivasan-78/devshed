@@ -23,7 +23,7 @@ archive="$MC_BACKUP_DIR/$prefix-$stamp.tar.gz"
 as_mc mkdir -p -m 750 "$MC_BACKUP_DIR"
 
 # The dimension folders are named after level-name, which is configurable.
-level="$(grep -m1 '^level-name=' "$MC_ROOT/server.properties" 2>/dev/null | cut -d= -f2- | tr -d '\r' || true)"
+level="$(grep -m1 '^level-name=' <<<"$(as_mc cat "$MC_ROOT/server.properties" 2>/dev/null)" | cut -d= -f2- | tr -d '\r' || true)"
 level="${level:-world}"
 case "$level" in
   -*|.|..|*/*|*..*) die "invalid level-name '$level' in $MC_ROOT/server.properties" ;;

@@ -1968,49 +1968,52 @@ async function doRedact(){
   const RES = PDFName.of('Resources');
   // copyPages follows a kept page's whole object graph, so a Resources dict, form XObject,
   // image or AcroForm field shared with a redacted page would carry its original content
-  // into the output. Any kept page whose graph touches a redacted page's graph is flattened too.
-  // Fonts, font programs and ICC profiles are walked through but not counted as overlap: they
-  // hold glyph shapes and colour maths, and are shared by nearly every page. Anything they point
-  // to (a private key, an Indexed lookup) still counts. A page's own Contents always counts.
-  const FONT_PROGRAM_KEYS = new Set(['FontFile', 'FontFile2', 'FontFile3', 'ToUnicode', 'CIDSet'].map(k => PDFName.of(k)));
-  const isSafeShared = (obj, key) => {
+  // into the output. A kept page is flattened too when anything it reaches is also reached by a
+  // redacted page through a content path. On the redacted side, fonts (not Type3) and
+  // [/ICCBased] colour spaces end the content path: they hold glyph shapes and colour maths, not what the page
+  // says, and nearly every page shares them. Graphics-state dicts are passed through uncounted
+  // (one shared /ExtGState would otherwise flatten every Chrome-printed page), but what they
+  // point to (an SMask form) still counts. The kept side counts everything it reaches, so an
+  // object dressed up as a font or profile there still matches the redacted page's content.
+  const nm = k => PDFName.of(k);
+  // An [/ICCBased profile] colour space: the profile is reached only through this array shape.
+  const isIcc = obj => obj instanceof PDFArray && obj.size() === 2 && obj.get(0) === nm('ICCBased');
+  const isSafeRoot = obj => {
+    if (isIcc(obj)) return true;
     const d = obj instanceof PDFStream ? obj.dict : obj;
     if (!(d instanceof PDFDict)) return false;
-    if (obj instanceof PDFStream && FONT_PROGRAM_KEYS.has(key)) return true;
-    const type = d.get(PDFName.of('Type'));
-    return type === PDFName.of('FontDescriptor')
-      || (type === PDFName.of('Font') && d.get(PDFName.of('Subtype')) !== PDFName.of('Type3'))
-      || (obj instanceof PDFStream && d.has(PDFName.of('N')) && !d.has(PDFName.of('Subtype')) && !d.has(PDFName.of('Type')));
+    const type = d.get(nm('Type'));
+    return type === nm('FontDescriptor') || (type === nm('Font') && d.get(nm('Subtype')) !== nm('Type3'));
   };
-  const reach = (node, followFieldParent) => {
-    const refs = new Set(), pages = new Set(), visited = new Set(), seen = new Set();
-    // inSafe: inside a font/ICC object, whose indirect arrays (/W widths) are safe too.
-    const walk = (obj, key, mustCount, inSafe) => {
+  const reach = (node, kept) => {
+    const refs = new Set(), pages = new Set(), seenContent = new Set(), seenSafe = new Set();
+    // safe: below a font/profile (redacted side only). role: 'gsmap' for a Resources /ExtGState
+    // map, 'gs' for one of its graphics states; both are passed through uncounted.
+    const walk = (obj, safe, role) => {
       if (obj instanceof PDFRef) {
         const target = src.context.lookup(obj);
         // Page objects (link /Dest, annot /P) are noted, never followed.
         if (target instanceof PDFPageLeaf) { pages.add(obj.tag); return; }
         if (target instanceof PDFPageTree) return;
-        const safe = target instanceof PDFNumber || isSafeShared(target, key) || (inSafe && target instanceof PDFArray);
-        if (mustCount || !safe) refs.add(obj.tag);
-        if (visited.has(obj.tag)) return;
-        visited.add(obj.tag);
-        walk(target, key, mustCount, safe);
+        const nowSafe = !kept && (safe || isSafeRoot(target));
+        if (!nowSafe && !role && !(target instanceof PDFNumber)) refs.add(obj.tag);
+        const seen = nowSafe ? seenSafe : seenContent;
+        if (seen.has(obj.tag) || seenContent.has(obj.tag)) return;
+        seen.add(obj.tag);
+        walk(target, nowSafe, role === 'gsmap' ? role : null);
       } else if (obj instanceof PDFArray) {
-        obj.asArray().forEach(v => walk(v, key, mustCount, inSafe));
+        obj.asArray().forEach(v => walk(v, safe || (!kept && isIcc(obj)), role));
       } else if (obj instanceof PDFDict || obj instanceof PDFStream) {
         const dict = obj instanceof PDFStream ? obj.dict : obj;
-        if (seen.has(dict)) return;
-        seen.add(dict);
         for (const [k, value] of dict.entries()) {
           // Widget /Parent -> field /Kids can reach a widget on a redacted page.
-          if (k === PDFName.of('Parent') && (!followFieldParent || dict instanceof PDFPageLeaf)) continue;
-          walk(value, k, dict instanceof PDFPageLeaf && k === PDFName.of('Contents'), inSafe);
+          if (k === nm('Parent') && (!kept || dict instanceof PDFPageLeaf)) continue;
+          walk(value, safe, role === 'gsmap' ? 'gs' : k === nm('ExtGState') ? 'gsmap' : null);
         }
       }
     };
-    walk(node);
-    if (!node.get(RES)) walk(node.getInheritableAttribute(RES));
+    walk(node, false, null);
+    if (!node.get(RES)) walk(node.getInheritableAttribute(RES), false, null);
     return { refs, pages };
   };
   const pageRef = i => src.getPage(i).ref.tag;
@@ -2031,10 +2034,11 @@ async function doRedact(){
     for (let p = node.Parent(); p && !tree.has(p); p = p.Parent()) tree.add(p);
   });
   tree.forEach(t => t.delete(RES));
-  const KEEP_KEYS = new Set(['Type', 'Parent', 'MediaBox', 'CropBox', 'Rotate'].map(k => PDFName.of(k)));
+  // Only a direct, numbers-only MediaBox survives: an indirect box could itself point at content.
   flatten.forEach(i => {
-    const node = src.getPage(i).node;
-    node.keys().filter(key => !KEEP_KEYS.has(key)).forEach(key => node.delete(key));
+    const page = src.getPage(i), { x, y, width, height } = page.getMediaBox();
+    page.node.keys().filter(key => key !== nm('Type') && key !== nm('Parent')).forEach(key => page.node.delete(key));
+    page.node.set(nm('MediaBox'), src.context.obj([x, y, x + width, y + height]));
   });
   const out = await PDFDocument.create();
   const keptOrder = state.pageOrder.filter(i => !flatten.has(i));
