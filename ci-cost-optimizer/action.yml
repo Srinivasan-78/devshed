@@ -47,8 +47,11 @@ runs:
         if [ "$INPUT_FAIL" = "true" ]; then
           args+=(--fail-on-findings)
         fi
-        report="$(ci-cost analyze "${args[@]}")"
+        # Capture rc so a --fail-on-findings exit still prints the report and step summary.
+        rc=0
+        report="$(ci-cost analyze "${args[@]}")" || rc=$?
         echo "$report"
         if [ "$INPUT_FORMAT" = "markdown" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
           echo "$report" >> "$GITHUB_STEP_SUMMARY"
         fi
+        exit "$rc"

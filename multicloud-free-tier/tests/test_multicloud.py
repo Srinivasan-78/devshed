@@ -145,8 +145,9 @@ def test_auth_register_login_logout_and_rate_limit(monkeypatch):
     monkeypatch.setattr(
         db,
         "execute_returning",
-        lambda sql, params=None: {"id": "11111111-1111-1111-1111-111111111111"},
+        lambda sql, params=None: {"id": "11111111-1111-1111-1111-111111111111", "session_version": 0},
     )
+    monkeypatch.setattr(db, "execute", lambda sql, params=None: 1)
 
     reg = client.post(
         "/login",
@@ -172,7 +173,11 @@ def test_auth_register_login_logout_and_rate_limit(monkeypatch):
     monkeypatch.setattr(
         db,
         "query_one",
-        lambda sql, params=None: {"id": "11111111-1111-1111-1111-111111111111", "hashed_password": pw_hash},
+        lambda sql, params=None: {
+            "id": "11111111-1111-1111-1111-111111111111",
+            "hashed_password": pw_hash,
+            "session_version": 0,
+        },
     )
     ok = client.post(
         "/login",
@@ -218,6 +223,7 @@ def test_deps_login_required(monkeypatch):
     monkeypatch.setattr(db, "query_all", lambda sql, params=None: [])
     with client.session_transaction() as sess:
         sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+        sess["login_at"] = time.time()
     dash = client.get("/dashboard")
     assert dash.status_code == 200
 
@@ -237,6 +243,7 @@ def test_credentials_validation_and_filtering(monkeypatch):
     )
     with client.session_transaction() as sess:
         sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+        sess["login_at"] = time.time()
         sess["_csrf_token"] = token
 
     captured = {}
@@ -297,6 +304,7 @@ def test_resources_create_and_destroy(monkeypatch):
 
     with client.session_transaction() as sess:
         sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+        sess["login_at"] = time.time()
         sess["_csrf_token"] = token
 
     # Missing credentials blocks provisioning
@@ -447,6 +455,7 @@ def test_ttl_hours_validation_and_expires_at(monkeypatch):
     token = _csrf_token(client)
     with client.session_transaction() as sess:
         sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+        sess["login_at"] = time.time()
         sess["_csrf_token"] = token
 
     monkeypatch.setattr(
@@ -507,6 +516,7 @@ def test_destroy_all_resources_and_fragment_ui(monkeypatch):
     assert unauth.status_code == 302
     with client.session_transaction() as sess:
         sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+        sess["login_at"] = time.time()
         sess["_csrf_token"] = token
 
     monkeypatch.setattr(
@@ -537,7 +547,7 @@ def test_destroy_all_resources_and_fragment_ui(monkeypatch):
     res_empty = client.post("/resources/destroy-all", data={"csrf_token": token})
     assert res_empty.status_code == 302
 
-    # Fragment renders quota gauge, Destroy All Active, and SSH Quick-Connect Copy buttons
+    # Fragment renders quota gauge, Destroy All Active, and Copy SSH only where SSH is enabled
     monkeypatch.setattr(
         db,
         "query_all",
@@ -548,7 +558,7 @@ def test_destroy_all_resources_and_fragment_ui(monkeypatch):
                 "resource_type": "compute",
                 "status": "active",
                 "spec": {},
-                "outputs": {"public_ip": {"value": "198.51.100.10"}},
+                "outputs": {"public_ip": {"value": "198.51.100.10"}, "ssh_enabled": {"value": True}},
                 "error_message": None,
                 "auto_destroy_at": None,
                 "expires_at": None,
@@ -574,7 +584,8 @@ def test_destroy_all_resources_and_fragment_ui(monkeypatch):
     assert "2 / 3 active" in body
     assert "Destroy All Active" in body
     assert 'data-ssh-cmd="ssh ec2-user@198.51.100.10"' in body
-    assert 'data-ssh-cmd="ssh 203.0.113.20"' in body
+    # SSH ingress is off unless the module reports ssh_enabled -> no Copy SSH button
+    assert 'data-ssh-cmd="ssh 203.0.113.20"' not in body
 
 
 def test_pricing_ttl_cache(monkeypatch):
@@ -634,7 +645,9 @@ def test_auth_rate_limit_evicts_stale_keys(monkeypatch):
 
     now[0] = 200.0  # past 60s window
     assert auth._is_rate_limited("1.1.1.4", "d@example.com") is False
-    assert list(auth._LOGIN_ATTEMPTS.keys()) == [("1.1.1.4", "d@example.com")]
+    assert list(auth._LOGIN_ATTEMPTS.keys()) == [
+        ("ip", "1.1.1.4"), ("ip_email", "1.1.1.4|d@example.com"), ("email", "d@example.com")
+    ]
     auth._LOGIN_ATTEMPTS.clear()
 
 
@@ -731,3 +744,360 @@ def test_app_db_keeps_healthy_connection_on_cancel_or_rollback_error(monkeypatch
 
     assert rollbacks == [True]
     assert putconn_calls[0][1] is False
+
+
+USER_A = "11111111-1111-1111-1111-111111111111"
+USER_B_RESOURCE = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
+
+def _logged_in_client(monkeypatch, extra_query_one=None):
+    """A client logged in as USER_A; query_one answers the users lookup itself."""
+    from app import create_app, db
+
+    client = create_app().test_client()
+    token = _csrf_token(client)
+    with client.session_transaction() as sess:
+        sess["user_id"] = USER_A
+        sess["login_at"] = time.time()
+        sess["session_version"] = 0
+        sess["_csrf_token"] = token
+
+    def query_one(sql, params=None):
+        if "FROM users" in sql:
+            return {"id": USER_A, "email": "a@example.com", "session_version": 0}
+        return extra_query_one(sql, params) if extra_query_one else None
+
+    monkeypatch.setattr(db, "query_one", query_one)
+    return client, token
+
+
+def _sa_json(**overrides):
+    sa = {
+        "type": "service_account",
+        "project_id": "my-proj",
+        "private_key": "-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----\n",
+        "client_email": "sa@my-proj.iam.gserviceaccount.com",
+        "token_uri": "https://oauth2.googleapis.com/token",
+    }
+    sa.update(overrides)
+    return json.dumps({k: v for k, v in sa.items() if v is not None})
+
+
+def test_gcp_credentials_only_accept_plain_service_account_keys(monkeypatch):
+    from app import db
+
+    client, token = _logged_in_client(monkeypatch)
+    stored = []
+    monkeypatch.setattr(db, "execute", lambda sql, params=None: stored.append(params) or 1)
+
+    def post(provider, payload):
+        return client.post(
+            "/credentials",
+            data={"csrf_token": token, "provider": provider, "payload": json.dumps(payload)},
+        )
+
+    external_account = json.dumps({
+        "type": "external_account",
+        "token_url": "https://sts.googleapis.com/v1/token",
+        "credential_source": {"file": "/proc/self/environ"},
+    })
+    rejected = [
+        external_account,
+        _sa_json(type="impersonated_service_account"),
+        _sa_json(token_uri="http://169.254.169.254/token"),
+        _sa_json(private_key=None),
+        _sa_json(client_email=""),
+    ]
+    for sa in rejected:
+        assert post("gcp", {"project_id": "my-proj", "gcp_service_account_json": sa}).status_code == 302
+    # Non-string values (objects could carry file/URL indirection) are refused for every provider.
+    post("gcp", {"project_id": "my-proj", "gcp_service_account_json": {"type": "service_account"}})
+    post("aws", {"aws_access_key_id": {"file": "/etc/passwd"}, "aws_secret_access_key": "x"})
+    assert stored == []
+
+    post("gcp", {"project_id": "my-proj", "gcp_service_account_json": _sa_json()})
+    assert len(stored) == 1
+    # Older keys use Google's legacy token endpoint; still a Google URL, still accepted.
+    legacy = _sa_json(token_uri="https://accounts.google.com/o/oauth2/token", universe_domain="googleapis.com")
+    post("gcp", {"project_id": "my-proj", "gcp_service_account_json": legacy})
+    assert len(stored) == 2
+
+
+def test_delete_credentials_owner_only_and_guarded(monkeypatch):
+    from app import db
+
+    existing = {"value": None}
+    client, token = _logged_in_client(monkeypatch, lambda sql, params: existing["value"])
+    executed = []
+    rowcount = {"value": 1}
+
+    def fake_execute(sql, params=None):
+        executed.append((sql, params))
+        return rowcount["value"]
+
+    monkeypatch.setattr(db, "execute", fake_execute)
+
+    # CSRF still required
+    assert client.post("/credentials/aws/delete").status_code == 403
+
+    ok = client.post("/credentials/aws/delete", data={"csrf_token": token})
+    assert ok.status_code == 302
+    sql, params = executed[-1]
+    assert sql.startswith("DELETE FROM cloud_credentials WHERE user_id = %(uid)s AND provider = %(p)s")
+    assert "status <> 'destroyed'" in sql
+    assert params == {"uid": USER_A, "p": "aws"}
+
+    # Real DELETE verb works too (JSON/scripting clients send the header token)
+    assert client.delete("/credentials/AWS", headers={"X-CSRF-Token": token}).status_code == 302
+    assert executed[-1][1] == {"uid": USER_A, "p": "aws"}
+
+    # Nothing of user A's matched (e.g. it is user B's row, or none) -> 404
+    rowcount["value"] = 0
+    assert client.post("/credentials/gcp/delete", data={"csrf_token": token}).status_code == 404
+
+    # Row exists but live resources still need it -> refused, row kept
+    existing["value"] = {"1": 1}
+    blocked = client.post("/credentials/gcp/delete", data={"csrf_token": token}, follow_redirects=False)
+    assert blocked.status_code == 302
+    with client.session_transaction() as sess:
+        assert any("destroy your gcp resources" in m for _, m in sess["_flashes"])
+
+
+def test_user_a_gets_404_on_user_b_resource(monkeypatch):
+    from app import db
+
+    seen = []
+
+    def lookup(sql, params):
+        seen.append((sql, params))
+        return None  # the user_id filter excludes user B's row
+
+    client, token = _logged_in_client(monkeypatch, lookup)
+    updates = []
+    monkeypatch.setattr(db, "execute", lambda sql, params=None: updates.append(params) or 1)
+
+    res = client.post(f"/resources/{USER_B_RESOURCE}/destroy", data={"csrf_token": token})
+    assert res.status_code == 404
+    sql, params = seen[-1]
+    assert "WHERE id = %(id)s AND user_id = %(uid)s" in sql
+    assert params == {"id": USER_B_RESOURCE, "uid": USER_A}
+    assert updates == []
+
+    # Every listing is scoped to the caller too.
+    listed = []
+    monkeypatch.setattr(db, "query_all", lambda sql, params=None: listed.append((sql, params)) or [])
+    client.get("/resources")
+    client.get("/credentials")
+    assert listed and all("user_id = %(uid)s" in s and p == {"uid": USER_A} for s, p in listed)
+
+
+def test_sessions_expire_and_logout_revokes_every_copy(monkeypatch):
+    import bcrypt
+    from app import auth, create_app, db
+
+    auth._LOGIN_ATTEMPTS.clear()
+    app = create_app()
+    assert app.config["PERMANENT_SESSION_LIFETIME"] == timedelta(hours=12)
+    client = app.test_client()
+    token = _csrf_token(client)
+
+    version = {"value": 3}
+    pw_hash = bcrypt.hashpw(b"correcthorse", bcrypt.gensalt()).decode()
+    monkeypatch.setattr(
+        db,
+        "query_one",
+        lambda sql, params=None: {
+            "id": USER_A, "email": "a@example.com", "hashed_password": pw_hash,
+            "session_version": version["value"],
+        },
+    )
+    bumps = []
+
+    def fake_execute(sql, params=None):
+        bumps.append((sql, params))
+        version["value"] += 1
+        return 1
+
+    monkeypatch.setattr(db, "execute", fake_execute)
+    monkeypatch.setattr(db, "query_all", lambda sql, params=None: [])
+
+    res = client.post("/login", data={"csrf_token": token, "email": "a@example.com", "password": "correcthorse"})
+    assert res.status_code == 302
+    assert "Expires=" in res.headers["Set-Cookie"]  # permanent -> bounded lifetime
+    with client.session_transaction() as sess:
+        assert sess["session_version"] == 3
+        stolen = dict(sess)
+    assert client.get("/dashboard").status_code == 200
+
+    with client.session_transaction() as sess:
+        sess["_csrf_token"] = token
+    client.post("/logout", data={"csrf_token": token})
+    assert bumps == [("UPDATE users SET session_version = session_version + 1 WHERE id = %(id)s", {"id": USER_A})]
+
+    # Replaying the pre-logout cookie no longer authenticates.
+    with client.session_transaction() as sess:
+        sess.update(stolen)
+    replay = client.get("/dashboard")
+    assert replay.status_code == 302
+    assert "/login" in replay.headers["Location"]
+
+
+def test_login_rate_limits_per_ip_and_per_email_behind_proxy(monkeypatch):
+    from app import auth, create_app, db
+
+    auth._LOGIN_ATTEMPTS.clear()
+    monkeypatch.setenv("TRUST_PROXY_HOPS", "1")
+    client = create_app().test_client()
+    token = _csrf_token(client)
+    monkeypatch.setattr(db, "query_one", lambda sql, params=None: None)
+    monkeypatch.setattr(auth.bcrypt, "checkpw", lambda pw, h: False)  # speed only
+
+    def attempt(email, ip):
+        return client.post(
+            "/login",
+            headers={"X-Forwarded-For": ip},
+            data={"csrf_token": token, "email": email, "password": "wrongpassword"},
+        ).status_code
+
+    # Per IP: rotating emails from one address still trips the IP limit.
+    codes = [attempt(f"u{i}@example.com", "203.0.113.5") for i in range(auth._RATE_LIMIT_MAX_PER_IP + 1)]
+    assert codes[-1] == 429 and 429 not in codes[:-1]
+    assert ("ip", "203.0.113.5") in auth._LOGIN_ATTEMPTS  # ProxyFix-corrected client IP
+    assert attempt("fresh@example.com", "203.0.113.6") == 401  # other IPs unaffected
+
+    # Per (IP, email): one address hammering one account is cut off quickly...
+    auth._LOGIN_ATTEMPTS.clear()
+    codes = [attempt("victim@example.com", "198.51.100.1") for _ in range(auth._RATE_LIMIT_MAX + 1)]
+    assert codes[-1] == 429 and 429 not in codes[:-1]
+    # ...without locking the account for everyone else.
+    assert attempt("victim@example.com", "198.51.100.2") == 401
+
+    # Per email across IPs: a distributed guess is capped by the (higher) global email limit.
+    auth._LOGIN_ATTEMPTS.clear()
+    monkeypatch.setattr(auth, "_RATE_LIMIT_MAX_PER_EMAIL", 5)
+    codes = [attempt("victim@example.com", f"198.51.100.{i}") for i in range(6)]
+    assert codes[-1] == 429 and 429 not in codes[:-1]
+
+    # Without TRUST_PROXY_HOPS the header is ignored (no spoofing the limiter).
+    monkeypatch.delenv("TRUST_PROXY_HOPS")
+    auth._LOGIN_ATTEMPTS.clear()
+    client = create_app().test_client()
+    token = _csrf_token(client)
+    attempt("x@example.com", "203.0.113.99")
+    assert ("ip", "203.0.113.99") not in auth._LOGIN_ATTEMPTS
+
+
+def test_no_user_enumeration_on_login_or_register(monkeypatch):
+    import psycopg2
+    from app import auth, create_app, db
+
+    auth._LOGIN_ATTEMPTS.clear()
+    client = create_app().test_client()
+    token = _csrf_token(client)
+
+    # Unknown email still pays for a bcrypt check (against the dummy hash).
+    checked = []
+    monkeypatch.setattr(auth.bcrypt, "checkpw", lambda pw, h: checked.append(h) or False)
+    monkeypatch.setattr(db, "query_one", lambda sql, params=None: None)
+    res = client.post("/login", data={"csrf_token": token, "email": "ghost@example.com", "password": "whatever1"})
+    assert res.status_code == 401
+    assert checked == [auth._DUMMY_HASH]
+
+    # Registering a taken email: no pre-check query, no "already registered" wording.
+    def taken(sql, params=None):
+        raise psycopg2.IntegrityError("duplicate key")
+
+    monkeypatch.setattr(db, "query_one", lambda sql, params=None: pytest.fail("no existence pre-check"))
+    monkeypatch.setattr(db, "execute_returning", taken)
+    reg = client.post(
+        "/login",
+        data={"csrf_token": token, "email": "taken@example.com", "password": "password123", "action": "register"},
+    )
+    assert reg.status_code == 400
+    assert "already registered" not in reg.get_data(as_text=True)
+
+
+def test_security_headers_secure_cookie_default_and_readiness(monkeypatch):
+    import psycopg2
+    from app import create_app, db
+
+    monkeypatch.delenv("SESSION_COOKIE_SECURE", raising=False)
+    app = create_app()
+    assert app.config["SESSION_COOKIE_SECURE"] is True
+    client = app.test_client()
+    res = client.get("/login")
+    assert "frame-ancestors 'none'" in res.headers["Content-Security-Policy"]
+    assert res.headers["X-Frame-Options"] == "DENY"
+    assert res.headers["X-Content-Type-Options"] == "nosniff"
+    assert res.headers["Referrer-Policy"] == "same-origin"
+    assert "max-age=" in res.headers["Strict-Transport-Security"]
+
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
+    insecure = create_app()
+    assert insecure.config["SESSION_COOKIE_SECURE"] is False
+    assert "Strict-Transport-Security" not in insecure.test_client().get("/login").headers
+
+    monkeypatch.setattr(db, "query_one", lambda sql, params=None: {"?column?": 1})
+    assert client.get("/ready").status_code == 200
+
+    def down(sql, params=None):
+        raise psycopg2.OperationalError("connection refused")
+
+    monkeypatch.setattr(db, "query_one", down)
+    assert client.get("/ready").status_code == 503
+    assert client.get("/health").status_code == 200
+
+
+def test_session_lifetime_is_absolute_not_sliding():
+    from app import create_app
+
+    assert create_app().config["SESSION_REFRESH_EACH_REQUEST"] is False
+
+
+def test_rewritten_cookie_cannot_outlive_login(monkeypatch):
+    """A flash() re-signs the cookie; expiry must follow login time, not cookie age."""
+    from app import create_app, db
+
+    app = create_app()
+    client = app.test_client()
+    monkeypatch.setattr(
+        db, "query_one",
+        lambda sql, params=None: {"id": USER_A, "email": "a@example.com", "session_version": 1},
+    )
+    monkeypatch.setattr(db, "query_all", lambda sql, params=None: [])
+    stale = time.time() - app.permanent_session_lifetime.total_seconds() - 1
+    for login_at, expected in ((time.time(), 200), (stale, 302), (None, 302)):
+        with client.session_transaction() as sess:
+            sess.update({"user_id": USER_A, "session_version": 1, "login_at": login_at})
+        assert client.get("/dashboard").status_code == expected
+
+
+def test_logout_with_revoked_cookie_does_not_bump_version(monkeypatch):
+    from app import auth, create_app, db
+
+    auth._LOGIN_ATTEMPTS.clear()
+    client = create_app().test_client()
+    token = _csrf_token(client)
+    # The DB already moved on to version 5; this cookie still says 3.
+    monkeypatch.setattr(
+        db, "query_one",
+        lambda sql, params=None: {"id": USER_A, "email": "a@example.com", "session_version": 5},
+    )
+    bumps = []
+    monkeypatch.setattr(db, "execute", lambda sql, params=None: bumps.append(sql) or 1)
+    with client.session_transaction() as sess:
+        sess.update({"user_id": USER_A, "session_version": 3, "_csrf_token": token})
+    res = client.post("/logout", data={"csrf_token": token})
+    assert res.status_code == 302
+    assert bumps == []
+
+
+def test_invalid_or_huge_email_creates_no_rate_limit_key(monkeypatch):
+    from app import auth, create_app
+
+    auth._LOGIN_ATTEMPTS.clear()
+    client = create_app().test_client()
+    token = _csrf_token(client)
+    res = client.post("/login", data={"csrf_token": token, "email": "x" * 200_000, "password": "whatever1"})
+    assert res.status_code in (400, 413)
+    assert all(kind == "ip" for kind, _ in auth._LOGIN_ATTEMPTS)

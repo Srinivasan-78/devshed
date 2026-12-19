@@ -51,13 +51,24 @@ run_validate() {
   fi
 }
 
+health_check() {
+  run_validate \
+    --url "http://127.0.0.1:$HOST_PORT$HEALTH_ENDPOINT" \
+    --retries 5 --delay 2 --timeout 3 --backoff 1.5 --max-response-ms 1500
+}
+
 restore_previous_container() {
   local failure_reason="$1"
   docker rm -f "$APP_NAME-active" 2>/dev/null || true
   if [ -n "$(docker ps -aq --filter "name=^/${APP_NAME}-previous$")" ]; then
     if docker rename "$APP_NAME-previous" "$APP_NAME-active" && docker start "$APP_NAME-active" >/dev/null; then
-      run_log_event --status rollback --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "$failure_reason" || true
-      echo "Rollback restored successfully."
+      if health_check; then
+        run_log_event --status rollback --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "$failure_reason" || true
+        echo "Rollback restored successfully."
+      else
+        echo "Restored $APP_NAME-active is not healthy!" >&2
+        run_log_event --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "${failure_reason}; rollback_unhealthy" || true
+      fi
     else
       echo "Rollback failed while restoring $APP_NAME-previous!" >&2
       run_log_event --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "${failure_reason}; rollback_restore_failed" || true
@@ -81,8 +92,10 @@ if ! docker build -t "$IMAGE_NAME:$TARGET_VERSION" "$ROOT_DIR/app"; then
 fi
 
 # 2. Demote current active container to previous slot
-docker rm -f "$APP_NAME-previous" 2>/dev/null || true
 if [ -n "$(docker ps -aq --filter "name=^/${APP_NAME}-active$")" ]; then
+  # Only stale once a new -active exists to replace it; with no -active (a run
+  # killed mid-deploy) -previous is the last-known-good and must survive.
+  docker rm -f "$APP_NAME-previous" 2>/dev/null || true
   echo "Demoting current active container to previous..."
   if ! docker stop "$APP_NAME-active" >/dev/null; then
     echo "Failed to stop active container." >&2
@@ -100,6 +113,7 @@ fi
 # 3. Run new container
 echo "Starting new container on 127.0.0.1:$HOST_PORT..."
 if ! docker run -d --name "$APP_NAME-active" \
+  --restart unless-stopped \
   --memory "${CONTAINER_MEMORY_LIMIT:-256m}" \
   --cpus "${CONTAINER_CPU_LIMIT:-0.5}" \
   -p "127.0.0.1:$HOST_PORT:$CONTAINER_PORT" \
@@ -113,9 +127,7 @@ fi
 
 # 4. Health check validation gate
 echo "Validating health check at http://127.0.0.1:$HOST_PORT$HEALTH_ENDPOINT..."
-if run_validate \
-  --url "http://127.0.0.1:$HOST_PORT$HEALTH_ENDPOINT" \
-  --retries 5 --delay 2 --timeout 3 --backoff 1.5 --max-response-ms 1500; then
+if health_check; then
   echo "Health check succeeded. Discarding previous container."
   docker rm -f "$APP_NAME-previous" 2>/dev/null || true
   run_log_event --status success --version "$TARGET_VERSION" --log-path "$LOG_PATH"

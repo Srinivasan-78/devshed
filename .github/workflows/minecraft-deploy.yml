@@ -34,6 +34,10 @@ jobs:
     timeout-minutes: 30
     env:
       ACTION: ${{ inputs.action || 'sync-and-update' }}
+      # Root-owned install from scripts/install.sh (see README step 3).
+      MC_LIB: /usr/local/lib/mc-deploy/scripts
+      # Seconds to wait for "Done (" and the game port after a restart.
+      MC_READY_TIMEOUT: ${{ vars.MC_READY_TIMEOUT || '120' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -52,43 +56,58 @@ jobs:
         if: ${{ env.ACTION != 'restart-only' }}
         env:
           TARGET: ${{ steps.ssh.outputs.target }}
-          DIR: ${{ steps.ssh.outputs.remote_dir }}
         run: |
-          ssh "$TARGET" "sudo $DIR/scripts/backup.sh"
+          ssh "$TARGET" "sudo $MC_LIB/backup.sh --pre-deploy"
+
+      - name: Snapshot the running build for rollback
+        id: snapshot
+        if: ${{ env.ACTION != 'restart-only' }}
+        env:
+          TARGET: ${{ steps.ssh.outputs.target }}
+        run: |
+          ssh "$TARGET" "sudo $MC_LIB/rollback.sh snapshot"
 
       - name: Update jar
         if: ${{ env.ACTION == 'sync-and-update' || env.ACTION == 'update-jar-only' }}
         env:
           TARGET: ${{ steps.ssh.outputs.target }}
-          DIR: ${{ steps.ssh.outputs.remote_dir }}
         run: |
-          ssh "$TARGET" "sudo MC_RESTART=false $DIR/scripts/update.sh"
+          ssh "$TARGET" "sudo $MC_LIB/update.sh --no-restart"
 
       - name: Sync config
         if: ${{ env.ACTION == 'sync-and-update' || env.ACTION == 'sync-config-only' }}
         env:
           TARGET: ${{ steps.ssh.outputs.target }}
-          DIR: ${{ steps.ssh.outputs.remote_dir }}
         run: |
-          ssh "$TARGET" "sudo MC_RESTART=false $DIR/scripts/sync-config.sh"
+          ssh "$TARGET" "sudo $MC_LIB/sync-config.sh --no-restart"
 
       - name: Restart service
         env:
           TARGET: ${{ steps.ssh.outputs.target }}
         run: |
-          ssh "$TARGET" "sudo systemctl restart minecraft && sleep 10"
+          ssh "$TARGET" "sudo systemctl restart minecraft"
+
+      - name: Wait until the server is ready
+        env:
+          TARGET: ${{ steps.ssh.outputs.target }}
+        run: |
+          case "$MC_READY_TIMEOUT" in ''|*[!0-9]*) echo "invalid MC_READY_TIMEOUT: $MC_READY_TIMEOUT" >&2; exit 1 ;; esac
+          ssh "$TARGET" "sudo $MC_LIB/wait-ready.sh $MC_READY_TIMEOUT"
+
+      - name: Roll back to the previous build
+        if: ${{ failure() && steps.snapshot.outcome == 'success' }}
+        env:
+          TARGET: ${{ steps.ssh.outputs.target }}
+        run: |
+          case "$MC_READY_TIMEOUT" in ''|*[!0-9]*) MC_READY_TIMEOUT=120 ;; esac
+          ssh "$TARGET" "sudo $MC_LIB/rollback.sh restore"
+          ssh "$TARGET" "sudo $MC_LIB/wait-ready.sh $MC_READY_TIMEOUT"
+          echo "::error::Deploy failed; rolled back to the previous build, which is up again."
 
       - name: Report status
         if: always()
         env:
           TARGET: ${{ steps.ssh.outputs.target }}
-          DIR: ${{ steps.ssh.outputs.remote_dir }}
         run: |
-          ssh "$TARGET" "sudo $DIR/scripts/status.sh" \
+          ssh "$TARGET" "sudo $MC_LIB/status.sh" \
             | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Fail if the server did not come back up
-        env:
-          TARGET: ${{ steps.ssh.outputs.target }}
-        run: |
-          ssh "$TARGET" "systemctl is-active --quiet minecraft"

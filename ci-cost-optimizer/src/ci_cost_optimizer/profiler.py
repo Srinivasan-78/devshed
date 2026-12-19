@@ -6,10 +6,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
+
+import yaml
 
 from .models import RUNNER_RATES_USD, ProfileSummary, WorkflowSpend, runner_os_family
 
@@ -21,6 +25,29 @@ def _parse_iso(ts: str | None) -> datetime | None:
         return datetime.fromisoformat(ts.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def workflow_runner_families(repo_root: Path) -> dict[str, str]:
+    """Map `.github/workflows/<file>` to the priciest OS family among its jobs' `runs-on`.
+
+    The runs API carries no runner OS; local workflow files are the cheapest source.
+    """
+    families: dict[str, str] = {}
+    wf_dir = repo_root / ".github" / "workflows"
+    if not wf_dir.is_dir():
+        return families
+    for wf in sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml"))):
+        try:
+            data = yaml.safe_load(wf.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        jobs = data.get("jobs") if isinstance(data, dict) else None
+        if not isinstance(jobs, dict):
+            continue
+        fams = [runner_os_family(j.get("runs-on")) for j in jobs.values() if isinstance(j, dict)]
+        if fams:
+            families[f".github/workflows/{wf.name}"] = max(fams, key=lambda f: RUNNER_RATES_USD[f])
+    return families
 
 
 def _run_duration_minutes(run: dict[str, Any]) -> float:
@@ -35,8 +62,13 @@ def profile_from_runs_data(
     runs: list[dict[str, Any]],
     repo: str,
     days: int = 30,
+    workflow_families: dict[str, str] | None = None,
 ) -> ProfileSummary:
-    """Compute a `ProfileSummary` from GitHub Actions workflow_runs JSON objects."""
+    """Compute a `ProfileSummary` from GitHub Actions workflow_runs JSON objects.
+
+    Minutes are run wall-clock (created/started -> updated), not billed job minutes:
+    parallel jobs and per-job rounding make real billing higher.
+    """
     by_wf: dict[str, WorkflowSpend] = {}
     total_minutes = 0.0
     total_usd = 0.0
@@ -60,8 +92,10 @@ def profile_from_runs_data(
 
         ws = by_wf[key]
         dur = _run_duration_minutes(run)
-        # If run payload includes runner_os (or labels), use it; otherwise default ubuntu.
-        os_fam = runner_os_family(run.get("runner_os") or "ubuntu-latest")
+        # Prefer an explicit runner_os, then the workflow's own runs-on; ubuntu only as last resort.
+        os_fam = runner_os_family(
+            run.get("runner_os") or (workflow_families or {}).get(wf_path.split("@", 1)[0]) or "ubuntu-latest"
+        )
         rate = RUNNER_RATES_USD[os_fam]
         cost = dur * rate
 
@@ -185,10 +219,17 @@ def fetch_github_runs(repo: str, days: int = 30, max_pages: int = 3) -> list[dic
         if len(batch) < 100:
             break
 
+    if isinstance(total_count, int) and total_count > len(runs):
+        print(
+            f"warning: profile truncated to {len(runs)} of {total_count} runs (max_pages={max_pages}); "
+            "spend is under-reported",
+            file=sys.stderr,
+        )
     return runs
 
 
-def profile_repo(repo: str, days: int = 30) -> ProfileSummary:
+def profile_repo(repo: str, days: int = 30, repo_root: Path | None = None) -> ProfileSummary:
     """Fetch and profile recent GitHub Actions runs for `owner/repo`."""
     runs = fetch_github_runs(repo, days=days)
-    return profile_from_runs_data(runs, repo=repo, days=days)
+    families = workflow_runner_families(repo_root) if repo_root is not None else None
+    return profile_from_runs_data(runs, repo=repo, days=days, workflow_families=families)

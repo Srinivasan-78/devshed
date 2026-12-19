@@ -1,5 +1,6 @@
 import json
 import sys
+import time
 from pathlib import Path
 
 import pymupdf
@@ -9,8 +10,9 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main as pdf_main
+import pdf_work
 
-client = TestClient(pdf_main.app)
+client = TestClient(pdf_main.app, headers={"X-Requested-With": pdf_main.CLIENT_HEADER_VALUE})
 
 
 def _make_pdf(text: str = "Hello DevShed", rotation: int = 0) -> bytes:
@@ -204,3 +206,80 @@ def test_max_upload_bytes_413(monkeypatch):
         data={"page": "0"},
     )
     assert res_file.status_code == 413
+
+
+def test_post_without_client_header_403():
+    bare = TestClient(pdf_main.app)
+    pdf_bytes = _make_pdf()
+    res = bare.post("/api/inspect", files={"file": ("s.pdf", pdf_bytes, "application/pdf")}, data={"page": "0"})
+    assert res.status_code == 403
+    res = bare.post(
+        "/api/apply-edits",
+        headers={"X-Requested-With": "XMLHttpRequest"},
+        files={"file": ("s.pdf", pdf_bytes, "application/pdf")},
+        data={"edits": "[]"},
+    )
+    assert res.status_code == 403
+
+
+def test_pdf_complexity_caps(monkeypatch):
+    # Caps are checked inside the worker; call it in-process so monkeypatch applies.
+    pdf_bytes = _make_pdf("one two")
+    monkeypatch.setattr(pdf_work, "MAX_PAGE_CONTENT_BYTES", 10)
+    with pytest.raises(HTTPException) as exc:
+        pdf_main.inspect_pdf(pdf_bytes, 0)
+    assert exc.value.status_code == 413
+
+    monkeypatch.setattr(pdf_work, "MAX_PAGE_CONTENT_BYTES", 10**6)
+    monkeypatch.setattr(pdf_work, "MAX_SPANS", 0)
+    with pytest.raises(HTTPException) as exc:
+        pdf_main.inspect_pdf(pdf_bytes, 0)
+    assert exc.value.status_code == 422
+
+    monkeypatch.setattr(pdf_work, "MAX_PAGES", 0)
+    with pytest.raises(HTTPException) as exc:
+        pdf_main.open_pdf(pdf_bytes)
+    assert exc.value.status_code == 413
+
+
+@pytest.mark.parametrize("filt", [b"/FlateDecode", b"/Fl", b"[/FlateDecode]", b"5 0 R"])
+def test_content_check_inflates_flate_only_up_to_cap(monkeypatch, filt):
+    """A tiny upload that inflates far past the cap is rejected without inflating it all."""
+    import zlib
+
+    monkeypatch.setattr(pdf_work, "MAX_PAGE_CONTENT_BYTES", 1000)
+    inflated = []
+    real = zlib.decompressobj
+    monkeypatch.setattr(pdf_work.zlib, "decompressobj", lambda: _Spy(real(), inflated))
+    comp = zlib.compress(b" " * 5_000_000)
+    pdf = (
+        b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+        b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+        b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R>>endobj\n"
+        b"5 0 obj/FlateDecode endobj\n"
+        b"4 0 obj<</Length " + str(len(comp)).encode() + b"/Filter " + filt + b">>stream\n" + comp
+        + b"\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF"
+    )
+    with pytest.raises(HTTPException) as exc:
+        pdf_main.inspect_pdf(pdf, 0)
+    assert exc.value.status_code == 413
+    assert inflated and max(inflated) <= 1001
+
+
+class _Spy:
+    def __init__(self, inner, sizes):
+        self.inner, self.sizes = inner, sizes
+
+    def decompress(self, data, max_length=0):
+        out = self.inner.decompress(data, max_length)
+        self.sizes.append(len(out))
+        return out
+
+
+def test_pdf_job_killed_at_deadline(monkeypatch):
+    monkeypatch.setattr(pdf_main, "PDF_WORK_TIMEOUT_S", 0.5)
+    t = time.monotonic()
+    with pytest.raises(HTTPException) as exc:
+        pdf_main.run_pdf_job(time.sleep, 30)
+    assert exc.value.status_code == 422
+    assert time.monotonic() - t < 15  # spawn start-up included; far below the 30 s sleep

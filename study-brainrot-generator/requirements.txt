@@ -1,3 +1,5 @@
+# Human-edited source. The video workflow installs requirements.lock (hash-pinned); after any edit run:
+#   uv pip compile requirements.txt --generate-hashes --python-version 3.12 --python-platform x86_64-unknown-linux-gnu -o requirements.lock
 google-genai~=3.9.0
 openai~=3.69.0
 edge-tts~=7.4.2

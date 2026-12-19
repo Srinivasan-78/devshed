@@ -25,7 +25,7 @@ def format_terminal(report: RepoReport) -> str:
         p = report.profile
         lines.extend(
             [
-                f"Observed spend ({p.days_analyzed}d, {p.total_runs} runs): "
+                f"Observed spend ({p.days_analyzed}d, {p.total_runs} runs, wall-clock not billed minutes): "
                 f"{p.total_minutes:.1f} min (~${p.total_estimated_usd:.2f})",
                 f"Projected monthly spend: {p.monthly_projected_minutes:.1f} min/mo "
                 f"(~${p.monthly_projected_usd:.2f}/mo) | "
@@ -84,7 +84,7 @@ def format_markdown(report: RepoReport) -> str:
         p = report.profile
         lines.extend(
             [
-                f"> **Observed Spend ({p.days_analyzed}d):** {p.total_runs} runs, "
+                f"> **Observed Spend ({p.days_analyzed}d, wall-clock, not billed minutes):** {p.total_runs} runs, "
                 f"{p.total_minutes:.1f} min (~${p.total_estimated_usd:.2f}; "
                 f"projected **~${p.monthly_projected_usd:.2f}/mo**, "
                 f"cancelled waste **~${p.wasted_superseded_usd:.2f}/mo**).",

@@ -72,8 +72,10 @@ Go to your repo's **Settings → Secrets and variables → Actions → Secrets**
 
 | Secret | Needed? | What it's for |
 | --- | --- | --- |
-| `GEMINI_API_KEY` | **Required** | Google's Gemini writes the script. Free tier is enough. |
-| `DEEPSEEK_API_KEY` | Optional, recommended | The backup writer, used if Gemini is out of free quota today. |
+| `GEMINI_API_KEY` | One of the two (preferred) | Google's Gemini writes the script. Free tier is enough. |
+| `DEEPSEEK_API_KEY` | One of the two (recommended as backup) | The backup writer, used if Gemini fails. On its own it also works: the writer goes straight to DeepSeek. |
+
+You need **at least one** key. Set both if you can: Gemini is tried first, DeepSeek catches anything it can't do.
 
 They're called *secrets* because GitHub hides them forever after you paste them — even from
 you. Nobody reading your repo can see them.
@@ -146,15 +148,16 @@ The writer defaults to Google's fast, high-rate-limit models (`gemini-3.8-flash`
 If a model says **429 (out of quota)** or **404 (doesn't exist)**, it tries the fallback model. If Gemini is unavailable, it falls back to **DeepSeek**.
 
 But a `400` or `403` is different — that means *your key is wrong or your request is malformed*,
-which retrying will never fix. Those crash immediately, on purpose, so you get told instead of
-watching it retry for two minutes.
+which retrying will never fix. Gemini stops retrying immediately and the writer falls straight
+back to DeepSeek (the error is printed in the log). The run only fails if there's no
+`DEEPSEEK_API_KEY` or DeepSeek fails too.
 
 ```mermaid
 flowchart TD
     A[Try Gemini] --> B{Which error?}
     B -->|429 out of quota| C[Next model in the list]
     B -->|404 no such model| C
-    B -->|400 / 403 bad key| X["💥 Stop now —<br/>retrying can't fix this"]
+    B -->|400 / 403 bad key| F
     B -->|Worked!| OK["✅ Got the script"]
     C --> D{Models left?}
     D -->|Yes| A
@@ -402,12 +405,23 @@ Actions tab tells you exactly which robot stopped and why.
 ├── docs/                     The diagrams in this README
 ├── tests/
 │   └── test_smoke.py         Unit and smoke tests (no network/FFmpeg/API keys)
-├── requirements.txt          4 runtime Python packages
+├── requirements.txt          4 runtime Python packages (human-edited source)
+├── requirements.lock         Hash-pinned lock the workflow installs (generated, don't hand-edit)
 ├── requirements-dev.txt      Dev/test dependencies (pytest, ruff)
 └── build/                    Created during a run, thrown away after. Not in git.
 ```
 
-### Two details in the workflow worth knowing
+### Three details in the workflow worth knowing
+
+**Dependencies are hash-pinned.** The job that holds your API keys installs
+`requirements.lock` with `pip install --require-hashes`, so a tampered package can't sneak in.
+`requirements.txt` stays the file you (and Dependabot) edit. After any change to it — including
+merging a Dependabot PR — regenerate the lock, or the workflow keeps installing the old versions:
+
+```bash
+uv pip compile requirements.txt --generate-hashes --python-version 3.12 \
+  --python-platform x86_64-unknown-linux-gnu -o requirements.lock
+```
 
 **It only downloads the clips you asked for.** `assets/` holds 30-odd video files. Downloading
 all of them on every run would be slow and wasteful. So checkout uses `blob:none` and a sparse

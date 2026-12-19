@@ -134,12 +134,34 @@ jobs:
 
     findings = analyze_workflow_file(wf, tmp_path)
     matrix_findings = [f for f in findings if f.rule_id == RuleId.REDUNDANT_MATRIX]
-    assert {f.job_id for f in matrix_findings} == {"lint", "test-no-fail-fast"}
+    # Omitted fail-fast is GitHub's default (true): not a finding.
+    assert {f.job_id for f in matrix_findings} == {"lint"}
 
-    lint_finding = next(f for f in matrix_findings if f.job_id == "lint")
+    lint_finding = matrix_findings[0]
     assert "multi-OS matrix" in lint_finding.description
-    assert "fail-fast: false" in lint_finding.description
+    assert "fail-fast" not in lint_finding.description
     assert lint_finding.estimated_monthly_dollars_saved > 0
+
+
+def test_analyze_no_false_positive_for_setup_go_and_timeout_has_no_dollar_guess(tmp_path: Path) -> None:
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    wf = wf_dir / "go.yml"
+    wf.write_text(
+        """
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-go@v5
+""",
+        encoding="utf-8",
+    )
+    findings = analyze_workflow_file(wf, tmp_path)
+    assert [f.rule_id for f in findings] == [RuleId.MISSING_TIMEOUT]
+    assert findings[0].estimated_monthly_dollars_saved == 0.0
+    assert findings[0].estimated_monthly_minutes_saved == 0.0
 
 
 def test_analyze_detects_unpinned_and_stale_actions(tmp_path: Path) -> None:
@@ -187,7 +209,7 @@ jobs:
     assert "./.github/actions/local" not in titles
 
 
-def test_cancel_in_progress_string_false_and_expression(tmp_path):
+def test_concurrency_finding_respects_explicit_choice(tmp_path):
     wf_dir = tmp_path / ".github" / "workflows"
     wf_dir.mkdir(parents=True)
 
@@ -210,8 +232,21 @@ jobs:
 """,
         encoding="utf-8",
     )
+    # An explicit `cancel-in-progress: false` is the owner's choice: no finding.
     findings = analyze_workflow_file(wf_false, tmp_path)
-    assert any(f.rule_id == RuleId.MISSING_CONCURRENCY for f in findings)
+    assert not any(f.rule_id == RuleId.MISSING_CONCURRENCY for f in findings)
+
+    # No concurrency at all is flagged; only a pull_request-only workflow is auto-fixable.
+    for on, fixable in (("[push, pull_request]", False), ("pull_request", True), ("pull_request_target", False)):
+        bare = wf_dir / "bare.yml"
+        bare.write_text(f"on: {on}\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps: [{{run: x}}]\n", encoding="utf-8")
+        conc = [f for f in analyze_workflow_file(bare, tmp_path) if f.rule_id == RuleId.MISSING_CONCURRENCY]
+        assert [f.auto_fixable for f in conc] == [fixable]
+
+    # Self-hosted runners are not billed per minute.
+    hosted = wf_dir / "self_hosted.yml"
+    hosted.write_text("on: pull_request\njobs:\n  b:\n    runs-on: [self-hosted, windows]\n    steps: [{run: x}]\n", encoding="utf-8")
+    assert not any(f.rule_id == RuleId.EXPENSIVE_RUNNER_OS for f in analyze_workflow_file(hosted, tmp_path))
 
     wf_expr = wf_dir / "expr.yml"
     wf_expr.write_text(

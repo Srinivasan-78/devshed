@@ -413,11 +413,11 @@ fn check_unpinned_action(uses: &str) -> Option<(String, String)> {
     ))
 }
 
+// setup-go is absent on purpose: v4+ caches modules by default (older majors trip the stale-action rule).
 fn dependency_setup_info(uses_base: &str) -> Option<(&'static str, &'static str)> {
     match uses_base {
         "actions/setup-node" => Some(("npm", "node_modules / npm")),
         "actions/setup-python" => Some(("pip", "pip")),
-        "actions/setup-go" => Some(("true", "Go modules")),
         "actions/setup-java" => Some(("maven", "Maven/Gradle")),
         _ => None,
     }
@@ -433,6 +433,15 @@ fn job_uses_explicit_cache(steps: &[Yaml]) -> bool {
             .unwrap_or("")
             .to_lowercase();
         uses.starts_with("actions/cache") || uses.starts_with("swatinem/rust-cache")
+    })
+}
+
+fn job_sets_up_buildx(steps: &[Yaml]) -> bool {
+    steps.iter().any(|step| {
+        step.as_hash()
+            .and_then(|m| hash_get(m, "uses"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|u| u.to_lowercase().starts_with("docker/setup-buildx-action"))
     })
 }
 
@@ -508,18 +517,16 @@ fn has_path_filter(trig_val: Option<&Yaml>) -> bool {
     hash_contains(m, "paths") || hash_contains(m, "paths-ignore")
 }
 
-fn has_cancel_in_progress(root: &Hash) -> bool {
-    let Some(conc) = hash_get(root, "concurrency").and_then(|v| v.as_hash()) else {
-        return false;
-    };
-    match hash_get(conc, "cancel-in-progress") {
-        Some(Yaml::Boolean(b)) => *b,
-        Some(Yaml::String(s)) => {
-            let trimmed = s.trim();
-            trimmed.eq_ignore_ascii_case("true") || trimmed.contains("${{")
-        }
-        _ => false,
-    }
+/// True if the workflow or any job sets `concurrency` (even `cancel-in-progress: false`).
+fn has_concurrency(root: &Hash) -> bool {
+    hash_contains(root, "concurrency")
+        || hash_get(root, "jobs")
+            .and_then(|v| v.as_hash())
+            .is_some_and(|jobs| {
+                jobs.values()
+                    .filter_map(|j| j.as_hash())
+                    .any(|j| hash_contains(j, "concurrency"))
+            })
 }
 
 /// Analyze a single workflow YAML string and return all cost-optimization findings.
@@ -549,16 +556,17 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
         job_rates.iter().sum::<f64>() / job_rates.len() as f64
     };
 
-    // 1. Missing concurrency.cancel-in-progress on push / pull_request
+    // 1. No concurrency group at all on push / pull_request (any explicit one is the owner's choice)
     let has_pr_or_push = triggers.iter().any(|(name, _)| {
         matches!(
             name.as_str(),
             "pull_request" | "pull_request_target" | "push"
         )
     });
-    let has_cancel = has_cancel_in_progress(&root);
+    // Only `pull_request` runs are safe to auto-cancel: each PR number is its own group.
+    let pull_request_only = triggers.len() == 1 && triggers[0].0 == "pull_request";
 
-    if has_pr_or_push && !has_cancel {
+    if has_pr_or_push && !has_concurrency(&root) {
         let saved_min = round1(DEFAULT_RUNS_PER_MONTH * 0.15 * DEFAULT_AVG_JOB_MINUTES);
         let saved_usd = round2(saved_min * avg_rate);
         findings.push(Finding {
@@ -571,11 +579,11 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
             workflow_file: rel_path.to_string(),
             job_id: None,
             title: "Missing concurrency cancel-in-progress block".to_string(),
-            description: "Workflow runs on push/pull_request without `concurrency.cancel-in-progress`. Pushing quick fixes leaves outdated builds burning runner minutes.".to_string(),
+            description: "Workflow runs on push/pull_request with no `concurrency` group. Pushing quick fixes leaves outdated builds burning runner minutes.".to_string(),
             estimated_monthly_minutes_saved: saved_min,
             estimated_monthly_dollars_saved: saved_usd,
-            auto_fixable: true,
-            fix_hint: "Add `concurrency: { group: ..., cancel-in-progress: true }` at workflow root.".to_string(),
+            auto_fixable: pull_request_only,
+            fix_hint: "For pull_request-only workflows add `concurrency: { group: ${{ github.workflow }}-${{ github.event.pull_request.number }}, cancel-in-progress: true }`. For push, group per ref and never cancel default-branch runs.".to_string(),
         });
     }
 
@@ -624,7 +632,9 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
         let has_explicit_cache = job_uses_explicit_cache(steps);
 
         // 3a. Expensive runner OS (macos / windows without OS-specific steps)
+        // Self-hosted runners are not billed per minute: nothing to save.
         if matches!(os_family, RunnerOs::Macos | RunnerOs::Windows)
+            && !yaml_to_lower_string(runs_on_val).contains("self-hosted")
             && !job_has_os_requirement(steps, os_family)
         {
             let saved_usd = round2(
@@ -741,8 +751,7 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
 
         // 3d. Missing timeout-minutes
         if !hash_contains(job, "timeout-minutes") {
-            let saved_min = 60.0;
-            let saved_usd = round2(saved_min * job_rate);
+            // No dollar estimate: hung-run frequency is unknowable from static YAML.
             findings.push(Finding {
                 rule_id: RuleId::MissingTimeout,
                 severity: Severity::Low,
@@ -750,89 +759,55 @@ pub fn analyze_workflow_str(content: &str, rel_path: &str) -> Vec<Finding> {
                 job_id: Some(job_id.to_string()),
                 title: format!("Job `{job_id}` has no `timeout-minutes` (defaults to 360m)"),
                 description: "Without `timeout-minutes`, a hung test or network call burns up to 6 hours of runner billing before GitHub cancels it.".to_string(),
-                estimated_monthly_minutes_saved: saved_min,
-                estimated_monthly_dollars_saved: saved_usd,
+                estimated_monthly_minutes_saved: 0.0,
+                estimated_monthly_dollars_saved: 0.0,
                 auto_fixable: true,
                 fix_hint: format!("Set `timeout-minutes: {DEFAULT_TIMEOUT_MINUTES}` on `jobs.{job_id}`."),
             });
         }
 
-        // 3e. Redundant matrix (missing fail-fast: true, or multi-OS on lint/typecheck/docs)
-        if let Some(strategy) = hash_get(job, "strategy").and_then(|v| v.as_hash()) {
-            if let Some(matrix_val) = hash_get(strategy, "matrix") {
-                if let Some(matrix_map) = matrix_val.as_hash() {
-                    if !matrix_map.is_empty() {
-                        let fail_fast = hash_get(strategy, "fail-fast").and_then(|v| v.as_bool());
-                        let lacks_fail_fast = fail_fast != Some(true);
-
-                        let mut expensive_oses = BTreeSet::new();
-                        scan_matrix_expensive_oses(matrix_val, &mut expensive_oses);
-                        let is_multi_os_non_runtime = !expensive_oses.is_empty()
-                            && is_lint_typecheck_docs_job(job_id, job, steps);
-
-                        if is_multi_os_non_runtime || lacks_fail_fast {
-                            let mut reasons = Vec::new();
-                            let mut hints = Vec::new();
-
-                            if is_multi_os_non_runtime {
-                                let os_list = expensive_oses
-                                    .iter()
-                                    .map(|o| o.label())
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                reasons.push(format!(
-                                    "runs a multi-OS matrix ({os_list}) on a lint/typecheck/docs job"
-                                ));
-                                hints.push("restrict `runs-on` / matrix to `ubuntu-latest`");
-                            }
-                            if lacks_fail_fast {
-                                reasons.push(if fail_fast == Some(false) {
-                                    "sets `fail-fast: false`".to_string()
-                                } else {
-                                    "omits explicit `fail-fast: true`".to_string()
-                                });
-                                hints.push("set `strategy.fail-fast: true`");
-                            }
-
-                            let (saved_min, saved_usd, severity) = if is_multi_os_non_runtime {
-                                let min =
-                                    round1(DEFAULT_RUNS_PER_MONTH * DEFAULT_AVG_JOB_MINUTES * 0.5);
-                                let max_rate = expensive_oses
-                                    .iter()
-                                    .map(|o| o.rate_usd())
-                                    .fold(UBUNTU_RATE_USD, f64::max);
-                                let usd = round2(min * max_rate);
-                                let sev = if expensive_oses.contains(&RunnerOs::Macos) {
-                                    Severity::High
-                                } else {
-                                    Severity::Medium
-                                };
-                                (min, usd, sev)
-                            } else {
-                                let min =
-                                    round1(DEFAULT_RUNS_PER_MONTH * 0.10 * DEFAULT_AVG_JOB_MINUTES);
-                                let usd = round2(min * job_rate);
-                                (min, usd, Severity::Medium)
-                            };
-
-                            findings.push(Finding {
-                                rule_id: RuleId::RedundantMatrix,
-                                severity,
-                                workflow_file: rel_path.to_string(),
-                                job_id: Some(job_id.to_string()),
-                                title: format!("Matrix waste in `{job_id}` ({})", reasons.join("; ")),
-                                description: format!(
-                                    "Job `{job_id}` has a `strategy.matrix` that {}, multiplying runner minutes unnecessarily.",
-                                    reasons.join(" and ")
-                                ),
-                                estimated_monthly_minutes_saved: saved_min,
-                                estimated_monthly_dollars_saved: saved_usd,
-                                auto_fixable: false,
-                                fix_hint: format!("In `jobs.{job_id}.strategy`, {}.", hints.join(" and ")),
-                            });
-                        }
-                    }
-                }
+        // 3e. Redundant matrix: multi-OS matrix on a lint/typecheck/docs job.
+        // `fail-fast` is not checked: GitHub defaults it to true, and `false` is a deliberate choice.
+        if let Some(matrix_val) = hash_get(job, "strategy")
+            .and_then(|v| v.as_hash())
+            .and_then(|strategy| hash_get(strategy, "matrix"))
+            .filter(|m| m.as_hash().is_some_and(|h| !h.is_empty()))
+        {
+            let mut expensive_oses = BTreeSet::new();
+            scan_matrix_expensive_oses(matrix_val, &mut expensive_oses);
+            if !expensive_oses.is_empty() && is_lint_typecheck_docs_job(job_id, job, steps) {
+                let os_list = expensive_oses
+                    .iter()
+                    .map(|o| o.label())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let reason =
+                    format!("runs a multi-OS matrix ({os_list}) on a lint/typecheck/docs job");
+                let saved_min = round1(DEFAULT_RUNS_PER_MONTH * DEFAULT_AVG_JOB_MINUTES * 0.5);
+                let max_rate = expensive_oses
+                    .iter()
+                    .map(|o| o.rate_usd())
+                    .fold(UBUNTU_RATE_USD, f64::max);
+                findings.push(Finding {
+                    rule_id: RuleId::RedundantMatrix,
+                    severity: if expensive_oses.contains(&RunnerOs::Macos) {
+                        Severity::High
+                    } else {
+                        Severity::Medium
+                    },
+                    workflow_file: rel_path.to_string(),
+                    job_id: Some(job_id.to_string()),
+                    title: format!("Matrix waste in `{job_id}` ({reason})"),
+                    description: format!(
+                        "Job `{job_id}` has a `strategy.matrix` that {reason}, multiplying runner minutes unnecessarily."
+                    ),
+                    estimated_monthly_minutes_saved: saved_min,
+                    estimated_monthly_dollars_saved: round2(saved_min * max_rate),
+                    auto_fixable: false,
+                    fix_hint: format!(
+                        "In `jobs.{job_id}.strategy`, restrict `runs-on` / matrix to `ubuntu-latest`."
+                    ),
+                });
             }
         }
     }
@@ -877,15 +852,22 @@ pub fn analyze_repo(root: &Path) -> (usize, Vec<Finding>) {
     (files.len(), all_findings)
 }
 
-fn default_paths_ignore_value() -> Yaml {
-    Yaml::Array(vec![
-        Yaml::String("**.md".to_string()),
-        Yaml::String("docs/**".to_string()),
-        Yaml::String("LICENSE".to_string()),
-    ])
+/// True only for a literal GitHub-hosted label; lists, groups, expressions and self-hosted are untouchable.
+fn is_plain_hosted_runner(runs_on: Option<&Yaml>) -> bool {
+    runs_on
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.contains("${{") && !s.to_lowercase().contains("self-hosted"))
 }
 
-/// Apply safe YAML fixes to a workflow string and return `(optimized_yaml, applied_changes)`.
+/// Preview the always-safe YAML fixes for a workflow string: `(optimized_yaml, applied_changes)`.
+///
+/// Applies only two fixes, on jobs with a plain GitHub-hosted `runs-on`: `timeout-minutes: 20`
+/// when missing, and Docker `type=gha` layer cache on `docker/build-push-action` when the job
+/// runs `docker/setup-buildx-action`. It does NOT add the lockfile-gated `cache:` on
+/// setup-node/python/java (a Python default, which needs the repo tree) nor any opt-in rewrite
+/// (OS switch, `paths-ignore`, PR `cancel-in-progress`). The Python `ci-cost` CLI also skips any
+/// fix it cannot write as inserted lines (e.g. a flow-style `with: {...}`); this preview does not
+/// know the source layout and still lists it. The emitter drops comments, so it is preview-only.
 /// Returns the original content untouched if no changes are needed.
 pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
     let Ok(docs) = YamlLoader::load_from_str(content) else {
@@ -903,131 +885,6 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
     }
 
     let mut changes = Vec::new();
-    let triggers = get_triggers(&root);
-    let has_pr_or_push = triggers.iter().any(|(name, _)| {
-        matches!(
-            name.as_str(),
-            "pull_request" | "pull_request_target" | "push"
-        )
-    });
-
-    // 1. Add concurrency block if missing
-    if has_pr_or_push {
-        let has_cancel = has_cancel_in_progress(&root);
-
-        if !has_cancel {
-            let conc_key = Yaml::String("concurrency".to_string());
-            match root.get_mut(&conc_key) {
-                Some(Yaml::Hash(existing)) => {
-                    if !hash_contains(existing, "group") {
-                        existing.insert(
-                            Yaml::String("group".to_string()),
-                            Yaml::String("${{ github.workflow }}-${{ github.ref }}".to_string()),
-                        );
-                    }
-                    existing.insert(
-                        Yaml::String("cancel-in-progress".to_string()),
-                        Yaml::Boolean(true),
-                    );
-                }
-                Some(Yaml::String(group_name)) if !group_name.trim().is_empty() => {
-                    let mut conc = Hash::new();
-                    conc.insert(
-                        Yaml::String("group".to_string()),
-                        Yaml::String(group_name.trim().to_string()),
-                    );
-                    conc.insert(
-                        Yaml::String("cancel-in-progress".to_string()),
-                        Yaml::Boolean(true),
-                    );
-                    root.insert(conc_key, Yaml::Hash(conc));
-                }
-                _ => {
-                    let mut conc = Hash::new();
-                    conc.insert(
-                        Yaml::String("group".to_string()),
-                        Yaml::String("${{ github.workflow }}-${{ github.ref }}".to_string()),
-                    );
-                    conc.insert(
-                        Yaml::String("cancel-in-progress".to_string()),
-                        Yaml::Boolean(true),
-                    );
-                    root.insert(conc_key, Yaml::Hash(conc));
-                }
-            }
-            changes.push("Added concurrency.cancel-in-progress: true".to_string());
-        }
-    }
-
-    // 2. Add paths-ignore on unfiltered push / pull_request triggers
-    if let Some(on_val) = root.get_mut(&Yaml::String("on".to_string())) {
-        match on_val {
-            Yaml::String(trig) if trig == "push" || trig == "pull_request" => {
-                let trig_name = trig.clone();
-                let mut inner = Hash::new();
-                inner.insert(
-                    Yaml::String("paths-ignore".to_string()),
-                    default_paths_ignore_value(),
-                );
-                let mut outer = Hash::new();
-                outer.insert(Yaml::String(trig_name.clone()), Yaml::Hash(inner));
-                *on_val = Yaml::Hash(outer);
-                changes.push(format!("Added paths-ignore filter to on.{trig_name}"));
-            }
-            Yaml::Array(seq) => {
-                let needs_filter = seq
-                    .iter()
-                    .any(|item| matches!(item.as_str(), Some("push" | "pull_request")));
-                if needs_filter {
-                    let mut outer = Hash::new();
-                    for item in seq.iter() {
-                        let Some(name) = item.as_str() else {
-                            continue;
-                        };
-                        if name == "push" || name == "pull_request" {
-                            let mut inner = Hash::new();
-                            inner.insert(
-                                Yaml::String("paths-ignore".to_string()),
-                                default_paths_ignore_value(),
-                            );
-                            outer.insert(Yaml::String(name.to_string()), Yaml::Hash(inner));
-                            changes.push(format!("Added paths-ignore filter to on.{name}"));
-                        } else {
-                            outer.insert(Yaml::String(name.to_string()), Yaml::Hash(Hash::new()));
-                        }
-                    }
-                    *on_val = Yaml::Hash(outer);
-                }
-            }
-            Yaml::Hash(on_map) => {
-                for trig in ["push", "pull_request"] {
-                    let key = Yaml::String(trig.to_string());
-                    if let Some(cfg) = on_map.get_mut(&key) {
-                        if is_yaml_null(cfg) {
-                            let mut inner = Hash::new();
-                            inner.insert(
-                                Yaml::String("paths-ignore".to_string()),
-                                default_paths_ignore_value(),
-                            );
-                            *cfg = Yaml::Hash(inner);
-                            changes.push(format!("Added paths-ignore filter to on.{trig}"));
-                        } else if let Some(cfg_map) = cfg.as_mut_hash() {
-                            if !hash_contains(cfg_map, "paths")
-                                && !hash_contains(cfg_map, "paths-ignore")
-                            {
-                                cfg_map.insert(
-                                    Yaml::String("paths-ignore".to_string()),
-                                    default_paths_ignore_value(),
-                                );
-                                changes.push(format!("Added paths-ignore filter to on.{trig}"));
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
 
     // 3. Optimize jobs
     if let Some(jobs) = root
@@ -1042,38 +899,14 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
                 continue;
             };
 
-            let (os_fam, runs_on_display) = {
-                let runs_on_val = hash_get(job, "runs-on");
-                let display = runs_on_val
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown")
-                    .to_string();
-                (RunnerOs::from_runs_on(runs_on_val), display)
-            };
-
-            let has_os_req = {
-                let steps = hash_get(job, "steps")
-                    .and_then(|v| v.as_vec())
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                job_has_os_requirement(steps, os_fam)
-            };
-
-            // 3a. Switch expensive runner OS to ubuntu-latest if no OS-specific steps
-            if matches!(os_fam, RunnerOs::Macos | RunnerOs::Windows) && !has_os_req {
-                job.insert(
-                    Yaml::String("runs-on".to_string()),
-                    Yaml::String("ubuntu-latest".to_string()),
-                );
-                changes.push(format!(
-                    "Switched jobs.{job_id}.runs-on from {runs_on_display} to ubuntu-latest"
-                ));
+            if !is_plain_hosted_runner(hash_get(job, "runs-on")) {
+                continue;
             }
 
-            // 3b. Dependency & Docker caching
-            let has_explicit_cache = hash_get(job, "steps")
+            // 3b. Docker layer caching (type=gha export needs a buildx builder)
+            let has_buildx = hash_get(job, "steps")
                 .and_then(|v| v.as_vec())
-                .is_some_and(|s| job_uses_explicit_cache(s));
+                .is_some_and(|s| job_sets_up_buildx(s));
 
             if let Some(steps) = job
                 .get_mut(&Yaml::String("steps".to_string()))
@@ -1091,31 +924,7 @@ pub fn optimize_workflow_str(content: &str) -> (String, Vec<String>) {
                         .unwrap_or("")
                         .to_ascii_lowercase();
 
-                    if let Some((cache_val, _)) = dependency_setup_info(&uses_base) {
-                        if !has_explicit_cache {
-                            let with_key = Yaml::String("with".to_string());
-                            if step_map.get(&with_key).is_none_or(is_yaml_null) {
-                                step_map.insert(with_key.clone(), Yaml::Hash(Hash::new()));
-                            }
-                            if let Some(with_map) =
-                                step_map.get_mut(&with_key).and_then(|v| v.as_mut_hash())
-                            {
-                                let has_cache = hash_get(with_map, "cache")
-                                    .is_some_and(|v| !is_yaml_null(v) && v.as_str() != Some(""));
-                                if !has_cache {
-                                    with_map.insert(
-                                        Yaml::String("cache".to_string()),
-                                        Yaml::String(cache_val.to_string()),
-                                    );
-                                    changes.push(format!(
-                                        "Enabled cache: {cache_val} on {uses_base} in {job_id}"
-                                    ));
-                                }
-                            }
-                        }
-                    }
-
-                    if uses_base == "docker/build-push-action" {
+                    if uses_base == "docker/build-push-action" && has_buildx {
                         let with_key = Yaml::String("with".to_string());
                         if step_map.get(&with_key).is_none_or(is_yaml_null) {
                             step_map.insert(with_key.clone(), Yaml::Hash(Hash::new()));
@@ -1403,7 +1212,7 @@ jobs:
             .iter()
             .filter(|f| f.rule_id == RuleId::MissingDockerCache)
             .count();
-        assert_eq!(dep_count, 4);
+        assert_eq!(dep_count, 3, "setup-go v4+ caches by default");
         assert_eq!(docker_count, 1);
     }
 
@@ -1502,9 +1311,46 @@ jobs:
             .iter()
             .filter(|f| f.rule_id == RuleId::RedundantMatrix)
             .collect();
-        assert_eq!(matrix_findings.len(), 2);
+        // Omitted fail-fast is GitHub's default (true): not a finding.
+        assert_eq!(matrix_findings.len(), 1);
+        assert_eq!(matrix_findings[0].job_id.as_deref(), Some("lint"));
         assert_eq!(matrix_findings[0].severity, Severity::High);
-        assert_eq!(matrix_findings[1].severity, Severity::Medium);
+        assert!(!matrix_findings[0].description.contains("fail-fast"));
+    }
+
+    #[test]
+    fn no_setup_go_cache_finding_and_timeout_has_no_dollar_guess() {
+        let yaml = r#"
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-go@v5
+"#;
+        let findings = analyze_workflow_str(yaml, ".github/workflows/go.yml");
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].rule_id, RuleId::MissingTimeout);
+        assert_eq!(findings[0].estimated_monthly_dollars_saved, 0.0);
+        assert_eq!(findings[0].estimated_monthly_minutes_saved, 0.0);
+    }
+
+    #[test]
+    fn optimizer_never_touches_list_group_expression_or_self_hosted_jobs() {
+        for runs_on in [
+            "[windows-latest, large]",
+            "{group: win-pool}",
+            "${{ matrix.os }}",
+            "self-hosted",
+            "[self-hosted, windows]",
+        ] {
+            let yaml = format!(
+                "on: push\njobs:\n  b:\n    runs-on: {runs_on}\n    steps:\n      - uses: docker/setup-buildx-action@v3\n      - uses: docker/build-push-action@v5\n"
+            );
+            let (out, changes) = optimize_workflow_str(&yaml);
+            assert!(changes.is_empty(), "{runs_on}: {changes:?}");
+            assert_eq!(out, yaml);
+        }
     }
 
     #[test]
@@ -1520,20 +1366,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
+      - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v5
       - run: npm test
 "#;
         let (optimized, changes) = optimize_workflow_str(dirty);
-        assert!(
-            changes.len() >= 5,
-            "Expected multiple fixes, got: {changes:?}"
+        // Only the always-safe fixes; OS switch, triggers, concurrency and lockfile caches are opt-in (Python).
+        assert_eq!(
+            changes,
+            vec![
+                "Enabled GHA Docker layer cache in ci".to_string(),
+                format!("Set timeout-minutes: {DEFAULT_TIMEOUT_MINUTES} on jobs.ci"),
+            ]
         );
-
-        let post_findings = analyze_workflow_str(&optimized, ".github/workflows/dirty.yml");
-        assert!(
-            post_findings.is_empty(),
-            "Optimized workflow should have 0 findings, got: {post_findings:?}"
-        );
+        assert!(optimized.contains("macos-latest"));
+        assert!(!optimized.contains("paths-ignore") && !optimized.contains("concurrency"));
+        assert!(!optimized.contains("cache: npm"));
 
         let (second_pass, second_changes) = optimize_workflow_str(&optimized);
         assert!(
@@ -1709,10 +1557,48 @@ jobs:
     steps:
       - run: echo ok
 "#;
+        // cancel-in-progress is opt-in (Python `--cancel-in-progress`); the preview never adds it.
         let (optimized, changes) = optimize_workflow_str(no_cancel_yaml);
-        assert_eq!(changes.len(), 1);
-        assert!(optimized.contains("my-custom-group"));
-        assert!(optimized.contains("cancel-in-progress: true"));
+        assert!(changes.is_empty());
+        assert_eq!(optimized, no_cancel_yaml);
+    }
+
+    #[test]
+    fn concurrency_finding_respects_explicit_choice_and_fixability() {
+        let has_conc = |yaml: &str| {
+            analyze_workflow_str(yaml, "c.yml")
+                .iter()
+                .any(|f| f.rule_id == RuleId::MissingConcurrency)
+        };
+        let explicit = "on: pull_request\nconcurrency:\n  group: g\n  cancel-in-progress: false\njobs:\n  b:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps: [{run: x}]\n";
+        assert!(!has_conc(explicit));
+        let self_hosted = explicit.replace("ubuntu-latest", "[self-hosted, windows]");
+        assert!(!analyze_workflow_str(&self_hosted, "s.yml")
+            .iter()
+            .any(|f| f.rule_id == RuleId::ExpensiveRunnerOs));
+        let job_level = explicit
+            .replace(
+                "concurrency:\n  group: g\n  cancel-in-progress: false\n",
+                "",
+            )
+            .replace(
+                "timeout-minutes: 5\n",
+                "timeout-minutes: 5\n    concurrency: j\n",
+            );
+        assert!(!has_conc(&job_level));
+        for (on, fixable) in [
+            ("[push, pull_request]", false),
+            ("pull_request", true),
+            ("pull_request_target", false),
+        ] {
+            let yaml = format!("on: {on}\njobs:\n  b:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps: [{{run: x}}]\n");
+            let conc: Vec<bool> = analyze_workflow_str(&yaml, "b.yml")
+                .iter()
+                .filter(|f| f.rule_id == RuleId::MissingConcurrency)
+                .map(|f| f.auto_fixable)
+                .collect();
+            assert_eq!(conc, vec![fixable], "{on}");
+        }
     }
 
     #[test]
@@ -1732,12 +1618,13 @@ jobs:
     steps:
       - uses: actions/setup-python@v5
         with:
+      - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v5
         with:
 "#;
         let (optimized, changes) = optimize_workflow_str(yaml);
-        assert_eq!(changes.len(), 2);
-        assert!(optimized.contains("cache: pip"));
+        assert_eq!(changes.len(), 1);
+        assert!(!optimized.contains("cache: pip"));
         assert!(optimized.contains("cache-from: type=gha"));
     }
 

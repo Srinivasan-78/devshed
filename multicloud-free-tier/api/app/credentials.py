@@ -7,7 +7,7 @@ returns the provider names only, never the blob. Replaces
 """
 import json
 
-from flask import Blueprint, flash, redirect, request, url_for
+from flask import Blueprint, abort, flash, redirect, request, url_for
 
 from app import db
 from app.crypto import encrypt
@@ -20,6 +20,9 @@ REQUIRED_CREDENTIAL_KEYS = {
     "aws": {"aws_access_key_id", "aws_secret_access_key"},
     "gcp": {"project_id", "gcp_service_account_json"},
 }
+GCP_SA_REQUIRED_FIELDS = ("project_id", "private_key", "client_email", "token_uri")
+# Google's token endpoints (older keys carry the accounts.google.com one); nosec B105 - URLs, not secrets.
+GCP_TOKEN_URIS = ("https://oauth2.googleapis.com/token", "https://accounts.google.com/o/oauth2/token")  # nosec B105
 
 
 @bp.post("/credentials")
@@ -39,20 +42,35 @@ def store(user):
         flash("credential payload must be a JSON object", "error")
         return redirect(url_for("resources.dashboard"))
 
-    missing = [k for k in sorted(REQUIRED_CREDENTIAL_KEYS.get(provider, set())) if not str(payload.get(k) or "").strip()]
+    # Strings only: every value lands in an env var or tfvars, never a path or URL lookup.
+    missing = [
+        k for k in sorted(REQUIRED_CREDENTIAL_KEYS.get(provider, set()))
+        if not isinstance(payload.get(k), str) or not payload[k].strip()
+    ]
     if missing:
-        flash(f"missing required credential keys for {provider}: {', '.join(missing)}", "error")
+        flash(f"missing or non-string credential keys for {provider}: {', '.join(missing)}", "error")
         return redirect(url_for("resources.dashboard"))
     if provider == "gcp":
-        if not isinstance(payload["gcp_service_account_json"], str):
-            flash("gcp_service_account_json must be the key file's JSON as a string", "error")
-            return redirect(url_for("resources.dashboard"))
         try:
             sa_obj = json.loads(payload["gcp_service_account_json"])
         except ValueError:
             sa_obj = None
         if not isinstance(sa_obj, dict):
             flash("gcp_service_account_json must contain a valid JSON object", "error")
+            return redirect(url_for("resources.dashboard"))
+        # Only plain service-account keys: other ADC types (external_account,
+        # impersonated_service_account, ...) can make the worker read local files
+        # or call arbitrary URLs while it holds FERNET_KEY / DATABASE_URL.
+        if (
+            sa_obj.get("type") != "service_account"
+            or any(not isinstance(sa_obj.get(k), str) or not sa_obj[k].strip() for k in GCP_SA_REQUIRED_FIELDS)
+            or sa_obj["token_uri"] not in GCP_TOKEN_URIS
+        ):
+            flash(
+                "gcp_service_account_json must be a service_account key with "
+                f"{', '.join(GCP_SA_REQUIRED_FIELDS)} and a Google token_uri",
+                "error",
+            )
             return redirect(url_for("resources.dashboard"))
 
     filtered_payload = {k: payload[k] for k in REQUIRED_CREDENTIAL_KEYS[provider]}
@@ -84,3 +102,28 @@ def list_configured(user):
             for r in rows
         ]
     }
+
+
+@bp.delete("/credentials/<provider>")
+@bp.post("/credentials/<provider>/delete")  # HTML forms cannot send DELETE
+@login_required
+def delete(user, provider):
+    provider = normalize_provider(provider)
+    params = {"uid": user["id"], "p": provider}
+    # Refuse while anything could still need these keys for terraform destroy,
+    # otherwise the user is left with unmanaged (billable) cloud resources.
+    deleted = db.execute(
+        "DELETE FROM cloud_credentials WHERE user_id = %(uid)s AND provider = %(p)s "
+        "AND NOT EXISTS (SELECT 1 FROM resources WHERE user_id = %(uid)s "
+        "AND provider = %(p)s AND status <> 'destroyed')",
+        params,
+    )
+    if deleted:
+        flash(f"deleted credentials for {provider}", "ok")
+    elif db.query_one(
+        "SELECT 1 FROM cloud_credentials WHERE user_id = %(uid)s AND provider = %(p)s", params
+    ):
+        flash(f"destroy your {provider} resources before deleting its credentials", "error")
+    else:
+        abort(404)
+    return redirect(url_for("resources.dashboard"))

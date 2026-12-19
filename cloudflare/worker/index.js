@@ -6,6 +6,8 @@
 const MAX_FETCH_BYTES = 512 * 1024; // 512 KB
 const GH_CACHE_TTL_SECONDS = 300; // 5 minutes
 const PROBE_TIMEOUT_MS = 8000;
+const MAX_WORKFLOW_FILES = 20;
+const MAX_WORKFLOW_TOTAL_BYTES = 1024 * 1024; // 1 MB across all workflow files
 
 export const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -13,6 +15,15 @@ export const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type, Accept",
   "Access-Control-Max-Age": "86400",
 };
+
+// Workers are only reachable over https, so HSTS is always valid here.
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
+};
+
+// Same-origin only (doc2md, self-healing dashboard): an open proxy must not be readable cross-origin.
+const NO_CORS_PATHS = new Set(["/devshed/api/fetch-url", "/devshed/api/health-probe"]);
 
 const BADGE_COLORS = {
   brightgreen: "#4c1",
@@ -32,6 +43,7 @@ function jsonResponse(data, status = 200, extraHeaders = {}) {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
+      ...SECURITY_HEADERS,
       ...CORS_HEADERS,
       ...extraHeaders,
     },
@@ -181,6 +193,15 @@ export function validateExternalUrl(rawUrl) {
 }
 
 async function readBodyWithLimit(response, maxBytes) {
+  try {
+    return await readBody(response, maxBytes);
+  } catch {
+    // Timeout abort or upstream reset mid-body.
+    return { ok: false, status: 502, error: "Upstream body read failed" };
+  }
+}
+
+async function readBody(response, maxBytes) {
   const contentLength = Number(response.headers.get("content-length") || "0");
   if (contentLength > maxBytes) {
     return { ok: false, status: 413, error: `Response exceeds ${maxBytes} byte limit` };
@@ -278,10 +299,9 @@ async function handleFetchUrl(urlParam) {
     status: upstream.status,
     headers: {
       "Content-Type": contentType,
-      "X-Content-Type-Options": "nosniff",
+      ...SECURITY_HEADERS,
       "Content-Security-Policy": "default-src 'none'; sandbox",
       "X-Edge-Proxy": "devshed-edge-api",
-      ...CORS_HEADERS,
     },
   });
 }
@@ -328,13 +348,21 @@ async function handleGhWorkflows(request, repoParam, env, ctx) {
     );
   }
 
-  const entries = await listRes.json();
+  let entries;
+  try {
+    entries = await listRes.json();
+  } catch {
+    return jsonResponse({ ok: false, error: "GitHub API returned invalid JSON", repo }, 502);
+  }
   const yamlEntries = Array.isArray(entries)
-    ? entries.filter((e) => e.type === "file" && /\.(ya?ml)$/i.test(e.name))
+    ? entries
+        .filter((e) => e.type === "file" && /\.(ya?ml)$/i.test(e.name))
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     : [];
 
+  let totalBytes = 0;
   const workflows = await Promise.all(
-    yamlEntries.map(async (entry) => {
+    yamlEntries.slice(0, MAX_WORKFLOW_FILES).map(async (entry) => {
       let content = "";
       let error;
       if (entry.download_url) {
@@ -345,7 +373,12 @@ async function handleGhWorkflows(request, repoParam, env, ctx) {
           if (rawRes.ok) {
             const bodyResult = await readBodyWithLimit(rawRes, MAX_FETCH_BYTES);
             if (bodyResult.ok) {
-              content = bodyResult.text;
+              totalBytes += new TextEncoder().encode(bodyResult.text).byteLength;
+              if (totalBytes > MAX_WORKFLOW_TOTAL_BYTES) {
+                error = `Workflows exceed ${MAX_WORKFLOW_TOTAL_BYTES} byte total limit`;
+              } else {
+                content = bodyResult.text;
+              }
             } else {
               error = bodyResult.error;
             }
@@ -367,6 +400,7 @@ async function handleGhWorkflows(request, repoParam, env, ctx) {
       ok: true,
       repo,
       count: workflows.length,
+      truncated: yamlEntries.length > MAX_WORKFLOW_FILES,
       workflows,
       cached_at: new Date().toISOString(),
     },
@@ -450,15 +484,28 @@ async function handleHealthProbe(request, urlParam) {
 }
 
 export async function handleRequest(request, env = {}, ctx = {}) {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "");
+  let res;
+  try {
+    res = await route(request, env, ctx, url, path);
+  } catch {
+    // Never surface a 1101 (no CORS, no JSON) or leak exception text.
+    res = jsonResponse({ ok: false, error: "Upstream error" }, 502);
+  }
+  if (NO_CORS_PATHS.has(path)) {
+    for (const name of Object.keys(CORS_HEADERS)) res.headers.delete(name);
+  }
+  return res;
+}
+
+async function route(request, env, ctx, url, path) {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
   if (request.method !== "GET") {
     return jsonResponse({ ok: false, error: "Method not allowed" }, 405);
   }
-
-  const url = new URL(request.url);
-  const path = url.pathname.replace(/\/+$/, "");
 
   if (path === "/devshed/api/health") {
     return jsonResponse({
@@ -488,7 +535,7 @@ export async function handleRequest(request, env = {}, ctx = {}) {
       status: 200,
       headers: {
         "Content-Type": "image/svg+xml; charset=utf-8",
-        "X-Content-Type-Options": "nosniff",
+        ...SECURITY_HEADERS,
         "Content-Security-Policy": "default-src 'none'",
         "Cache-Control": "public, max-age=300",
         ...CORS_HEADERS,

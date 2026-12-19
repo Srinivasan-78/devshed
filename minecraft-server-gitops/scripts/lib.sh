@@ -6,25 +6,42 @@ MC_USER="${MC_USER:-minecraft}"
 MC_SERVICE="${MC_SERVICE:-minecraft}"
 
 log() { printf '==> %s\n' "$*"; }
+# Run a command as the service user. Everything under $MC_ROOT is writable by that user,
+# so root must never create, write or chown there: a planted symlink would redirect it.
+as_mc() { runuser -u "$MC_USER" -- "$@"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 need() {
   command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
+# Read a config file with the privileges of the user who ran sudo. config/ is
+# writable by the deploy user, so reading it as root would let them point a file
+# at something only root can read.
+read_config() {
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+    sudo -u "$SUDO_USER" cat -- "$1"
+  else
+    cat -- "$1"
+  fi
+}
+
 # Load the repo's server definition, letting already-exported values win so
-# workflow inputs can override the committed defaults.
+# workflow inputs can override the committed defaults. Only MC_* keys are
+# accepted: anything else (PATH, LD_PRELOAD, ...) would reach root's commands.
 load_env() {
   local file="${1:?env file required}"
   [ -f "$file" ] || die "missing env file: $file"
-  local line key value
+  local content line key value
+  content="$(read_config "$file")" || die "cannot read env file: $file"
   # `|| [ -n "$line" ]` so a final line without a trailing newline is not lost.
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
     case "$line" in ''|\#*) continue ;; esac
     case "$line" in *=*) ;; *) continue ;; esac
     key="${line%%=*}"
-    case "$key" in ''|[0-9]*|*[!A-Za-z0-9_]*) continue ;; esac
+    case "$key" in MC_*) ;; *) continue ;; esac
+    case "$key" in *[!A-Za-z0-9_]*) continue ;; esac
     value="${line#*=}"
     # Strip one layer of matching surrounding quotes.
     case "$value" in
@@ -34,20 +51,18 @@ load_env() {
     if [ -z "${!key:-}" ]; then
       export "$key=$value"
     fi
-  done < "$file"
+  done <<<"$content"
 }
 
-# write_server_env <version>: (re)write the unit's EnvironmentFile from MC_*.
+# write_server_env <version>: (re)write server.env, which run.sh sources as the service user.
+# Not a systemd EnvironmentFile: PID 1 would read it as root and follow a planted symlink.
 write_server_env() {
-  local java_args="${MC_JAVA_ARGS//\\/\\\\}"
-  java_args="${java_args//\"/\\\"}"
-  cat > "$MC_ROOT/server.env" <<EOF
-MC_TYPE=$MC_TYPE
-MC_VERSION=$1
-MC_MEMORY=$MC_MEMORY
-MC_JAVA_ARGS="$java_args"
+  as_mc tee "$MC_ROOT/server.env" >/dev/null <<EOF
+MC_TYPE=$(printf %q "$MC_TYPE")
+MC_VERSION=$(printf %q "$1")
+MC_MEMORY=$(printf %q "$MC_MEMORY")
+MC_JAVA_ARGS=$(printf %q "${MC_JAVA_ARGS:-}")
 EOF
-  chown "$MC_USER:$MC_USER" "$MC_ROOT/server.env"
 }
 
 # resolve_jar_url <vanilla|paper> <version|latest>

@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zipfile
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -36,6 +37,11 @@ SHEET_EXTS = {".xlsx", ".xlsm", ".csv", ".tsv"}
 MARKITDOWN_EXTS = {".docx", ".pptx", ".html", ".htm", ".xml", ".json", ".epub", ".zip"}
 TEXT_EXTS = {".txt", ".md", ".markdown", ".rst", ".log"}
 LEGACY_OFFICE = {".doc": ".docx", ".ppt": ".pptx", ".xls": ".xlsx"}
+# Zip containers whose members are inflated by markitdown/openpyxl; checked for decompression bombs.
+ZIP_EXTS = {".zip", ".docx", ".xlsx", ".xlsm", ".pptx", ".epub"}
+# markitdown's ZipConverter converts every member, so a member archive escapes the outer size check.
+NESTED_ARCHIVE_EXTS = ZIP_EXTS | {".jar", ".odt", ".ods", ".odp", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".tar"}
+ARCHIVE_MAGIC = (b"PK\x03\x04", b"\x1f\x8b")
 
 DEFAULT_PATTERN = (
     "**/*.{pdf,docx,doc,xlsx,xlsm,xls,pptx,ppt,png,jpg,jpeg,tif,tiff,bmp,webp,gif,html,htm,xml,json,epub,zip,csv,tsv,txt,md,markdown,rst,log}"
@@ -78,6 +84,8 @@ class Config:
     llms_txt: bool = False
     token_budget: int = 0
     ocr_total_timeout: int = 600
+    max_uncompressed_bytes: int = 200 * 1024 * 1024
+    max_zip_members: int = 10000
 
 
 @dataclass
@@ -140,9 +148,13 @@ def discover(patterns: list[str], output_dir: Path, merge_into: str = "") -> lis
     # Anything already written by a previous run must not be converted again.
     generated = output_dir.resolve()
     merged = Path(merge_into).resolve() if merge_into else None
+    workspace = Path.cwd().resolve()  # the action runs from GITHUB_WORKSPACE
     seen: dict[Path, None] = {}
     for raw in patterns:
         for pattern in expand_braces(raw):
+            # Only a pattern that names an outside location may read outside the workspace;
+            # otherwise a committed symlink could exfiltrate runner files into the output.
+            may_leave = Path(pattern).is_absolute() or ".." in Path(pattern).parts
             for hit in glob(pattern, recursive=True):
                 path = Path(hit)
                 if not path.is_file():
@@ -153,6 +165,9 @@ def discover(patterns: list[str], output_dir: Path, merge_into: str = "") -> lis
                 if EXCLUDED_DIRS.intersection(resolved.parts):
                     continue
                 if resolved == generated or generated in resolved.parents or resolved == merged:
+                    continue
+                if not may_leave and resolved != workspace and workspace not in resolved.parents:
+                    print(f"::warning file={escape_property(hit)}::skipped, resolves outside the workspace (symlink?)")
                     continue
                 seen.setdefault(resolved, None)
     return sorted(seen)
@@ -458,6 +473,55 @@ def convert_legacy_office(path: Path, cfg: Config, result: Result) -> str:
         return convert_with_markitdown(converted)
 
 
+def zip_limit_error(path: Path, cfg: Config) -> str:
+    """Return why a zip-based input would inflate past the limits, or "" if it is within them.
+
+    Uses the sizes declared in the central directory, read before anything is decompressed.
+    A non-zip file is left for the converter to reject.
+    """
+    if path.suffix.lower() not in ZIP_EXTS:
+        return ""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = archive.infolist()
+    except (zipfile.BadZipFile, OSError):
+        return ""
+    if cfg.max_zip_members and len(members) > cfg.max_zip_members:
+        return f"zip has {len(members)} members, more than the {cfg.max_zip_members} limit"
+    total = sum(info.file_size for info in members)
+    if cfg.max_uncompressed_bytes and total > cfg.max_uncompressed_bytes:
+        return (
+            f"uncompresses to {total // (1024 * 1024)} MB, more than the "
+            f"{cfg.max_uncompressed_bytes // (1024 * 1024)} MB limit"
+        )
+    # Only .zip recurses (ZipConverter); office/epub embeddings are never converted, so they stay allowed.
+    if cfg.max_uncompressed_bytes and path.suffix.lower() == ".zip":
+        nested = _nested_archive(path, members)
+        if nested:
+            return f"contains a nested archive ({nested}), which could inflate past the limits"
+    return ""
+
+
+def _nested_archive(path: Path, members: list[zipfile.ZipInfo]) -> str:
+    """Name the first member that is itself an archive, by extension or by its first 4 bytes."""
+    with zipfile.ZipFile(path) as archive:
+        for info in members:
+            if info.is_dir():
+                continue
+            if Path(info.filename).suffix.lower() in NESTED_ARCHIVE_EXTS:
+                return info.filename
+            try:
+                # zipfile opens a zip with any prefix, so check the whole member, not just its magic bytes.
+                with archive.open(info) as member, tempfile.SpooledTemporaryFile(8 << 20) as copy:
+                    shutil.copyfileobj(member, copy)
+                    copy.seek(0)
+                    if copy.read(4).startswith(ARCHIVE_MAGIC) or zipfile.is_zipfile(copy):
+                        return info.filename
+            except (RuntimeError, NotImplementedError, zipfile.BadZipFile, OSError, EOFError):
+                continue  # encrypted/unsupported/corrupt: markitdown cannot read it either
+    return ""
+
+
 def convert_file(path: Path, cfg: Config, result: Result) -> str:
     suffix = path.suffix.lower()
     if suffix in PDF_EXTS:
@@ -643,6 +707,7 @@ def load_config(argv: list[str] | None = None) -> Config:
         print(f"::warning::unknown ocr mode '{escape_data(ocr)}', falling back to auto")
         ocr = "auto"
     max_mb = env_int("INPUT_MAX_FILE_MB", 100)
+    max_unzip_mb = env_int("INPUT_MAX_UNCOMPRESSED_MB", 200)
     llms_txt = args.llms_txt if args.llms_txt is not None else env_bool("INPUT_LLMS_TXT", False)
     token_budget = (
         args.token_budget if args.token_budget is not None else env_int("INPUT_TOKEN_BUDGET", 0)
@@ -661,6 +726,8 @@ def load_config(argv: list[str] | None = None) -> Config:
         llms_txt=llms_txt,
         token_budget=max(0, token_budget),
         ocr_total_timeout=max(0, env_int("INPUT_OCR_TOTAL_TIMEOUT", 600)),
+        max_uncompressed_bytes=max_unzip_mb * 1024 * 1024 if max_unzip_mb > 0 else 0,
+        max_zip_members=max(0, env_int("INPUT_MAX_ZIP_MEMBERS", 10000)),
     )
 
 
@@ -736,11 +803,22 @@ def _convert_one(source: Path, cfg: Config) -> tuple[Result, str]:
         result.error = f"larger than {cfg.max_file_bytes // (1024 * 1024)} MB"
         return result, ""
 
+    bomb = zip_limit_error(source, cfg)
+    if bomb:
+        result.status = "skipped"
+        result.error = bomb
+        return result, ""
+
     try:
         markdown = convert_file(source, cfg, result)
     except Exception as exc:  # noqa: BLE001 - one bad file must not stop the run
         result.status = "failed"
         result.error = f"{type(exc).__name__}: {exc}"
+        return result, ""
+
+    if cfg.max_uncompressed_bytes and len(markdown) > cfg.max_uncompressed_bytes:
+        result.status = "skipped"
+        result.error = f"markdown output is larger than {cfg.max_uncompressed_bytes // (1024 * 1024)} MB"
         return result, ""
 
     if cfg.compact:

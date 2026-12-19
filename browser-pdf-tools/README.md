@@ -202,6 +202,10 @@ It also divides by `scale`, because the page was drawn 1.4× bigger than real li
 
 **Add Text lies to you for a moment.** When you click and type, the text you see is painted on the *canvas* — just pixels, not part of the PDF yet. The real text is only written into the PDF when you press Process, by pdf-lib's `drawText`. That's why the preview font and the final font don't match exactly.
 
+**Redact flattens, and sometimes more than you asked.** A page with a box becomes a picture, so its text is gone. Any other page that shares something with it (a resources dictionary, a drawn form, an image, a form field, or a link to it) is flattened too, because copying that page would drag the redacted page's original content along. Fonts and colour profiles may be shared: they hold letter shapes, not what the page says. A logo or letterhead image used on every page counts as shared, so redacting one page of such a document turns every page into a picture.
+
+**Scan Page for PII boxes the whole line of text a match sits in**, not just the match: the PDF does not say where each letter is, and a guess can leave half an email address showing. Check and trim the boxes before you apply them.
+
 ---
 
 ## The one weird tool: Edit Text
@@ -274,6 +278,7 @@ Then open the Edit Text tool, choose a PDF, click **Set Backend URL** and enter 
 
 - `main.py` accepts browser requests from `http://localhost` / `http://127.0.0.1` on any port, plus the origins in the `ALLOWED_ORIGINS` environment variable (comma-separated). For a deployed page, set it to the address the page is served from, e.g. `ALLOWED_ORIGINS=https://yourname.pages.dev`.
 - Uploads over `MAX_UPLOAD_BYTES` (default 50 MiB) are refused — early when the request declares its size, otherwise after reading. That is a safety net, not a real limit: put the server behind a reverse proxy with a request-body size limit (e.g. nginx `client_max_body_size`) before exposing it.
+- Each PDF is processed in a child process killed after `PDF_WORK_TIMEOUT_S` (default 20), at most `MAX_CONCURRENT_PDF_JOBS` (default 2) at once. PDFs over `MAX_PAGES` (2000) pages, pages over `MAX_PAGE_CONTENT_BYTES` (8 MiB) of decompressed content, or over `MAX_SPANS` (20000) text runs are refused. POSTs must carry `X-Requested-With: devshed-pdf` (the page sends it).
 - This has to be a normal always-on server — your own machine, a VPS, Fly.io, Render. It **cannot** be a GitHub Actions runner: a runner only wakes up for CI events, it isn't listening for web requests, and the token you'd need to trigger one would be visible to anyone who viewed the page source.
 
 ---

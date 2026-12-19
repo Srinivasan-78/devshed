@@ -299,8 +299,22 @@ flowchart TD
 Also true:
 
 - Passwords are **bcrypt** hashed, never stored in plain text.
-- Login sets a **signed session cookie** (`HttpOnly`, `SameSite=Lax`); there is
-  no token in `localStorage` and no `Authorization` header.
+- Login sets a **signed session cookie** (`HttpOnly`, `SameSite=Lax`, `Secure`
+  unless you explicitly set `SESSION_COOKIE_SECURE=false` for local HTTP); there
+  is no token in `localStorage` and no `Authorization` header. Sessions expire
+  after `SESSION_LIFETIME_HOURS` (default 12), and logging out bumps
+  `users.session_version`, which kills every copy of that user's cookie.
+- Every state-changing form carries a per-session **CSRF token**, and
+  cross-origin `Origin` headers are rejected.
+- Login is rate-limited per client IP and per email; unknown emails still pay
+  for a bcrypt check, so response time doesn't reveal which accounts exist.
+- GCP keys must be plain `service_account` key files with
+  `token_uri = https://oauth2.googleapis.com/token`. Other credential types
+  (`external_account`, impersonation, ...) are refused because they can make the
+  worker read local files or call arbitrary URLs.
+- `DELETE /credentials/<provider>` (or the dashboard's **Delete** button) removes
+  stored keys — refused while that provider still has non-destroyed resources,
+  since `terraform destroy` needs them.
 - `api/app/crypto.py` (web) and `api/bin/crypto.py` (Ansible) are the same two
   Fernet calls — the playbooks never import Flask.
 - Nothing secret is committed — you supply `api/.env` yourself.
@@ -358,13 +372,20 @@ Put the first value in `api/.env` as `SECRET_KEY` and the second as `FERNET_KEY`
 **2. Start everything**
 
 ```bash
-docker compose up --build
+# local development: live code mounts, flask --reload, plain-HTTP cookies
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+
+# production: code baked into the image, gunicorn (api/gunicorn.conf.py)
+docker compose up --build -d
 ```
 
-On Linux, the containers run as UID 1000 (`appuser`) and write tenant
-workspaces into the bind-mounted `./terraform`, so that directory must be
-writable by UID 1000 (e.g. `sudo chown -R 1000 terraform`). Docker Desktop on
-macOS/Windows handles this for you.
+`docker-compose.yml` alone is the production-safe path: no source bind mounts,
+no reload, gunicorn with `WEB_CONCURRENCY` workers (default 4) and a 60s
+timeout. Put it behind a TLS-terminating reverse proxy and set
+`TRUST_PROXY_HOPS=1` (number of proxies) so the app sees the real client IP and
+scheme; leave it `0` when clients connect directly, or they could spoof
+`X-Forwarded-For`. Tenant workspaces live in the `tf_tenants` named volume,
+which the image pre-creates owned by `appuser`.
 
 Four containers: `postgres`, `web`, `worker`, `sweeper`. The `web` container
 applies `api/db/schema.sql` (idempotent) on start — there is no separate migrate
@@ -373,7 +394,8 @@ step.
 **3. Open it**
 
 - Dashboard: <http://localhost:8000>
-- Health check: <http://localhost:8000/health>
+- Liveness: <http://localhost:8000/health> (cheap, no DB; used by the Docker `HEALTHCHECK`)
+- Readiness: <http://localhost:8000/ready> (runs `SELECT 1`; `503` when Postgres is unreachable)
 
 **4. Use it**
 
@@ -392,7 +414,8 @@ The credentials form takes a JSON object, e.g. for AWS:
 {"aws_access_key_id": "AKIA...", "aws_secret_access_key": "..."}
 ```
 
-and for GCP the module expects `project_id` and `gcp_service_account_json`.
+and for GCP the module expects `project_id` and `gcp_service_account_json` (the
+service-account key file's JSON, as a string).
 
 ⚠️ **This provisions real resources on your real cloud accounts.** They're
 free-tier eligible, but they're real. The app hosts no compute itself.
@@ -402,7 +425,7 @@ free-tier eligible, but they're real. The app hosts no compute itself.
 ## API reference
 
 Pages return HTML; the small JSON endpoints exist for scripting. All except
-`/health`, `/login` and the two `catalog` routes require a session cookie
+`/health`, `/ready`, `/login` and the two `catalog` routes require a session cookie
 (unauthenticated requests redirect to `/login`).
 
 | Method | Path | What it does |
@@ -413,13 +436,16 @@ Pages return HTML; the small JSON endpoints exist for scripting. All except
 | `GET` | `/dashboard` | The dashboard page |
 | `POST` | `/credentials` | Store (encrypted) cloud keys for one provider |
 | `GET` | `/credentials` | List which providers you've configured (JSON, no secrets) |
+| `DELETE` | `/credentials/<provider>` | Delete your stored keys for one provider (form alias: `POST /credentials/<provider>/delete`) |
 | `GET` | `/resources/catalog` | The free-tier allowlist (JSON) |
 | `GET` | `/resources/catalog/estimate` | Theoretical $/hr and $/mo per option (JSON) |
 | `POST` | `/resources` | Provision — validates, caps, inserts the `pending` row |
 | `GET` | `/resources` | Your resources, newest first (JSON) |
 | `GET` | `/resources/fragment` | The resources list as an HTML partial (the 5s poll) |
 | `POST` | `/resources/<id>/destroy` | Flag a teardown → the worker runs `destroy.yml` |
-| `GET` | `/health` | `{"status": "ok"}` |
+| `POST` | `/resources/destroy-all` | Flag every active resource for teardown |
+| `GET` | `/health` | Liveness: `{"status": "ok"}` |
+| `GET` | `/ready` | Readiness: `200` if Postgres answers, else `503` |
 
 ---
 
@@ -442,7 +468,7 @@ api/
   db/
     schema.sql           idempotent bootstrap, applied on web start
   bin/
-    entrypoint.sh        web: wait for pg, apply schema, exec flask
+    entrypoint.sh        web: wait for pg, apply schema, exec gunicorn
     wait-for-pg.sh       worker/sweeper: wait for pg, exec
     pgenv.sh             derive PG* from DATABASE_URL (sourced)
     worker.sh            claim loop → ansible-playbook  (was the Celery worker)
@@ -456,11 +482,13 @@ api/
       defaults/main.yml  terraform_root, auto_destroy_hours, bin_dir
       tasks/provision.yml  block/rescue: decrypt, tf apply, mark active
       tasks/destroy.yml    block/rescue: tf destroy, mark destroyed
-  Dockerfile             python:3.13-slim + terraform + ansible + psql
+  gunicorn.conf.py       production server settings (workers, timeout)
+  Dockerfile             python + terraform + ansible + psql
 terraform/
   modules/               aws, gcp (done); azure, oracle are stubs — UNCHANGED
   tenants/               per-resource state, created at runtime
-docker-compose.yml       postgres, web, worker, sweeper
+docker-compose.yml       postgres, web, worker, sweeper (production-safe)
+docker-compose.dev.yml   dev override: bind mounts + flask --reload
 ```
 
 ---
@@ -487,11 +515,15 @@ docker-compose.yml       postgres, web, worker, sweeper
   session cookie is signed with a single `SECRET_KEY` — fine for a demo, not
   how you'd isolate tenant secrets in production (per-tenant KMS keys / a real
   secrets manager).
-- **No CSRF tokens.** State-changing routes are plain form POSTs protected only
-  by `SameSite=Lax` on the session cookie. Add per-form tokens before exposing
-  this to anyone but yourself.
-- **The demo security group opens SSH (port 22) to `0.0.0.0/0`.** Convenient
-  for a portfolio demo, wrong for anything real — restrict the CIDR.
+- **Login rate limiting is in-memory.** Counters are per gunicorn worker and
+  per container and reset on restart, so the effective limit scales with
+  `WEB_CONCURRENCY`; use a shared store before running several replicas.
+- **Registration has no email verification**, so a successful or refused
+  registration still tells you whether an address is taken.
+- **SSH is off by default.** The AWS module only opens port 22 when `ssh_cidr`
+  is set (and never to `0.0.0.0/0`); nothing in the app sets it today, so the
+  dashboard's "Copy SSH" button only appears for instances whose Terraform
+  outputs report `ssh_enabled`.
 - **Schema is applied, not migrated.** `db/schema.sql` runs idempotently on
   start; schema changes are applied directly in `db/schema.sql`.
 - **The Ansible playbooks and Terraform modules are not linted in CI**; only

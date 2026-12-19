@@ -37,7 +37,7 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             study-brainrot-generator/scripts
-            study-brainrot-generator/requirements.txt
+            study-brainrot-generator/requirements.lock
           sparse-checkout-cone-mode: false
 
       - name: Fetch only the selected background series
@@ -68,13 +68,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: study-brainrot-generator/requirements.txt
+          cache-dependency-path: study-brainrot-generator/requirements.lock
 
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
 
+      # Hash-pinned: this job holds API keys. Regenerate the lock after editing requirements.txt (see README).
       - name: Install Python deps
-        run: pip install -r requirements.txt
+        run: pip install --require-hashes -r requirements.lock
 
       - name: Use supplied script
         if: inputs.manual_script != ''

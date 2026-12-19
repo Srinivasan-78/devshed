@@ -40,7 +40,8 @@
         {% endif %}
       </div>
       <div class="row">
-        {% if r.status == "active" and r.outputs and r.outputs.public_ip and r.outputs.public_ip.value %}
+        {# SSH ingress is off unless the module reports it on (ssh_cidr set). #}
+        {% if r.status == "active" and r.outputs and r.outputs.public_ip and r.outputs.public_ip.value and r.outputs.ssh_enabled and r.outputs.ssh_enabled.value %}
           {% set ssh_cmd = "ssh ec2-user@" ~ r.outputs.public_ip.value if r.provider == "aws" else "ssh " ~ r.outputs.public_ip.value %}
           <button type="button" class="secondary small copy-ssh-btn" data-ssh-cmd="{{ ssh_cmd }}" aria-label="Copy SSH command {{ ssh_cmd }}">Copy SSH</button>
         {% endif %}

@@ -14,11 +14,11 @@ async function openPdfJsDoc(bytes) {
     throw new Error('PDF.js library failed to load. Please reload the page.');
   }
   try {
-    return await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+    return await pdfjsLib.getDocument({ data: bytes.slice(0), isEvalSupported: false }).promise;
   } catch (err) {
     const msg = err && err.message ? err.message : '';
     if (/worker|security|network|importScripts|script/i.test(msg)) {
-      return await pdfjsLib.getDocument({ data: bytes.slice(0), disableWorker: true }).promise;
+      return await pdfjsLib.getDocument({ data: bytes.slice(0), disableWorker: true, isEvalSupported: false }).promise;
     }
     throw err;
   }
@@ -35,6 +35,12 @@ function getBackendUrl() {
   } catch (e) {
     return "";
   }
+}
+
+// Plain http to a remote host exposes the uploaded PDF on the network.
+function isInsecureBackendUrl(url) {
+  const { protocol, hostname } = new URL(url);
+  return protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(hostname);
 }
 
 function getScrollBehavior() {
@@ -275,6 +281,11 @@ async function handleFiles(files){
 async function enterWorkspace(){
   showScreen('screen-workspace');
   $('workspaceStatus').textContent = '';
+  const loadedBytes = state.rawPdfBytes ? state.rawPdfBytes.length : state.fileBytes.reduce((sum, b) => sum + b.byteLength, 0);
+  const loadedPages = state.pdfDoc ? state.pdfDoc.getPageCount() : 0;
+  if (loadedBytes > 100 * 1024 * 1024 || loadedPages > 300) {
+    $('workspaceStatus').textContent = `Large file (${Math.round(loadedBytes / 1048576)} MB${loadedPages ? `, ${loadedPages} pages` : ''}): processing may be slow or run out of browser memory.`;
+  }
   $('thumbs').innerHTML = '';
   $('fileList').classList.add('hidden');
   $('editorCanvasWrap').classList.add('hidden');
@@ -342,6 +353,9 @@ async function enterWorkspace(){
     hint.textContent = currentUrl
       ? `Backend: ${currentUrl} — click a thumbnail, then click existing text to edit.`
       : 'Edit Text needs a local/self-hosted FastAPI backend (browser-pdf-tools/main.py).';
+    if (currentUrl && isInsecureBackendUrl(currentUrl)) {
+      hint.textContent += ' Warning: this backend is not HTTPS and not localhost, so your PDF travels unencrypted.';
+    }
     const cfgBtn = document.createElement('button');
     cfgBtn.id = 'backendCfgBtn';
     cfgBtn.className = 'btn secondary small';
@@ -960,7 +974,7 @@ async function openEditTextEditor(pos){
   form.append('page', origIdx);
   let inspectResult;
   try{
-    const res = await fetch(`${backendUrl}/api/inspect`, { method:'POST', body: form });
+    const res = await fetch(`${backendUrl}/api/inspect`, { method:'POST', body: form, headers: { 'X-Requested-With': 'devshed-pdf' } });
     if (reqId !== editRequestId) return;
     if (!res.ok){ const body = await res.json().catch(()=>({})); throw new Error(typeof body.detail === 'string' ? body.detail : `backend returned ${res.status}`); }
     inspectResult = await res.json();
@@ -1084,7 +1098,7 @@ async function openRedactEditor(pos){
 
   function updateBoxStatus(){
     const count = state.redactions[origIdx].length;
-    $('workspaceStatus').textContent = `Page ${pos + 1}: ${count} redaction box${count === 1 ? '' : 'es'}.`;
+    $('workspaceStatus').textContent = `Page ${pos + 1}: ${count} redaction box${count === 1 ? '' : 'es'}. Pages with boxes are flattened to images on Process, so their text is removed (not selectable or searchable). Other pages that share content with a redacted page are flattened too.`;
   }
 
   function redraw(){
@@ -1622,6 +1636,9 @@ $('processBtn').addEventListener('click', async ()=>{
         throw new Error(`Unsupported tool: ${state.tool.id}`);
     }
     showResult(outBytes, filename, mime);
+    if (state.tool.id === 'redact') {
+      $('resultText').textContent += ' Redacted pages, and any page sharing content with one, were flattened to images; their original text is gone.';
+    }
   } catch(err){
     $('workspaceStatus').textContent = 'Error: ' + err.message;
   } finally {
@@ -1884,19 +1901,23 @@ async function scanPageForPiiAndSecrets() {
         const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
         const fontHeight = Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || ((item.height || 12) * scale);
         const itemWidth = (item.width || 0) * scale;
-        const strLen = str.length || 1;
+        // pdf.js gives no per-glyph positions and fonts are proportional, so a character-count
+        // guess can leave part of a match visible. Box the whole text run instead, mapped through
+        // its real transform so rotated pages are covered too.
+        const along = Math.hypot(tx[0], tx[1]) || 1, upLen = Math.hypot(tx[2], tx[3]) || 1;
+        const u = [tx[0] / along, tx[1] / along], up = [tx[2] / upLen, tx[3] / upLen];
+        const xs = [], ys = [];
+        for (const a of [0, Math.max(itemWidth, 12)]) for (const b of [-0.3 * fontHeight, 1.0 * fontHeight]) {
+          xs.push(tx[4] + u[0] * a + up[0] * b);
+          ys.push(tx[5] + u[1] * a + up[1] * b);
+        }
+        const rx = Math.max(0, Math.min(...xs) - 2), ry = Math.max(0, Math.min(...ys) - 2);
+        const rw = Math.max(...xs) + 2 - rx, rh = Math.max(...ys) + 2 - ry;
 
         for (const { label, regex } of PII_PATTERNS) {
           regex.lastIndex = 0;
           let match;
           while ((match = regex.exec(str)) !== null) {
-            const startFrac = match.index / strLen;
-            const matchFrac = match[0].length / strLen;
-            const rx = Math.max(0, tx[4] + itemWidth * startFrac - 2);
-            const rw = Math.max(12, itemWidth * matchFrac + 4);
-            const rh = Math.max(10, fontHeight * 1.15);
-            const ry = Math.max(0, tx[5] - fontHeight * 0.9);
-
             const isDup = existing.some(b =>
               Math.abs(b.x - rx) < 4 && Math.abs(b.y - ry) < 4 &&
               Math.abs(b.width - rw) < 6 && Math.abs(b.height - rh) < 6
@@ -1934,23 +1955,182 @@ async function doRedact(){
   }, 0);
   if (!totalBoxes) throw new Error('Draw or add at least one redaction box first.');
 
-  const out = await cloneDocForOrder(state.pageOrder);
-  state.pageOrder.forEach((origIdx, outIdx)=>{
-    const boxes = state.redactions[origIdx];
-    if (!boxes || !boxes.length) return;
-    const page = out.getPage(outIdx);
-    boxes.forEach(b=>{
-      const p1 = visualToPdfCoords(page, b.x / b.scale, b.y / b.scale);
-      const p2 = visualToPdfCoords(page, (b.x + b.width) / b.scale, (b.y + b.height) / b.scale);
-      page.drawRectangle({
-        x: Math.min(p1.x, p2.x),
-        y: Math.min(p1.y, p2.y),
-        width: Math.abs(p2.x - p1.x),
-        height: Math.abs(p2.y - p1.y),
-        color: rgb(0, 0, 0),
-      });
+  if (typeof PDFLib === 'undefined' || !PDFDocument) {
+    throw new Error('PDF library failed to load. Please reload the page.');
+  }
+  // A drawn rectangle leaves the text underneath extractable, so every page with a box is
+  // flattened: rendered to pixels, boxes painted in, and only that image goes into the output.
+  const RENDER_SCALE = 2; // same 2x as PDF to PNG export
+  const isRedacted = origIdx => (state.redactions[origIdx] || []).length > 0;
+  const srcBytes = await getPdfBytesForRender();
+  const src = await PDFDocument.load(srcBytes);
+  const { PDFName, PDFNumber, PDFRef, PDFDict, PDFArray, PDFStream, PDFPageLeaf } = PDFLib;
+  // copyPages follows a kept page's whole object graph, so a Resources dict, form XObject,
+  // image or AcroForm field shared with a redacted page would carry its original content
+  // into the output. A kept page is flattened too when anything it reaches is also reached by a
+  // redacted page through a content path. On the redacted side, fonts (not Type3) and
+  // [/ICCBased] colour spaces end the content path: they hold glyph shapes and colour maths,
+  // not what the page says, and nearly every page shares them. Nor do inert objects count:
+  // numbers/names/booleans only, no strings, streams or refs (a Chrome opacity graphics state),
+  // which can carry no text. The kept side counts everything it reaches, so an object dressed
+  // up as a font or profile there still matches the redacted page's content.
+  const nm = k => PDFName.of(k);
+  const { PDFBool, PDFInvalidObject } = PDFLib;
+  // Whitelist: anything else (strings, streams, unparsed objects) may carry content. A dict with
+  // a /Subtype (an annotation's strokes, say) is drawn, so it is never inert either. A ref is
+  // allowed: the walk judges its target on its own, and the kept side walks it too, so a bare
+  // container (a Resources dict shared by every MuPDF page) adds nothing its children don't.
+  const isInert = obj => {
+    if (obj instanceof PDFArray) return obj.asArray().every(isInert);
+    if (obj instanceof PDFDict) return !obj.has(nm('Subtype')) && obj.values().every(isInert);
+    return obj instanceof PDFNumber || obj instanceof PDFName || obj instanceof PDFBool || obj === PDFLib.PDFNull
+      || obj instanceof PDFRef;
+  };
+  // Safety comes from where an object is used, as in pdf.js, never from its own /Type: a stream
+  // labelled /Type /Font is still drawn if a page lists it as /Contents or an XObject.
+  const isIcc = obj => obj instanceof PDFArray && obj.size() === 2 && obj.get(0) === nm('ICCBased');
+  const isFontDict = obj => {
+    const d = obj instanceof PDFStream ? obj.dict : obj;
+    // pdf.js draws a Type0 with a Type3 descendant from the top dict's CharProcs/Resources.
+    if (!(d instanceof PDFDict) || d.has(nm('CharProcs')) || d.has(nm('Resources'))) return false;
+    const sub = d.get(nm('Subtype'));
+    // Direct names only: an indirect /Subtype could resolve to Type3.
+    return d.get(nm('Type')) === nm('Font') && sub instanceof PDFName && sub !== nm('Type3');
+  };
+  // ctx: how the object is used. 'res' a Resources dict; 'fontmap'/'csmap' its /Font and
+  // /ColorSpace maps; 'font' a font-map entry; 'cs' a colour space.
+  const childCtx = (ctx, key) =>
+    ctx === 'res' ? (key === nm('Font') ? 'fontmap' : key === nm('ColorSpace') ? 'csmap' : null)
+      : ctx === 'fontmap' ? 'font'
+        : ctx === 'csmap' ? 'cs'
+          : key === nm('Resources') ? 'res' : key === nm('ColorSpace') ? 'cs' : null;
+  const safeAs = (ctx, obj) => (ctx === 'font' && isFontDict(obj)) || (ctx === 'cs' && isIcc(obj));
+  // copyPages copies inherited Resources/MediaBox/CropBox/Rotate from the page tree onto each
+  // page, so move them onto the leaves now and strip the tree: the walk then sees exactly what
+  // gets copied. pdf-lib also parses any dict typed /Page or /Pages as a page object; only the
+  // document's real pages and tree nodes are treated as such, any other one is walked as a dict.
+  const realLeaves = new Set(), realPageTags = new Set(), treeTags = new Set(), treeNodes = new Set();
+  src.getPages().forEach(({ node, ref }) => {
+    realLeaves.add(node); realPageTags.add(ref.tag);
+    PDFPageLeaf.InheritableEntries.forEach(key => {
+      if (!node.get(nm(key))) { const v = node.getInheritableAttribute(nm(key)); if (v) node.set(nm(key), v); }
     });
+    for (let r = node.get(nm('Parent')); r instanceof PDFRef && !treeTags.has(r.tag); ) {
+      const t = src.context.lookup(r);
+      if (!(t instanceof PDFDict)) break;
+      treeTags.add(r.tag); treeNodes.add(t);
+      r = t.get(nm('Parent'));
+    }
   });
+  treeNodes.forEach(t => PDFPageLeaf.InheritableEntries.forEach(key => t.delete(nm(key))));
+  // Not /Parent: a widget inherits its drawn field value (/V, /DA, /DR...) through it.
+  const NAV_KEYS = new Set(['Dest', 'D', 'P', 'Pg'].map(k => nm(k)));
+  const reach = (node, kept) => {
+    const refs = new Set(), pages = new Set(), seenContent = new Set(), seenSafe = new Set();
+    let unreadable = false;
+    // safe: below a font or ICC profile used as such (redacted side only).
+    // nav: reached under a navigation key, where a page ref is a destination, not drawn.
+    const walk = (obj, safe, ctx, nav) => {
+      // pdf-lib can't see inside an object it failed to parse, but pdf.js may still draw it.
+      if (obj instanceof PDFInvalidObject) { unreadable = true; return; }
+      if (obj instanceof PDFRef) {
+        const target = src.context.lookup(obj);
+        if (target === undefined || target instanceof PDFInvalidObject) { unreadable = true; return; }
+        // Page objects used as destinations (link /Dest, annot /P) are noted, never followed. On
+        // the redacted side a page or tree node used any other way (listed as a font or an
+        // annotation, which pdf.js will draw) is walked like any other object.
+        if (realPageTags.has(obj.tag) && (kept || nav)) { pages.add(obj.tag); return; }
+        // copyPages copies a page-tree node whole, Kids included, so only the redacted side stops.
+        if (!kept && nav && treeTags.has(obj.tag)) return;
+        const nowSafe = !kept && (safe || safeAs(ctx, target));
+        if (kept || !(nowSafe || isInert(target))) refs.add(obj.tag);
+        // A content visit is keyed by usage too: the same dict can be a /Font map on one path and a
+        // drawn XObject on another, and its children must be judged under each. Safe visits stop
+        // once any content visit of that object happened.
+        const key = obj.tag + ' ' + ctx;
+        if (nowSafe ? seenSafe.has(obj.tag) || seenContent.has(obj.tag) : seenContent.has(key)) return;
+        if (nowSafe) seenSafe.add(obj.tag); else seenContent.add(key).add(obj.tag);
+        walk(target, nowSafe, ctx, false);
+      } else if (obj instanceof PDFArray) {
+        const iccSafe = !kept && ctx === 'cs' && isIcc(obj);
+        obj.asArray().forEach(v => walk(v, safe || iccSafe, ctx === 'cs' ? 'cs' : null, nav));
+      } else if (obj instanceof PDFDict || obj instanceof PDFStream) {
+        const dict = obj instanceof PDFStream ? obj.dict : obj;
+        const dictSafe = safe || (!kept && safeAs(ctx, obj));
+        for (const [k, value] of dict.entries()) {
+          // A page's /Parent is the tree, handled above. Any other /Parent (a widget's field,
+          // which holds its /V value) is followed on both sides.
+          if (k === nm('Parent') && realLeaves.has(dict)) continue;
+          walk(value, dictSafe, childCtx(ctx, k), NAV_KEYS.has(k));
+        }
+      }
+    };
+    walk(node, false, null, false);
+    return { refs, pages, unreadable };
+  };
+  const pageRef = i => src.getPage(i).ref.tag;
+  const redactedOrder = state.pageOrder.filter(isRedacted);
+  const redactedRefs = new Set(), redactedPages = new Set(redactedOrder.map(pageRef));
+  let redactedUnreadable = false;
+  redactedOrder.forEach(i => {
+    const { refs, unreadable } = reach(src.getPage(i).node, false);
+    refs.forEach(r => redactedRefs.add(r));
+    redactedUnreadable ||= unreadable;
+  });
+  // Fail closed: an object we cannot read could hide what a redacted page shares.
+  const flatten = new Set(state.pageOrder.filter(i => {
+    if (isRedacted(i) || redactedUnreadable) return true;
+    const { refs, pages, unreadable } = reach(src.getPage(i).node, true);
+    return unreadable || [...refs].some(r => redactedRefs.has(r)) || [...pages].some(p => redactedPages.has(p));
+  }));
+  // A link that survives on a kept page still drags its target page leaf into the copy (pdf-lib
+  // drops /Parent but keeps every other key), so every flattened page is cut down first.
+  // Only a direct, numbers-only MediaBox survives: an indirect box could itself point at content.
+  flatten.forEach(i => {
+    const page = src.getPage(i);
+    let box = [0, 0, 612, 792]; // a malformed box: the stripped leaf is only a link target anyway
+    try { const { x, y, width, height } = page.getMediaBox(); box = [x, y, x + width, y + height]; } catch (_) { /* keep default */ }
+    page.node.keys().filter(key => key !== nm('Type') && key !== nm('Parent')).forEach(key => page.node.delete(key));
+    page.node.set(nm('MediaBox'), src.context.obj(box));
+  });
+  const out = await PDFDocument.create();
+  const keptOrder = state.pageOrder.filter(i => !flatten.has(i));
+  const keptPages = await out.copyPages(src, keptOrder);
+  const pjsDoc = await openPdfJsDoc(srcBytes);
+  try {
+    let keptIdx = 0;
+    for (const origIdx of state.pageOrder){
+      if (!flatten.has(origIdx)) { out.addPage(keptPages[keptIdx++]); continue; }
+      const pjsPage = await pjsDoc.getPage(origIdx + 1);
+      const canvas = document.createElement('canvas');
+      try {
+        const viewport = pjsPage.getViewport({ scale: RENDER_SCALE, rotation: pjsPage.rotate });
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const ctx = canvas.getContext('2d');
+        await pjsPage.render({ canvasContext: ctx, viewport }).promise;
+        ctx.fillStyle = '#000';
+        (state.redactions[origIdx] || []).forEach(b=>{
+          // Round outward so anti-aliased edges never leave a sliver of glyph visible.
+          const k = RENDER_SCALE / b.scale;
+          const x0 = Math.floor(b.x * k), y0 = Math.floor(b.y * k);
+          ctx.fillRect(x0, y0, Math.ceil((b.x + b.width) * k) - x0, Math.ceil((b.y + b.height) * k) - y0);
+        });
+        const blob = await new Promise((resolve, reject) => {
+          canvas.toBlob(b => (b ? resolve(b) : reject(new Error('Failed to encode redacted page.'))), 'image/png');
+        });
+        const img = await out.embedPng(await blob.arrayBuffer());
+        const w = viewport.width / RENDER_SCALE, h = viewport.height / RENDER_SCALE;
+        out.addPage([w, h]).drawImage(img, { x: 0, y: 0, width: w, height: h });
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+        if (typeof pjsPage.cleanup === 'function') pjsPage.cleanup();
+      }
+    }
+  } finally {
+    pjsDoc.destroy();
+  }
   return out.save();
 }
 
@@ -2052,7 +2232,7 @@ async function doEditText(){
   const form = new FormData();
   form.append('file', state.files[0]);
   form.append('edits', JSON.stringify(flatEdits));
-  const res = await fetch(`${getBackendUrl()}/api/apply-edits`, { method:'POST', body: form });
+  const res = await fetch(`${getBackendUrl()}/api/apply-edits`, { method:'POST', body: form, headers: { 'X-Requested-With': 'devshed-pdf' } });
   if (!res.ok){ const body = await res.json().catch(()=>({})); throw new Error(typeof body.detail === 'string' ? body.detail : `backend returned ${res.status}`); }
   const blob = await res.blob();
   return new Uint8Array(await blob.arrayBuffer());

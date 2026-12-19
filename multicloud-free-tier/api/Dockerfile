@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/*
 
 RUN useradd --create-home --shell /bin/bash appuser \
- && mkdir -p /terraform/.plugin-cache \
+ && mkdir -p /terraform/.plugin-cache /terraform/tenants \
  && chown -R appuser:appuser /terraform
 WORKDIR /app
 COPY requirements.txt .
@@ -26,4 +26,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" || exit 1
 
-CMD ["bash", "bin/entrypoint.sh", "gunicorn", "-b", "0.0.0.0:8000", "app:create_app()"]
+CMD ["bash", "bin/entrypoint.sh", "gunicorn", "-c", "gunicorn.conf.py", "app:create_app()"]

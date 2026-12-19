@@ -2,6 +2,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import convert
 
@@ -376,3 +378,140 @@ def test_approx_tokens_matches_rust_estimate_tokens():
     assert convert.approx_tokens("hi") == 1
     assert convert.approx_tokens("0123456789") == 2  # 2.5 rounds to even
     assert convert.approx_tokens("01234567890123") == 4  # 3.5 rounds to even
+
+
+def test_discover_skips_symlinks_escaping_the_workspace(tmp_path, monkeypatch, capsys):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret.txt"
+    secret.write_text("token", encoding="utf-8")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "keep.txt").write_text("ok", encoding="utf-8")
+    try:
+        (workspace / "leak.txt").symlink_to(secret)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not supported here")
+    monkeypatch.chdir(workspace)
+
+    found = convert.discover(["*.txt"], Path("markdown"))
+    assert found == [(workspace / "keep.txt").resolve()]
+    assert "leak.txt" in capsys.readouterr().out
+
+    # An explicitly absolute pattern is the user's choice and may leave the workspace.
+    assert convert.discover([str(outside / "*.txt")], Path("markdown")) == [secret.resolve()]
+
+
+def _cfg(tmp_path, **overrides):
+    base = dict(
+        patterns=["*"],
+        output_dir=tmp_path / "out",
+        ocr="off",
+        ocr_lang="eng",
+        ocr_dpi=200,
+        min_chars_per_page=100,
+        max_file_bytes=0,
+        compact=True,
+        merge_into="",
+        fail_on_error=False,
+    )
+    base.update(overrides)
+    return convert.Config(**base)
+
+
+def _forge_declared_size(path, size):
+    """Rewrite the central-directory uncompressed size so the zip claims `size` bytes."""
+    import struct
+
+    data = bytearray(path.read_bytes())
+    cd = data.rfind(b"PK\x01\x02")
+    struct.pack_into("<I", data, cd + 24, size)
+    path.write_bytes(bytes(data))
+
+
+def test_zip_bomb_is_skipped_before_conversion(tmp_path, monkeypatch):
+    import zipfile
+
+    bomb = tmp_path / "bomb.docx"
+    with zipfile.ZipFile(bomb, "w") as archive:
+        archive.writestr("word/document.xml", "<w/>")
+    _forge_declared_size(bomb, 0xFFFFFFFF)
+
+    def _never(*_a, **_kw):
+        raise AssertionError("converter must not run on a bomb")
+
+    monkeypatch.setattr(convert, "convert_file", _never)
+    result, doc = convert._convert_one(bomb, _cfg(tmp_path))
+    assert result.status == "skipped"
+    assert "uncompresses to 4095 MB" in result.error
+    assert doc == ""
+
+    many = tmp_path / "many.zip"
+    with zipfile.ZipFile(many, "w") as archive:
+        for i in range(5):
+            archive.writestr(f"f{i}.txt", "x")
+    result, _ = convert._convert_one(many, _cfg(tmp_path, max_zip_members=4))
+    assert result.status == "skipped" and "5 members" in result.error
+
+    # Limits of 0 disable the check; a non-zip with a zip extension is left to the converter.
+    assert convert.zip_limit_error(bomb, _cfg(tmp_path, max_uncompressed_bytes=0)) == ""
+    fake = tmp_path / "fake.xlsx"
+    fake.write_text("not a zip", encoding="utf-8")
+    assert convert.zip_limit_error(fake, _cfg(tmp_path)) == ""
+
+
+def test_nested_zip_bomb_is_skipped(tmp_path, monkeypatch):
+    import io
+    import zipfile
+
+    def _never(*_a, **_kw):
+        raise AssertionError("converter must not run on a nested archive")
+
+    monkeypatch.setattr(convert, "convert_file", _never)
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("big.txt", "x" * 100_000)  # tiny compressed, large once ZipConverter recurses
+    for name in ("inner.zip", "inner.bin"):  # caught by extension, then by PK magic alone
+        outer = tmp_path / f"outer-{name}.zip"
+        with zipfile.ZipFile(outer, "w") as archive:
+            archive.writestr("readme.txt", "hello")
+            archive.writestr(name, inner.getvalue())
+        result, doc = convert._convert_one(outer, _cfg(tmp_path))
+        assert result.status == "skipped" and f"nested archive ({name})" in result.error
+        assert doc == ""
+
+    # Office files embed other office files legitimately and are not recursed into.
+    docx = tmp_path / "embeds.docx"
+    with zipfile.ZipFile(docx, "w") as archive:
+        archive.writestr("word/document.xml", "<w/>")
+        archive.writestr("word/embeddings/sheet.xlsx", inner.getvalue())
+    assert convert.zip_limit_error(docx, _cfg(tmp_path)) == ""
+
+
+def test_oversized_markdown_output_is_skipped(tmp_path, monkeypatch):
+    src = tmp_path / "a.txt"
+    src.write_text("hi", encoding="utf-8")
+    monkeypatch.setattr(convert, "convert_file", lambda *_a: "y" * 2048)
+    result, doc = convert._convert_one(src, _cfg(tmp_path, max_uncompressed_bytes=1024))
+    assert result.status == "skipped" and "markdown output" in result.error and doc == ""
+
+
+def test_load_config_reads_zip_limits(monkeypatch):
+    monkeypatch.setenv("INPUT_MAX_UNCOMPRESSED_MB", "5")
+    monkeypatch.setenv("INPUT_MAX_ZIP_MEMBERS", "7")
+    cfg = convert.load_config([])
+    assert cfg.max_uncompressed_bytes == 5 * 1024 * 1024
+    assert cfg.max_zip_members == 7
+
+
+def test_nested_zip_behind_junk_prefix_is_skipped(tmp_path):
+    import io
+    import zipfile
+
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("big.txt", "A" * 100_000)
+    outer = tmp_path / "outer.zip"
+    with zipfile.ZipFile(outer, "w") as archive:
+        archive.writestr("x", b"MZ" + b"\0" * 62 + inner.getvalue())  # zipfile still opens this
+    assert "nested archive (x)" in convert.zip_limit_error(outer, _cfg(tmp_path))

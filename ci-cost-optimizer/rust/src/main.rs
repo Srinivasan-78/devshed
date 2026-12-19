@@ -38,12 +38,12 @@ enum Commands {
         #[arg(long)]
         fail_on_findings: bool,
     },
-    /// Generate (or apply) safe YAML optimizations for workflows
+    /// Preview safe YAML optimizations for workflows (preview-only; apply with the Python `ci-cost`)
     Optimize {
         /// Path to repository root or a single workflow YAML file
         path: PathBuf,
-        /// Write optimized YAML back to disk
-        #[arg(long)]
+        /// Unsupported: this emitter drops comments. Use `ci-cost optimize --apply` (Python).
+        #[arg(long, hide = true)]
         apply: bool,
     },
 }
@@ -104,6 +104,13 @@ fn run_analyze(path: &Path, format: OutputFormat, fail_on_findings: bool) -> Exi
 }
 
 fn run_optimize(path: &Path, apply: bool) -> ExitCode {
+    if apply {
+        eprintln!(
+            "ci-cost-rs optimize is preview-only (its YAML writer drops comments); \
+             use the Python `ci-cost optimize --apply`"
+        );
+        return ExitCode::from(2);
+    }
     let files = collect_workflow_files(path);
     if files.is_empty() {
         println!("No workflow YAML files found under {}", path.display());
@@ -125,21 +132,11 @@ fn run_optimize(path: &Path, apply: bool) -> ExitCode {
         for c in &changes {
             println!("  - {c}");
         }
-        if apply {
-            if let Err(err) = fs::write(&wf, &optimized) {
-                eprintln!("Error writing {}: {err}", wf.display());
-                return ExitCode::from(2);
-            }
-            println!("  [applied]");
-        } else {
-            println!("\n{optimized}");
-        }
+        println!("\n{optimized}");
     }
 
     if total_changes == 0 {
         println!("All scanned workflows are already optimized.");
-    } else if !apply {
-        println!("Re-run with --apply to write changes.");
     }
 
     ExitCode::SUCCESS

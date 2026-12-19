@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: Srinivasan-78/devshed/doc2md-action@main
+      - uses: Srinivasan-78/devshed/doc2md-action@vX.Y.Z  # latest release tag, or its commit SHA
         with:
           files: docs/**/*
           merge-into: markdown/context.md
@@ -83,6 +83,9 @@ Push it. When the run finishes, open the workflow run on GitHub and download the
 artifact — that's your documents as text.
 
 That's the whole thing. Everything below is optional.
+
+Pin the [latest release](https://github.com/Srinivasan-78/devshed/releases/latest) tag or, safer still, that tag's full commit SHA. The zip-bomb and OCR budget inputs need a release newer than v0.7.2.
+Don't use `@main`: it changes under you.
 
 ### What those two settings do
 
@@ -168,7 +171,7 @@ All optional — the defaults are sensible.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `files` | every supported file in the repo | Which documents to convert |
+| `files` | every supported file in the repo (see below) | Which documents to convert. Glob patterns, newline or comma separated |
 | `output-dir` | `markdown` | Where to put the results |
 | `ocr` | `auto` | `auto` reads scans only when a page has no text, `always` reads every page as an image (slow), `off` never does |
 | `ocr-lang` | `eng` | Language of the scans. Combine with `+`, e.g. `eng+deu` |
@@ -176,17 +179,35 @@ All optional — the defaults are sensible.
 | `ocr-total-timeout` | `600` | Most seconds spent on OCR per document; later pages are skipped with a warning. `0` means no limit |
 | `min-chars-per-page` | `100` | A PDF page with fewer characters than this is treated as a scan |
 | `max-file-mb` | `100` | Files bigger than this are skipped. `0` means no limit |
+| `max-uncompressed-mb` | `200` | Zip-based files (`.zip`, `.docx`, `.xlsx`, `.xlsm`, `.pptx`, `.epub`) that would unpack to more than this are skipped, guarding against zip bombs. `0` means no limit |
+| `max-zip-members` | `10000` | Zip-based files with more entries than this are skipped. `0` means no limit |
 | `compact` | `true` | Strips blank lines and the headers and footers repeated on every page |
 | `merge-into` | none | Path for a single combined file |
-| `fail-on-error` | `false` | Set to `true` to fail the job when a document can't be read |
+| `fail-on-error` | `false` | Set to `true` to fail the job when a document can't be read. Only **failed** files count: files skipped by `max-file-mb`, `max-uncompressed-mb` or `max-zip-members`, and files that yield no text, are warnings, not errors |
+| `llms-txt` | `false` | Also write `llms.txt` (an index of every document) and `llms-full.txt` (all documents in one file) into `output-dir` |
+| `token-budget` | `0` | Approximate token cap for `llms-full.txt`; later documents are cut off. `0` means no limit |
+
+### Which files the default `files` pattern picks up
+
+`**/*.{pdf,docx,doc,xlsx,xlsm,xls,pptx,ppt,png,jpg,jpeg,tif,tiff,bmp,webp,gif,html,htm,xml,json,epub,zip,csv,tsv,txt,md,markdown,rst,log}`
+
+That is every supported file anywhere in the repository, including your own `README.md`,
+`.json` configs and `.log` files. `.git`, `node_modules`, `.venv`, `venv` and `__pycache__`
+are always skipped, as is the action's own output. To narrow it, set `files` yourself, e.g.
+`docs/**/*.pdf` or several lines such as `docs/**/*.docx` and `specs/*.xlsx`.
+
+Files are only read from inside the workspace: a match that is a symlink pointing outside it
+is skipped with a warning. To read from elsewhere on purpose, give an absolute pattern or one
+containing `..`.
 
 ## Things the action tells you afterwards
 
 Use these in later steps as `${{ steps.<id>.outputs.<name> }}`:
 
 `output-dir`, `files-converted`, `files-failed`, `merged-file`, `total-tokens`,
-`tokens-saved-pct`, and `manifest` — the path to a `manifest.json` listing every document, its
-page count and whether OCR was needed.
+`tokens-saved-pct`, `llms-txt` and `llms-full-txt` (paths to those files when `llms-txt` is
+`true`, empty otherwise), and `manifest` — the path to a `manifest.json` listing every
+document, its page count, whether OCR was needed, and why any file was skipped.
 
 The same numbers appear as a table in the workflow run summary, so usually you don't need to
 wire anything up.

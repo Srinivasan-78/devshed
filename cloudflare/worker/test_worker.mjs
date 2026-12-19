@@ -235,3 +235,142 @@ test("GET /devshed/api/fetch-url passes through null-body statuses without throw
     globalThis.fetch = originalFetch;
   }
 });
+
+test("stalled upstream body returns a clean 502 instead of throwing", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      new ReadableStream({
+        pull() {
+          throw new DOMException("The operation timed out.", "TimeoutError");
+        },
+      }),
+      { status: 200, headers: { "content-type": "text/plain" } }
+    );
+  try {
+    for (const endpoint of ["fetch-url", "health-probe"]) {
+      const req = new Request(
+        `https://srinidevops.com/devshed/api/${endpoint}?url=${encodeURIComponent("https://example.com/slow")}`
+      );
+      const res = await worker.fetch(req);
+      assert.equal(res.status, 502);
+      const body = await res.json();
+      assert.equal(body.ok, false);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("gh-workflows returns 502 when GitHub sends a non-JSON 200", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("<html>rate limited</html>", { status: 200 });
+  try {
+    const res = await worker.fetch(new Request("https://srinidevops.com/devshed/api/gh-workflows?repo=owner/repo"));
+    assert.equal(res.status, 502);
+    assert.equal((await res.json()).ok, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("unexpected exceptions become a generic JSON 502 with CORS, not a 1101", async () => {
+  const originalCaches = globalThis.caches;
+  globalThis.caches = { default: { match: async () => { throw new Error("secret internals"); } } };
+  try {
+    const res = await worker.fetch(new Request("https://srinidevops.com/devshed/api/gh-workflows?repo=owner/repo"));
+    assert.equal(res.status, 502);
+    assert.equal(res.headers.get("access-control-allow-origin"), "*");
+    assert.deepEqual(await res.json(), { ok: false, error: "Upstream error" });
+  } finally {
+    globalThis.caches = originalCaches;
+  }
+});
+
+test("fetch-url and health-probe are same-origin only; health and badge stay public", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('{"ok":true}', { status: 200 });
+  try {
+    for (const endpoint of ["fetch-url", "health-probe"]) {
+      const target = `https://srinidevops.com/devshed/api/${endpoint}?url=${encodeURIComponent("https://example.com/")}`;
+      const res = await worker.fetch(new Request(target));
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("access-control-allow-origin"), null);
+      const pre = await worker.fetch(new Request(target, { method: "OPTIONS" }));
+      assert.equal(pre.headers.get("access-control-allow-origin"), null);
+      assert.equal(pre.headers.get("access-control-allow-methods"), null);
+    }
+    for (const endpoint of ["health", "badge"]) {
+      const res = await worker.fetch(new Request(`https://srinidevops.com/devshed/api/${endpoint}`));
+      assert.equal(res.headers.get("access-control-allow-origin"), "*");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("JSON responses carry nosniff and HSTS", async () => {
+  const res = await worker.fetch(new Request("https://srinidevops.com/devshed/api/nope"));
+  assert.equal(res.status, 404);
+  assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+  assert.match(res.headers.get("strict-transport-security") || "", /max-age=\d+/);
+});
+
+test("gh-workflows fetches at most 20 YAML files, sorted by name", async () => {
+  const originalFetch = globalThis.fetch;
+  const rawFetched = [];
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/contents/.github/workflows")) {
+      const entries = Array.from({ length: 30 }, (_, i) => {
+        const name = `wf${String(29 - i).padStart(2, "0")}.yml`;
+        return { name, path: `.github/workflows/${name}`, sha: "x", type: "file", download_url: `https://raw.example/${name}` };
+      });
+      return new Response(JSON.stringify(entries), { status: 200 });
+    }
+    rawFetched.push(String(url));
+    return new Response("on: push\n", { status: 200 });
+  };
+  try {
+    const res = await worker.fetch(new Request("https://srinidevops.com/devshed/api/gh-workflows?repo=owner/many"));
+    const body = await res.json();
+    assert.equal(rawFetched.length, 20);
+    assert.equal(body.count, 20);
+    assert.equal(body.truncated, true);
+    assert.equal(body.workflows[0].name, "wf00.yml");
+    assert.equal(body.workflows[19].name, "wf19.yml");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("gh-workflows enforces a total byte budget across files", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/contents/.github/workflows")) {
+      const entries = ["a.yml", "b.yml", "c.yml"].map((name) => ({
+        name, path: name, sha: "x", type: "file", download_url: `https://raw.example/${name}`,
+      }));
+      return new Response(JSON.stringify(entries), { status: 200 });
+    }
+    return new Response("a".repeat(500 * 1024), { status: 200 });
+  };
+  try {
+    const res = await worker.fetch(new Request("https://srinidevops.com/devshed/api/gh-workflows?repo=owner/big"));
+    const body = await res.json();
+    const kept = body.workflows.filter((w) => w.content).length;
+    assert.equal(kept, 2);
+    assert.equal(body.workflows.filter((w) => /total limit/.test(w.error || "")).length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("badge renders the CI-cost ROI value param escaped", async () => {
+  const value = "$120/yr · 0.42 kg CO2";
+  const res = await worker.fetch(
+    new Request(`https://srinidevops.com/devshed/api/badge?${new URLSearchParams({ label: "CI ROI", value, color: "green" })}`)
+  );
+  const svg = await res.text();
+  assert.match(svg, /\$120\/yr · 0\.42 kg CO2/);
+  assert.equal(renderBadgeSvg("x", "<a>", "green").includes("<a>"), false);
+});

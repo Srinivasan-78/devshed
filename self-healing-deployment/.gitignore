@@ -3,6 +3,7 @@ __pycache__/
 *.retry
 deployment_log/*.tmp
 ansible/group_vars/vault.yml
+ansible/group_vars/all/vault.yml
 
 # Master Bot hygiene additions
 .DS_Store
