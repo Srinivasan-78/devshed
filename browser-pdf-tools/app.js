@@ -2023,7 +2023,8 @@ async function doRedact(){
     }
   });
   treeNodes.forEach(t => PDFPageLeaf.InheritableEntries.forEach(key => t.delete(nm(key))));
-  const NAV_KEYS = new Set(['Dest', 'D', 'P', 'Pg', 'Parent'].map(nm));
+  // Not /Parent: a widget inherits its drawn field value (/V, /DA, /DR...) through it.
+  const NAV_KEYS = new Set(['Dest', 'D', 'P', 'Pg'].map(k => nm(k)));
   const reach = (node, kept) => {
     const refs = new Set(), pages = new Set(), seenContent = new Set(), seenSafe = new Set();
     let unreadable = false;
