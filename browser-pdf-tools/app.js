@@ -1976,28 +1976,35 @@ async function doRedact(){
   // which can carry no text. The kept side counts everything it reaches, so an object dressed
   // up as a font or profile there still matches the redacted page's content.
   const nm = k => PDFName.of(k);
-  const { PDFString, PDFHexString } = PDFLib;
+  const { PDFBool, PDFInvalidObject } = PDFLib;
+  // Whitelist: anything else (strings, streams, refs, unparsed objects) may carry content. A dict
+  // with a /Subtype (an annotation's strokes, say) is drawn, so it is never inert either.
   const isInert = obj => {
     if (obj instanceof PDFArray) return obj.asArray().every(isInert);
-    if (obj instanceof PDFDict) return obj.values().every(isInert);
-    return !(obj instanceof PDFRef || obj instanceof PDFStream || obj instanceof PDFString || obj instanceof PDFHexString);
+    if (obj instanceof PDFDict) return !obj.has(nm('Subtype')) && obj.values().every(isInert);
+    return obj instanceof PDFNumber || obj instanceof PDFName || obj instanceof PDFBool || obj === PDFLib.PDFNull;
   };
   // An [/ICCBased profile] colour space: the profile is reached only through this array shape.
   const isIcc = obj => obj instanceof PDFArray && obj.size() === 2 && obj.get(0) === nm('ICCBased');
   const isSafeRoot = obj => {
     if (isIcc(obj)) return true;
     const d = obj instanceof PDFStream ? obj.dict : obj;
-    if (!(d instanceof PDFDict)) return false;
+    // pdf.js draws a Type0 with a Type3 descendant from the top dict's CharProcs/Resources.
+    if (!(d instanceof PDFDict) || d.has(nm('CharProcs')) || d.has(nm('Resources'))) return false;
     const type = d.get(nm('Type')), sub = d.get(nm('Subtype'));
     // Direct names only: an indirect /Subtype could resolve to Type3.
     return type === nm('FontDescriptor') || (type === nm('Font') && sub instanceof PDFName && sub !== nm('Type3'));
   };
   const reach = (node, kept) => {
     const refs = new Set(), pages = new Set(), seenContent = new Set(), seenSafe = new Set();
+    let unreadable = false;
     // safe: below a font/profile (redacted side only).
     const walk = (obj, safe) => {
+      // pdf-lib can't see inside an object it failed to parse, but pdf.js may still draw it.
+      if (obj instanceof PDFInvalidObject) { unreadable = true; return; }
       if (obj instanceof PDFRef) {
         const target = src.context.lookup(obj);
+        if (target === undefined || target instanceof PDFInvalidObject) { unreadable = true; return; }
         // Page objects (link /Dest, annot /P) are noted, never followed.
         if (target instanceof PDFPageLeaf) { pages.add(obj.tag); return; }
         if (target instanceof PDFPageTree) return;
@@ -2020,16 +2027,22 @@ async function doRedact(){
     };
     walk(node, false);
     if (!node.get(RES)) walk(node.getInheritableAttribute(RES), false);
-    return { refs, pages };
+    return { refs, pages, unreadable };
   };
   const pageRef = i => src.getPage(i).ref.tag;
   const redactedOrder = state.pageOrder.filter(isRedacted);
   const redactedRefs = new Set(), redactedPages = new Set(redactedOrder.map(pageRef));
-  redactedOrder.forEach(i => reach(src.getPage(i).node, false).refs.forEach(r => redactedRefs.add(r)));
+  let redactedUnreadable = false;
+  redactedOrder.forEach(i => {
+    const { refs, unreadable } = reach(src.getPage(i).node, false);
+    refs.forEach(r => redactedRefs.add(r));
+    redactedUnreadable ||= unreadable;
+  });
+  // Fail closed: an object we cannot read could hide what a redacted page shares.
   const flatten = new Set(state.pageOrder.filter(i => {
-    if (isRedacted(i)) return true;
-    const { refs, pages } = reach(src.getPage(i).node, true);
-    return [...refs].some(r => redactedRefs.has(r)) || [...pages].some(p => redactedPages.has(p));
+    if (isRedacted(i) || redactedUnreadable) return true;
+    const { refs, pages, unreadable } = reach(src.getPage(i).node, true);
+    return unreadable || [...refs].some(r => redactedRefs.has(r)) || [...pages].some(p => redactedPages.has(p));
   }));
   // A link that survives on a kept page still drags its target page leaf into the copy (pdf-lib
   // drops /Parent but keeps every other key). So inherited Resources are moved onto each page,
