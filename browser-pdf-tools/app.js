@@ -2023,20 +2023,24 @@ async function doRedact(){
     }
   });
   treeNodes.forEach(t => PDFPageLeaf.InheritableEntries.forEach(key => t.delete(nm(key))));
+  const NAV_KEYS = new Set(['Dest', 'D', 'P', 'Pg', 'Parent'].map(nm));
   const reach = (node, kept) => {
     const refs = new Set(), pages = new Set(), seenContent = new Set(), seenSafe = new Set();
     let unreadable = false;
     // safe: below a font or ICC profile used as such (redacted side only).
-    const walk = (obj, safe, ctx) => {
+    // nav: reached under a navigation key, where a page ref is a destination, not drawn.
+    const walk = (obj, safe, ctx, nav) => {
       // pdf-lib can't see inside an object it failed to parse, but pdf.js may still draw it.
       if (obj instanceof PDFInvalidObject) { unreadable = true; return; }
       if (obj instanceof PDFRef) {
         const target = src.context.lookup(obj);
         if (target === undefined || target instanceof PDFInvalidObject) { unreadable = true; return; }
-        // Page objects (link /Dest, annot /P) are noted, never followed.
-        if (realPageTags.has(obj.tag)) { pages.add(obj.tag); return; }
+        // Page objects used as destinations (link /Dest, annot /P) are noted, never followed. On
+        // the redacted side a page or tree node used any other way (listed as a font or an
+        // annotation, which pdf.js will draw) is walked like any other object.
+        if (realPageTags.has(obj.tag) && (kept || nav)) { pages.add(obj.tag); return; }
         // copyPages copies a page-tree node whole, Kids included, so only the redacted side stops.
-        if (!kept && treeTags.has(obj.tag)) return;
+        if (!kept && nav && treeTags.has(obj.tag)) return;
         const nowSafe = !kept && (safe || safeAs(ctx, target));
         if (kept || !(nowSafe || isInert(target))) refs.add(obj.tag);
         // A content visit is keyed by usage too: the same dict can be a /Font map on one path and a
@@ -2045,10 +2049,10 @@ async function doRedact(){
         const key = obj.tag + ' ' + ctx;
         if (nowSafe ? seenSafe.has(obj.tag) || seenContent.has(obj.tag) : seenContent.has(key)) return;
         if (nowSafe) seenSafe.add(obj.tag); else seenContent.add(key).add(obj.tag);
-        walk(target, nowSafe, ctx);
+        walk(target, nowSafe, ctx, false);
       } else if (obj instanceof PDFArray) {
         const iccSafe = !kept && ctx === 'cs' && isIcc(obj);
-        obj.asArray().forEach(v => walk(v, safe || iccSafe, ctx === 'cs' ? 'cs' : null));
+        obj.asArray().forEach(v => walk(v, safe || iccSafe, ctx === 'cs' ? 'cs' : null, nav));
       } else if (obj instanceof PDFDict || obj instanceof PDFStream) {
         const dict = obj instanceof PDFStream ? obj.dict : obj;
         const dictSafe = safe || (!kept && safeAs(ctx, obj));
@@ -2056,11 +2060,11 @@ async function doRedact(){
           // A page's /Parent is the tree, handled above. Any other /Parent (a widget's field,
           // which holds its /V value) is followed on both sides.
           if (k === nm('Parent') && realLeaves.has(dict)) continue;
-          walk(value, dictSafe, childCtx(ctx, k));
+          walk(value, dictSafe, childCtx(ctx, k), NAV_KEYS.has(k));
         }
       }
     };
-    walk(node, false, null);
+    walk(node, false, null, false);
     return { refs, pages, unreadable };
   };
   const pageRef = i => src.getPage(i).ref.tag;
