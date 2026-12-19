@@ -223,6 +223,7 @@ def test_deps_login_required(monkeypatch):
     monkeypatch.setattr(db, "query_all", lambda sql, params=None: [])
     with client.session_transaction() as sess:
         sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+        sess["login_at"] = time.time()
     dash = client.get("/dashboard")
     assert dash.status_code == 200
 
@@ -242,6 +243,7 @@ def test_credentials_validation_and_filtering(monkeypatch):
     )
     with client.session_transaction() as sess:
         sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+        sess["login_at"] = time.time()
         sess["_csrf_token"] = token
 
     captured = {}
@@ -302,6 +304,7 @@ def test_resources_create_and_destroy(monkeypatch):
 
     with client.session_transaction() as sess:
         sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+        sess["login_at"] = time.time()
         sess["_csrf_token"] = token
 
     # Missing credentials blocks provisioning
@@ -452,6 +455,7 @@ def test_ttl_hours_validation_and_expires_at(monkeypatch):
     token = _csrf_token(client)
     with client.session_transaction() as sess:
         sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+        sess["login_at"] = time.time()
         sess["_csrf_token"] = token
 
     monkeypatch.setattr(
@@ -512,6 +516,7 @@ def test_destroy_all_resources_and_fragment_ui(monkeypatch):
     assert unauth.status_code == 302
     with client.session_transaction() as sess:
         sess["user_id"] = "11111111-1111-1111-1111-111111111111"
+        sess["login_at"] = time.time()
         sess["_csrf_token"] = token
 
     monkeypatch.setattr(
@@ -753,6 +758,7 @@ def _logged_in_client(monkeypatch, extra_query_one=None):
     token = _csrf_token(client)
     with client.session_transaction() as sess:
         sess["user_id"] = USER_A
+        sess["login_at"] = time.time()
         sess["session_version"] = 0
         sess["_csrf_token"] = token
 
@@ -1046,6 +1052,24 @@ def test_session_lifetime_is_absolute_not_sliding():
     from app import create_app
 
     assert create_app().config["SESSION_REFRESH_EACH_REQUEST"] is False
+
+
+def test_rewritten_cookie_cannot_outlive_login(monkeypatch):
+    """A flash() re-signs the cookie; expiry must follow login time, not cookie age."""
+    from app import create_app, db
+
+    app = create_app()
+    client = app.test_client()
+    monkeypatch.setattr(
+        db, "query_one",
+        lambda sql, params=None: {"id": USER_A, "email": "a@example.com", "session_version": 1},
+    )
+    monkeypatch.setattr(db, "query_all", lambda sql, params=None: [])
+    stale = time.time() - app.permanent_session_lifetime.total_seconds() - 1
+    for login_at, expected in ((time.time(), 200), (stale, 302), (None, 302)):
+        with client.session_transaction() as sess:
+            sess.update({"user_id": USER_A, "session_version": 1, "login_at": login_at})
+        assert client.get("/dashboard").status_code == expected
 
 
 def test_logout_with_revoked_cookie_does_not_bump_version(monkeypatch):

@@ -62,6 +62,7 @@ def _start_session(user_row):
     session.permanent = True  # expires after PERMANENT_SESSION_LIFETIME
     session["user_id"] = str(user_row["id"])
     session["session_version"] = user_row["session_version"]
+    session["login_at"] = time.time()  # absolute expiry; the cookie timestamp resets on every change
 
 
 @bp.route("/login", methods=["GET", "POST"])

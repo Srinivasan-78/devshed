@@ -4,6 +4,11 @@ set -uo pipefail
 
 MC_ROOT="${MC_ROOT:-/opt/minecraft}"
 cd "$MC_ROOT" || exit 1
+# Read here, as the service user, never by systemd as root (see write_server_env).
+set -a
+# shellcheck source=/dev/null
+. ./server.env || exit 1
+set +a
 
 [ -p console.in ] || { rm -f console.in; mkfifo -m 600 console.in; }
 

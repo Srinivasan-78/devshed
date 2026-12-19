@@ -54,15 +54,14 @@ load_env() {
   done <<<"$content"
 }
 
-# write_server_env <version>: (re)write the unit's EnvironmentFile from MC_*.
+# write_server_env <version>: (re)write server.env, which run.sh sources as the service user.
+# Not a systemd EnvironmentFile: PID 1 would read it as root and follow a planted symlink.
 write_server_env() {
-  local java_args="${MC_JAVA_ARGS//\\/\\\\}"
-  java_args="${java_args//\"/\\\"}"
   as_mc tee "$MC_ROOT/server.env" >/dev/null <<EOF
-MC_TYPE=$MC_TYPE
-MC_VERSION=$1
-MC_MEMORY=$MC_MEMORY
-MC_JAVA_ARGS="$java_args"
+MC_TYPE=$(printf %q "$MC_TYPE")
+MC_VERSION=$(printf %q "$1")
+MC_MEMORY=$(printf %q "$MC_MEMORY")
+MC_JAVA_ARGS=$(printf %q "${MC_JAVA_ARGS:-}")
 EOF
 }
 

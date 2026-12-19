@@ -1901,19 +1901,23 @@ async function scanPageForPiiAndSecrets() {
         const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
         const fontHeight = Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || ((item.height || 12) * scale);
         const itemWidth = (item.width || 0) * scale;
-        const strLen = str.length || 1;
+        // pdf.js gives no per-glyph positions and fonts are proportional, so a character-count
+        // guess can leave part of a match visible. Box the whole text run instead, mapped through
+        // its real transform so rotated pages are covered too.
+        const along = Math.hypot(tx[0], tx[1]) || 1, upLen = Math.hypot(tx[2], tx[3]) || 1;
+        const u = [tx[0] / along, tx[1] / along], up = [tx[2] / upLen, tx[3] / upLen];
+        const xs = [], ys = [];
+        for (const a of [0, Math.max(itemWidth, 12)]) for (const b of [-0.3 * fontHeight, 1.0 * fontHeight]) {
+          xs.push(tx[4] + u[0] * a + up[0] * b);
+          ys.push(tx[5] + u[1] * a + up[1] * b);
+        }
+        const rx = Math.max(0, Math.min(...xs) - 2), ry = Math.max(0, Math.min(...ys) - 2);
+        const rw = Math.max(...xs) + 2 - rx, rh = Math.max(...ys) + 2 - ry;
 
         for (const { label, regex } of PII_PATTERNS) {
           regex.lastIndex = 0;
           let match;
           while ((match = regex.exec(str)) !== null) {
-            const startFrac = match.index / strLen;
-            const matchFrac = match[0].length / strLen;
-            const rx = Math.max(0, tx[4] + itemWidth * startFrac - 2);
-            const rw = Math.max(12, itemWidth * matchFrac + 4);
-            const rh = Math.max(10, fontHeight * 1.15);
-            const ry = Math.max(0, tx[5] - fontHeight * 0.9);
-
             const isDup = existing.some(b =>
               Math.abs(b.x - rx) < 4 && Math.abs(b.y - ry) < 4 &&
               Math.abs(b.width - rw) < 6 && Math.abs(b.height - rh) < 6
@@ -1960,41 +1964,48 @@ async function doRedact(){
   const isRedacted = origIdx => (state.redactions[origIdx] || []).length > 0;
   const srcBytes = await getPdfBytesForRender();
   const src = await PDFDocument.load(srcBytes);
-  const { PDFName, PDFRef, PDFDict, PDFArray, PDFStream, PDFPageLeaf, PDFPageTree } = PDFLib;
+  const { PDFName, PDFNumber, PDFRef, PDFDict, PDFArray, PDFStream, PDFPageLeaf, PDFPageTree } = PDFLib;
   const RES = PDFName.of('Resources');
   // copyPages follows a kept page's whole object graph, so a Resources dict, form XObject,
   // image or AcroForm field shared with a redacted page would carry its original content
   // into the output. Any kept page whose graph touches a redacted page's graph is flattened too.
-  // Fonts (non-Type3 font dicts, descriptors, font programs) and colour spaces/ICC profiles are
-  // skipped: they hold glyph shapes and colour maths, never the text a page draws.
-  const isSafeShared = obj => {
+  // Fonts, font programs and ICC profiles are walked through but not counted as overlap: they
+  // hold glyph shapes and colour maths, and are shared by nearly every page. Anything they point
+  // to (a private key, an Indexed lookup) still counts. A page's own Contents always counts.
+  const FONT_PROGRAM_KEYS = new Set(['FontFile', 'FontFile2', 'FontFile3', 'ToUnicode', 'CIDSet'].map(k => PDFName.of(k)));
+  const isSafeShared = (obj, key) => {
     const d = obj instanceof PDFStream ? obj.dict : obj;
     if (!(d instanceof PDFDict)) return false;
+    if (obj instanceof PDFStream && FONT_PROGRAM_KEYS.has(key)) return true;
     const type = d.get(PDFName.of('Type'));
     return type === PDFName.of('FontDescriptor')
-      || (type === PDFName.of('Font') && d.get(PDFName.of('Subtype')) !== PDFName.of('Type3'));
+      || (type === PDFName.of('Font') && d.get(PDFName.of('Subtype')) !== PDFName.of('Type3'))
+      || (obj instanceof PDFStream && d.has(PDFName.of('N')) && !d.has(PDFName.of('Subtype')) && !d.has(PDFName.of('Type')));
   };
   const reach = (node, followFieldParent) => {
-    const refs = new Set(), pages = new Set(), seen = new Set();
-    const walk = obj => {
+    const refs = new Set(), pages = new Set(), visited = new Set(), seen = new Set();
+    // inSafe: inside a font/ICC object, whose indirect arrays (/W widths) are safe too.
+    const walk = (obj, key, mustCount, inSafe) => {
       if (obj instanceof PDFRef) {
         const target = src.context.lookup(obj);
         // Page objects (link /Dest, annot /P) are noted, never followed.
         if (target instanceof PDFPageLeaf) { pages.add(obj.tag); return; }
-        if (target instanceof PDFPageTree || refs.has(obj.tag) || isSafeShared(target)) return;
-        refs.add(obj.tag);
-        walk(target);
+        if (target instanceof PDFPageTree) return;
+        const safe = target instanceof PDFNumber || isSafeShared(target, key) || (inSafe && target instanceof PDFArray);
+        if (mustCount || !safe) refs.add(obj.tag);
+        if (visited.has(obj.tag)) return;
+        visited.add(obj.tag);
+        walk(target, key, mustCount, safe);
       } else if (obj instanceof PDFArray) {
-        obj.asArray().forEach(walk);
+        obj.asArray().forEach(v => walk(v, key, mustCount, inSafe));
       } else if (obj instanceof PDFDict || obj instanceof PDFStream) {
         const dict = obj instanceof PDFStream ? obj.dict : obj;
         if (seen.has(dict)) return;
         seen.add(dict);
-        for (const [key, value] of dict.entries()) {
-          if (key === PDFName.of('ColorSpace')) continue;
+        for (const [k, value] of dict.entries()) {
           // Widget /Parent -> field /Kids can reach a widget on a redacted page.
-          if (key === PDFName.of('Parent') && (!followFieldParent || dict instanceof PDFPageLeaf)) continue;
-          walk(value);
+          if (k === PDFName.of('Parent') && (!followFieldParent || dict instanceof PDFPageLeaf)) continue;
+          walk(value, k, dict instanceof PDFPageLeaf && k === PDFName.of('Contents'), inSafe);
         }
       }
     };
@@ -2011,18 +2022,19 @@ async function doRedact(){
     const { refs, pages } = reach(src.getPage(i).node, true);
     return [...refs].some(r => redactedRefs.has(r)) || [...pages].some(p => redactedPages.has(p));
   }));
-  // A link that survives on a kept page still drags its target page, and through /Parent the
-  // page tree, into the copy. So inherited Resources are moved onto each page, stripped from
-  // the tree, and every flattened page is emptied before copying.
+  // A link that survives on a kept page still drags its target page leaf into the copy (pdf-lib
+  // drops /Parent but keeps every other key). So inherited Resources are moved onto each page,
+  // stripped from the tree, and every flattened page is cut down to its geometry before copying.
   const tree = new Set();
   src.getPages().forEach(({ node }) => {
     if (!node.get(RES)) { const r = node.getInheritableAttribute(RES); if (r) node.set(RES, r); }
     for (let p = node.Parent(); p && !tree.has(p); p = p.Parent()) tree.add(p);
   });
   tree.forEach(t => t.delete(RES));
+  const KEEP_KEYS = new Set(['Type', 'Parent', 'MediaBox', 'CropBox', 'Rotate'].map(k => PDFName.of(k)));
   flatten.forEach(i => {
     const node = src.getPage(i).node;
-    ['Contents', 'Resources', 'Annots', 'Thumb'].forEach(key => node.delete(PDFName.of(key)));
+    node.keys().filter(key => !KEEP_KEYS.has(key)).forEach(key => node.delete(key));
   });
   const out = await PDFDocument.create();
   const keptOrder = state.pageOrder.filter(i => !flatten.has(i));

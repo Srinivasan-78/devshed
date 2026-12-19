@@ -6,6 +6,7 @@ module name, and a module called "main" can resolve to a different main.py.
 
 import os
 import re
+import zlib
 
 import pymupdf
 from fastapi import HTTPException
@@ -14,6 +15,8 @@ SUBSET_PREFIX = re.compile(r"^[A-Z]{6}\+")
 MAX_PAGES = int(os.getenv("MAX_PAGES", "2000"))
 MAX_PAGE_CONTENT_BYTES = int(os.getenv("MAX_PAGE_CONTENT_BYTES", str(8 * 1024 * 1024)))
 MAX_SPANS = int(os.getenv("MAX_SPANS", "20000"))
+# Backstop for bombs the content check can't size cheaply (other filters, form XObjects).
+MAX_CHILD_MEMORY_MB = int(os.getenv("MAX_CHILD_MEMORY_MB", "2048"))
 
 
 FALLBACK_FONTS = {
@@ -63,9 +66,26 @@ def open_pdf(data: bytes):
     return doc
 
 
+def _content_size(doc, xref: int, cap: int) -> int:
+    """Decoded size of one content stream, inflating at most cap+1 bytes of plain Flate."""
+    kind, value = doc.xref_get_key(xref, "Filter")
+    if kind == "null":
+        return len(doc.xref_stream_raw(xref))
+    if value.replace(" ", "") in ("/FlateDecode", "[/FlateDecode]"):
+        try:
+            return len(zlib.decompressobj().decompress(doc.xref_stream_raw(xref), cap + 1))
+        except zlib.error:
+            pass  # damaged: let MuPDF decode it, under the child's memory limit
+    return len(doc.xref_stream(xref) or b"")
+
+
 def check_page_content(pg, page_num: int):
     """Reject a page whose decompressed content stream is past the cap, before parsing it."""
-    size = len(pg.read_contents())
+    size = 0
+    for xref in pg.get_contents():
+        size += _content_size(pg.parent, xref, MAX_PAGE_CONTENT_BYTES - size)
+        if size > MAX_PAGE_CONTENT_BYTES:
+            break
     if size > MAX_PAGE_CONTENT_BYTES:
         raise HTTPException(
             status_code=413,
@@ -75,6 +95,13 @@ def check_page_content(pg, page_num: int):
 
 def _pdf_child(conn, fn, args):
     try:
+        try:
+            import resource  # Linux/macOS only; the container runs Linux
+
+            limit = MAX_CHILD_MEMORY_MB * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        except (ImportError, ValueError, OSError):
+            pass
         conn.send(("ok", fn(*args)))
     except HTTPException as exc:
         conn.send(("error", exc.status_code, exc.detail))
