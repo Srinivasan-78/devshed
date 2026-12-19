@@ -1976,12 +1976,15 @@ async function doRedact(){
   // up as a font or profile there still matches the redacted page's content.
   const nm = k => PDFName.of(k);
   const { PDFBool, PDFInvalidObject } = PDFLib;
-  // Whitelist: anything else (strings, streams, refs, unparsed objects) may carry content. A dict
-  // with a /Subtype (an annotation's strokes, say) is drawn, so it is never inert either.
+  // Whitelist: anything else (strings, streams, unparsed objects) may carry content. A dict with
+  // a /Subtype (an annotation's strokes, say) is drawn, so it is never inert either. A ref is
+  // allowed: the walk judges its target on its own, and the kept side walks it too, so a bare
+  // container (a Resources dict shared by every MuPDF page) adds nothing its children don't.
   const isInert = obj => {
     if (obj instanceof PDFArray) return obj.asArray().every(isInert);
     if (obj instanceof PDFDict) return !obj.has(nm('Subtype')) && obj.values().every(isInert);
-    return obj instanceof PDFNumber || obj instanceof PDFName || obj instanceof PDFBool || obj === PDFLib.PDFNull;
+    return obj instanceof PDFNumber || obj instanceof PDFName || obj instanceof PDFBool || obj === PDFLib.PDFNull
+      || obj instanceof PDFRef;
   };
   // Safety comes from where an object is used, as in pdf.js, never from its own /Type: a stream
   // labelled /Type /Font is still drawn if a page lists it as /Contents or an XObject.
@@ -2036,9 +2039,12 @@ async function doRedact(){
         if (!kept && treeTags.has(obj.tag)) return;
         const nowSafe = !kept && (safe || safeAs(ctx, target));
         if (kept || !(nowSafe || isInert(target))) refs.add(obj.tag);
-        const seen = nowSafe ? seenSafe : seenContent;
-        if (seen.has(obj.tag) || seenContent.has(obj.tag)) return;
-        seen.add(obj.tag);
+        // A content visit is keyed by usage too: the same dict can be a /Font map on one path and a
+        // drawn XObject on another, and its children must be judged under each. Safe visits stop
+        // once any content visit of that object happened.
+        const key = obj.tag + ' ' + ctx;
+        if (nowSafe ? seenSafe.has(obj.tag) || seenContent.has(obj.tag) : seenContent.has(key)) return;
+        if (nowSafe) seenSafe.add(obj.tag); else seenContent.add(key).add(obj.tag);
         walk(target, nowSafe, ctx);
       } else if (obj instanceof PDFArray) {
         const iccSafe = !kept && ctx === 'cs' && isIcc(obj);
