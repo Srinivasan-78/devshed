@@ -1970,50 +1970,56 @@ async function doRedact(){
   // image or AcroForm field shared with a redacted page would carry its original content
   // into the output. A kept page is flattened too when anything it reaches is also reached by a
   // redacted page through a content path. On the redacted side, fonts (not Type3) and
-  // [/ICCBased] colour spaces end the content path: they hold glyph shapes and colour maths, not what the page
-  // says, and nearly every page shares them. Graphics-state dicts are passed through uncounted
-  // (one shared /ExtGState would otherwise flatten every Chrome-printed page), but what they
-  // point to (an SMask form) still counts. The kept side counts everything it reaches, so an
-  // object dressed up as a font or profile there still matches the redacted page's content.
+  // [/ICCBased] colour spaces end the content path: they hold glyph shapes and colour maths,
+  // not what the page says, and nearly every page shares them. Nor do inert objects count:
+  // numbers/names/booleans only, no strings, streams or refs (a Chrome opacity graphics state),
+  // which can carry no text. The kept side counts everything it reaches, so an object dressed
+  // up as a font or profile there still matches the redacted page's content.
   const nm = k => PDFName.of(k);
+  const { PDFString, PDFHexString } = PDFLib;
+  const isInert = obj => {
+    if (obj instanceof PDFArray) return obj.asArray().every(isInert);
+    if (obj instanceof PDFDict) return obj.values().every(isInert);
+    return !(obj instanceof PDFRef || obj instanceof PDFStream || obj instanceof PDFString || obj instanceof PDFHexString);
+  };
   // An [/ICCBased profile] colour space: the profile is reached only through this array shape.
   const isIcc = obj => obj instanceof PDFArray && obj.size() === 2 && obj.get(0) === nm('ICCBased');
   const isSafeRoot = obj => {
     if (isIcc(obj)) return true;
     const d = obj instanceof PDFStream ? obj.dict : obj;
     if (!(d instanceof PDFDict)) return false;
-    const type = d.get(nm('Type'));
-    return type === nm('FontDescriptor') || (type === nm('Font') && d.get(nm('Subtype')) !== nm('Type3'));
+    const type = d.get(nm('Type')), sub = d.get(nm('Subtype'));
+    // Direct names only: an indirect /Subtype could resolve to Type3.
+    return type === nm('FontDescriptor') || (type === nm('Font') && sub instanceof PDFName && sub !== nm('Type3'));
   };
   const reach = (node, kept) => {
     const refs = new Set(), pages = new Set(), seenContent = new Set(), seenSafe = new Set();
-    // safe: below a font/profile (redacted side only). role: 'gsmap' for a Resources /ExtGState
-    // map, 'gs' for one of its graphics states; both are passed through uncounted.
-    const walk = (obj, safe, role) => {
+    // safe: below a font/profile (redacted side only).
+    const walk = (obj, safe) => {
       if (obj instanceof PDFRef) {
         const target = src.context.lookup(obj);
         // Page objects (link /Dest, annot /P) are noted, never followed.
         if (target instanceof PDFPageLeaf) { pages.add(obj.tag); return; }
         if (target instanceof PDFPageTree) return;
         const nowSafe = !kept && (safe || isSafeRoot(target));
-        if (!nowSafe && !role && !(target instanceof PDFNumber)) refs.add(obj.tag);
+        if (kept || !(nowSafe || isInert(target))) refs.add(obj.tag);
         const seen = nowSafe ? seenSafe : seenContent;
         if (seen.has(obj.tag) || seenContent.has(obj.tag)) return;
         seen.add(obj.tag);
-        walk(target, nowSafe, role === 'gsmap' ? role : null);
+        walk(target, nowSafe);
       } else if (obj instanceof PDFArray) {
-        obj.asArray().forEach(v => walk(v, safe || (!kept && isIcc(obj)), role));
+        obj.asArray().forEach(v => walk(v, safe || (!kept && isIcc(obj))));
       } else if (obj instanceof PDFDict || obj instanceof PDFStream) {
         const dict = obj instanceof PDFStream ? obj.dict : obj;
         for (const [k, value] of dict.entries()) {
           // Widget /Parent -> field /Kids can reach a widget on a redacted page.
           if (k === nm('Parent') && (!kept || dict instanceof PDFPageLeaf)) continue;
-          walk(value, safe, role === 'gsmap' ? 'gs' : k === nm('ExtGState') ? 'gsmap' : null);
+          walk(value, safe);
         }
       }
     };
-    walk(node, false, null);
-    if (!node.get(RES)) walk(node.getInheritableAttribute(RES), false, null);
+    walk(node, false);
+    if (!node.get(RES)) walk(node.getInheritableAttribute(RES), false);
     return { refs, pages };
   };
   const pageRef = i => src.getPage(i).ref.tag;

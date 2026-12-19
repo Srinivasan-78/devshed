@@ -202,7 +202,9 @@ It also divides by `scale`, because the page was drawn 1.4× bigger than real li
 
 **Add Text lies to you for a moment.** When you click and type, the text you see is painted on the *canvas* — just pixels, not part of the PDF yet. The real text is only written into the PDF when you press Process, by pdf-lib's `drawText`. That's why the preview font and the final font don't match exactly.
 
-**Redact flattens, and sometimes more than you asked.** A page with a box becomes a picture, so its text is gone. Any other page that shares something with it (a resources dictionary, a drawn form, an image, a form field, or a link to it) is flattened too, because copying that page would drag the redacted page's original content along. Fonts and colour profiles may be shared: they hold letter shapes, not what the page says.
+**Redact flattens, and sometimes more than you asked.** A page with a box becomes a picture, so its text is gone. Any other page that shares something with it (a resources dictionary, a drawn form, an image, a form field, or a link to it) is flattened too, because copying that page would drag the redacted page's original content along. Fonts and colour profiles may be shared: they hold letter shapes, not what the page says. A logo or letterhead image used on every page counts as shared, so redacting one page of such a document turns every page into a picture.
+
+**Scan Page for PII boxes the whole line of text a match sits in**, not just the match: the PDF does not say where each letter is, and a guess can leave half an email address showing. Check and trim the boxes before you apply them.
 
 ---
 

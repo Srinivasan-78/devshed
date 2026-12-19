@@ -70,7 +70,10 @@ def _content_size(doc, xref: int, cap: int) -> int:
     """Decoded size of one content stream, inflating at most cap+1 bytes of plain Flate."""
     kind, value = doc.xref_get_key(xref, "Filter")
     if kind == "xref":  # indirect /Filter: read the object it points to
-        value = doc.xref_object(int(value.split()[0]), compressed=True)
+        try:
+            value = doc.xref_object(int(value.split()[0]), compressed=True)
+        except (RuntimeError, ValueError):
+            value = ""  # dangling ref: let MuPDF decide, under the child's memory limit
         kind = "null" if value == "null" else kind
     if kind == "null":
         return len(doc.xref_stream_raw(xref))
