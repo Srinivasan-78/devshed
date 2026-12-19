@@ -1964,8 +1964,7 @@ async function doRedact(){
   const isRedacted = origIdx => (state.redactions[origIdx] || []).length > 0;
   const srcBytes = await getPdfBytesForRender();
   const src = await PDFDocument.load(srcBytes);
-  const { PDFName, PDFNumber, PDFRef, PDFDict, PDFArray, PDFStream, PDFPageLeaf, PDFPageTree } = PDFLib;
-  const RES = PDFName.of('Resources');
+  const { PDFName, PDFNumber, PDFRef, PDFDict, PDFArray, PDFStream, PDFPageLeaf } = PDFLib;
   // copyPages follows a kept page's whole object graph, so a Resources dict, form XObject,
   // image or AcroForm field shared with a redacted page would carry its original content
   // into the output. A kept page is flattened too when anything it reaches is also reached by a
@@ -1995,6 +1994,24 @@ async function doRedact(){
     // Direct names only: an indirect /Subtype could resolve to Type3.
     return type === nm('FontDescriptor') || (type === nm('Font') && sub instanceof PDFName && sub !== nm('Type3'));
   };
+  // copyPages copies inherited Resources/MediaBox/CropBox/Rotate from the page tree onto each
+  // page, so move them onto the leaves now and strip the tree: the walk then sees exactly what
+  // gets copied. pdf-lib also parses any dict typed /Page or /Pages as a page object; only the
+  // document's real pages and tree nodes are treated as such, any other one is walked as a dict.
+  const realLeaves = new Set(), realPageTags = new Set(), treeTags = new Set(), treeNodes = new Set();
+  src.getPages().forEach(({ node, ref }) => {
+    realLeaves.add(node); realPageTags.add(ref.tag);
+    PDFPageLeaf.InheritableEntries.forEach(key => {
+      if (!node.get(nm(key))) { const v = node.getInheritableAttribute(nm(key)); if (v) node.set(nm(key), v); }
+    });
+    for (let r = node.get(nm('Parent')); r instanceof PDFRef && !treeTags.has(r.tag); ) {
+      const t = src.context.lookup(r);
+      if (!(t instanceof PDFDict)) break;
+      treeTags.add(r.tag); treeNodes.add(t);
+      r = t.get(nm('Parent'));
+    }
+  });
+  treeNodes.forEach(t => PDFPageLeaf.InheritableEntries.forEach(key => t.delete(nm(key))));
   const reach = (node, kept) => {
     const refs = new Set(), pages = new Set(), seenContent = new Set(), seenSafe = new Set();
     let unreadable = false;
@@ -2006,8 +2023,8 @@ async function doRedact(){
         const target = src.context.lookup(obj);
         if (target === undefined || target instanceof PDFInvalidObject) { unreadable = true; return; }
         // Page objects (link /Dest, annot /P) are noted, never followed.
-        if (target instanceof PDFPageLeaf) { pages.add(obj.tag); return; }
-        if (target instanceof PDFPageTree) return;
+        if (realPageTags.has(obj.tag)) { pages.add(obj.tag); return; }
+        if (treeTags.has(obj.tag)) return;
         const nowSafe = !kept && (safe || isSafeRoot(target));
         if (kept || !(nowSafe || isInert(target))) refs.add(obj.tag);
         const seen = nowSafe ? seenSafe : seenContent;
@@ -2020,13 +2037,12 @@ async function doRedact(){
         const dict = obj instanceof PDFStream ? obj.dict : obj;
         for (const [k, value] of dict.entries()) {
           // Widget /Parent -> field /Kids can reach a widget on a redacted page.
-          if (k === nm('Parent') && (!kept || dict instanceof PDFPageLeaf)) continue;
+          if (k === nm('Parent') && (!kept || realLeaves.has(dict))) continue;
           walk(value, safe);
         }
       }
     };
     walk(node, false);
-    if (!node.get(RES)) walk(node.getInheritableAttribute(RES), false);
     return { refs, pages, unreadable };
   };
   const pageRef = i => src.getPage(i).ref.tag;
@@ -2045,19 +2061,14 @@ async function doRedact(){
     return unreadable || [...refs].some(r => redactedRefs.has(r)) || [...pages].some(p => redactedPages.has(p));
   }));
   // A link that survives on a kept page still drags its target page leaf into the copy (pdf-lib
-  // drops /Parent but keeps every other key). So inherited Resources are moved onto each page,
-  // stripped from the tree, and every flattened page is cut down to its geometry before copying.
-  const tree = new Set();
-  src.getPages().forEach(({ node }) => {
-    if (!node.get(RES)) { const r = node.getInheritableAttribute(RES); if (r) node.set(RES, r); }
-    for (let p = node.Parent(); p && !tree.has(p); p = p.Parent()) tree.add(p);
-  });
-  tree.forEach(t => t.delete(RES));
+  // drops /Parent but keeps every other key), so every flattened page is cut down first.
   // Only a direct, numbers-only MediaBox survives: an indirect box could itself point at content.
   flatten.forEach(i => {
-    const page = src.getPage(i), { x, y, width, height } = page.getMediaBox();
+    const page = src.getPage(i);
+    let box = [0, 0, 612, 792]; // a malformed box: the stripped leaf is only a link target anyway
+    try { const { x, y, width, height } = page.getMediaBox(); box = [x, y, x + width, y + height]; } catch (_) { /* keep default */ }
     page.node.keys().filter(key => key !== nm('Type') && key !== nm('Parent')).forEach(key => page.node.delete(key));
-    page.node.set(nm('MediaBox'), src.context.obj([x, y, x + width, y + height]));
+    page.node.set(nm('MediaBox'), src.context.obj(box));
   });
   const out = await PDFDocument.create();
   const keptOrder = state.pageOrder.filter(i => !flatten.has(i));
