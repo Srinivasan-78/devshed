@@ -502,3 +502,16 @@ def test_load_config_reads_zip_limits(monkeypatch):
     cfg = convert.load_config([])
     assert cfg.max_uncompressed_bytes == 5 * 1024 * 1024
     assert cfg.max_zip_members == 7
+
+
+def test_nested_zip_behind_junk_prefix_is_skipped(tmp_path):
+    import io
+    import zipfile
+
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("big.txt", "A" * 100_000)
+    outer = tmp_path / "outer.zip"
+    with zipfile.ZipFile(outer, "w") as archive:
+        archive.writestr("x", b"MZ" + b"\0" * 62 + inner.getvalue())  # zipfile still opens this
+    assert "nested archive (x)" in convert.zip_limit_error(outer, _cfg(tmp_path))

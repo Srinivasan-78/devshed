@@ -336,3 +336,27 @@ def test_cli_survives_unencodable_output_and_bad_files(tmp_path: Path, monkeypat
     assert b"c_good.yml" in console.buffer.getvalue()
     err = capsys.readouterr().err
     assert "a_bad.yml" in err and "b_broken.yml" in err
+
+
+def test_round3_writer_edge_cases(tmp_path: Path):
+    """Block-scalar `#` lines, explicit empty cache, shared anchors and scalar steps are all left intact."""
+    (tmp_path / "requirements.txt").write_text("x\n", encoding="utf-8")
+    (tmp_path / "package-lock.json").write_text("{}", encoding="utf-8")
+    wf = tmp_path / "wf.yml"
+    text = (
+        "on: pull_request\n"
+        "env:\n  X: |\n    a\n    # keep me\n"
+        "jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - just-a-string\n"
+        "      - uses: actions/setup-node@v4\n        with:\n          cache: ''\n"
+        "      - uses: actions/setup-python@v5\n        with: &w\n          python-version: '3.13'\n"
+        "      - uses: actions/setup-node@v4\n        with: *w\n"
+    )
+    wf.write_text(text, encoding="utf-8")
+    optimize_workflow_file(wf, apply=True, repo_root=tmp_path, **ALL_OPT_IN)
+    out = yaml.safe_load(wf.read_text(encoding="utf-8"))  # duplicate keys would still parse; check values
+    assert out["env"]["X"] == "a\n# keep me\n"
+    steps = out["jobs"]["a"]["steps"]
+    assert steps[1]["with"]["cache"] == "" and wf.read_text(encoding="utf-8").count("cache:") == 1
+    assert "cache" not in steps[2]["with"] and "cache" not in steps[3]["with"]
+    assert "concurrency" in out

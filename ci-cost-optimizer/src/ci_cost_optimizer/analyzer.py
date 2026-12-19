@@ -313,8 +313,7 @@ def analyze_workflow_file(
         if not isinstance(job, dict):
             continue
         steps = job.get("steps")
-        if not isinstance(steps, list):
-            steps = []
+        steps = [st for st in steps if isinstance(st, dict)] if isinstance(steps, list) else []
         runs_on = job.get("runs-on")
         os_family = runner_os_family(runs_on)
         job_rate = rate_for_runs_on(runs_on)

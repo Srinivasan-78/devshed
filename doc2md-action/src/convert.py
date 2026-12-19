@@ -511,12 +511,14 @@ def _nested_archive(path: Path, members: list[zipfile.ZipInfo]) -> str:
             if Path(info.filename).suffix.lower() in NESTED_ARCHIVE_EXTS:
                 return info.filename
             try:
-                with archive.open(info) as member:
-                    head = member.read(4)
+                # zipfile opens a zip with any prefix, so check the whole member, not just its magic bytes.
+                with archive.open(info) as member, tempfile.SpooledTemporaryFile(8 << 20) as copy:
+                    shutil.copyfileobj(member, copy)
+                    copy.seek(0)
+                    if copy.read(4).startswith(ARCHIVE_MAGIC) or zipfile.is_zipfile(copy):
+                        return info.filename
             except (RuntimeError, NotImplementedError, zipfile.BadZipFile, OSError, EOFError):
                 continue  # encrypted/unsupported/corrupt: markitdown cannot read it either
-            if head.startswith(ARCHIVE_MAGIC):
-                return info.filename
     return ""
 
 

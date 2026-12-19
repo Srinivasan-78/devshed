@@ -261,8 +261,8 @@ def optimize_workflow_dict(
             if not isinstance(job, dict):
                 continue
             steps = job.get("steps")
-            if not isinstance(steps, list):
-                steps = []
+            # A scalar step is invalid YAML for Actions; skip it rather than crash the whole run.
+            steps = [st for st in steps if isinstance(st, dict)] if isinstance(steps, list) else []
 
             runs_on = job.get("runs-on")
             if not _is_plain_hosted_runner(runs_on):
@@ -295,9 +295,11 @@ def optimize_workflow_dict(
                 with_cfg = step.get("with")
                 if not (with_cfg is None or isinstance(with_cfg, dict)):
                     continue
+                if getattr(getattr(with_cfg, "anchor", None), "value", None) is not None:
+                    continue  # anchored/aliased `with:` is shared; an insert would leak into other steps
 
                 cache_val = None if has_cache else _detect_cache_value(uses_base, repo_root, steps[:idx])
-                if cache_val and not (with_cfg or {}).get("cache") and _add_with_entries(ed, step, [f"cache: {cache_val}"]):
+                if cache_val and "cache" not in (with_cfg or {}) and _add_with_entries(ed, step, [f"cache: {cache_val}"]):
                     if step.get("with") is None:
                         step["with"] = {}
                     step["with"]["cache"] = cache_val
@@ -306,7 +308,7 @@ def optimize_workflow_dict(
                 if (
                     uses_base == "docker/build-push-action"
                     and has_buildx
-                    and not ((with_cfg or {}).get("cache-from") or (with_cfg or {}).get("cache-to"))
+                    and not {"cache-from", "cache-to"} & set(with_cfg or {})
                     and _add_with_entries(ed, step, ["cache-from: type=gha", "cache-to: type=gha,mode=max"])
                 ):
                     if step.get("with") is None:
@@ -334,9 +336,10 @@ def _insert_concurrency(ed: _TextEdits | None, wf: Any) -> bool:
     if pos is None:
         return False
     line = pos[0]
-    while line > 0 and ed.lines[line - 1].lstrip().startswith("#"):
-        line -= 1
     col = pos[1]
+    # Only comments at `jobs:`'s own indent; deeper `#` lines may be block-scalar content.
+    while line > 0 and (prev := ed.lines[line - 1]).lstrip().startswith("#") and len(prev) - len(prev.lstrip()) <= col:
+        line -= 1
     return ed.insert(
         line,
         [
