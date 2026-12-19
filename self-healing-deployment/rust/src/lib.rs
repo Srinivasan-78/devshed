@@ -115,7 +115,17 @@ pub fn check_once(url: &str, timeout_secs: f64) -> HealthCheckResult {
 
 fn check_once_with_agent(agent: &ureq::Agent, url: &str, timeout_secs: f64) -> HealthCheckResult {
     let start = Instant::now();
-    let timeout = Duration::from_secs_f64(timeout_secs.max(0.001));
+    let Ok(timeout) = Duration::try_from_secs_f64(timeout_secs.max(0.001)) else {
+        return HealthCheckResult {
+            ok: false,
+            http_status: None,
+            elapsed_ms: None,
+            body: None,
+            error: Some(format!("invalid timeout: {timeout_secs}")),
+            attempt: None,
+            retry_in_seconds: None,
+        };
+    };
 
     match agent.get(url).timeout(timeout).call() {
         Ok(resp) => {
@@ -223,9 +233,13 @@ pub fn validate(
         return Err("--max-response-ms must be > 0".to_string());
     }
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs_f64(timeout_secs))
-        .build();
+    let timeout = Duration::try_from_secs_f64(timeout_secs)
+        .map_err(|_| "--timeout is too large".to_string())?;
+    // Every sleep is capped at max_delay, so bounding it keeps from_secs_f64 below panic-free.
+    if Duration::try_from_secs_f64(max_delay_secs).is_err() {
+        return Err("--delay/--max-delay is too large".to_string());
+    }
+    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
     let mut attempts = Vec::with_capacity(retries as usize);
     let mut wait = delay_secs;
 
@@ -444,12 +458,19 @@ pub fn serve(
     startup_delay_secs: f64,
 ) -> Result<(), String> {
     if startup_delay_secs.is_finite() && startup_delay_secs > 0.0 {
-        std::thread::sleep(Duration::from_secs_f64(startup_delay_secs));
+        let delay = Duration::try_from_secs_f64(startup_delay_secs)
+            .map_err(|_| "startup delay is too large".to_string())?;
+        std::thread::sleep(delay);
     }
 
-    let started_at = Instant::now();
     let listener =
         TcpListener::bind(addr).map_err(|err| format!("failed to bind {addr}: {err}"))?;
+    serve_on(listener, version, force_fail)
+}
+
+/// Runs the accept loop of [`serve`] on an already-bound `listener`.
+pub fn serve_on(listener: TcpListener, version: &str, force_fail: bool) -> Result<(), String> {
+    let started_at = Instant::now();
     let version: Arc<str> = Arc::from(version);
     let active = Arc::new(AtomicUsize::new(0));
 
@@ -457,7 +478,13 @@ pub fn serve(
         match stream {
             Ok(stream) => {
                 if active.load(Ordering::Acquire) >= MAX_HTTP_WORKERS {
-                    drop(stream);
+                    eprintln!(
+                        "worker limit {MAX_HTTP_WORKERS} reached, rejecting connection with 503"
+                    );
+                    let mut stream = stream;
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
                     continue;
                 }
                 active.fetch_add(1, Ordering::AcqRel);
@@ -858,31 +885,17 @@ mod tests {
         assert!(res.error.is_some());
     }
 
-    #[test]
-    fn serve_handles_concurrent_requests_without_hol_blocking() {
+    fn spawn_serve() -> std::net::SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
-        let started_at = Instant::now();
-        let active = Arc::new(AtomicUsize::new(0));
-        let version: Arc<str> = Arc::from("1.0.0");
+        // serve_on loops forever; the detached thread ends with the test process.
+        thread::spawn(move || serve_on(listener, "1.0.0", false));
+        addr
+    }
 
-        let server_thread = {
-            let active = Arc::clone(&active);
-            let version = Arc::clone(&version);
-            thread::spawn(move || {
-                for _ in 0..2 {
-                    if let Ok((stream, _)) = listener.accept() {
-                        active.fetch_add(1, Ordering::AcqRel);
-                        let a = Arc::clone(&active);
-                        let v = Arc::clone(&version);
-                        thread::spawn(move || {
-                            let _g = ActiveConnectionGuard(a);
-                            handle_http_connection(stream, &v, false, started_at);
-                        });
-                    }
-                }
-            })
-        };
+    #[test]
+    fn serve_handles_concurrent_requests_without_hol_blocking() {
+        let addr = spawn_serve();
 
         // First client connects and stalls without sending HTTP request line.
         let stalled = TcpStream::connect(addr).expect("connect stalled");
@@ -894,8 +907,54 @@ mod tests {
             "expected healthy response while another client stalled"
         );
         assert!(start.elapsed() < Duration::from_secs(2));
-
         drop(stalled);
-        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn serve_returns_503_when_worker_limit_reached() {
+        let addr = spawn_serve();
+        let stalled: Vec<TcpStream> = (0..MAX_HTTP_WORKERS)
+            .map(|_| TcpStream::connect(addr).expect("connect stalled"))
+            .collect();
+
+        // Send nothing so the server closes without unread data (no RST).
+        let mut extra = TcpStream::connect(addr).expect("connect extra");
+        extra
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("set timeout");
+        let mut response = String::new();
+        std::io::Read::read_to_string(&mut extra, &mut response).expect("read 503");
+        assert!(
+            response.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+            "got {response:?}"
+        );
+        drop(stalled);
+    }
+
+    #[test]
+    fn validate_rejects_huge_timeout_without_panic() {
+        let err = validate("http://127.0.0.1:1/health", 1, 0.0, 1.0, 0.0, 1e20, 1000.0)
+            .expect_err("huge timeout must be rejected");
+        assert!(err.contains("--timeout"), "{err}");
+    }
+
+    #[test]
+    fn validate_rejects_huge_delay_without_panic() {
+        // Small first delay but huge max: the backoff grows the second sleep up to max_delay.
+        let err = validate("http://127.0.0.1:1/health", 3, 1.0, 1e20, 1e20, 1.0, 1000.0)
+            .expect_err("huge delay must be rejected");
+        assert!(err.contains("--max-delay"), "{err}");
+    }
+
+    #[test]
+    fn serve_rejects_huge_startup_delay_without_panic() {
+        assert!(serve("127.0.0.1:0", "t", false, 1e20).is_err());
+    }
+
+    #[test]
+    fn check_once_rejects_infinite_timeout_without_panic() {
+        let res = check_once("http://127.0.0.1:1/health", f64::INFINITY);
+        assert!(!res.ok);
+        assert!(res.error.expect("error").contains("invalid timeout"));
     }
 }

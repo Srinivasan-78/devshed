@@ -641,8 +641,7 @@
         li.addEventListener("mouseenter", () => {
           if (activeIndex !== idx) {
             activeIndex = idx;
-            cmdSearch.setAttribute("aria-expanded", cmdPalette.open ? "true" : "false");
-      syncActiveOption();
+            syncActiveOption();
           }
         });
         li.addEventListener("click", () => executeCommand(idx));
@@ -718,13 +717,11 @@
       if (e.key === "ArrowDown") {
         e.preventDefault();
         activeIndex = (activeIndex + 1) % filteredCommands.length;
-        cmdSearch.setAttribute("aria-expanded", cmdPalette.open ? "true" : "false");
-      syncActiveOption();
+        syncActiveOption();
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         activeIndex = (activeIndex - 1 + filteredCommands.length) % filteredCommands.length;
-        cmdSearch.setAttribute("aria-expanded", cmdPalette.open ? "true" : "false");
-      syncActiveOption();
+        syncActiveOption();
       } else if (e.key === "Enter") {
         e.preventDefault();
         executeCommand(activeIndex);

@@ -404,8 +404,9 @@ def test_assemble_worker_error_raises_runtime_error_and_safe_env(tmp_path, monke
         )
 
 
-def test_voice_gen_bounded_concurrency_preserves_order(tmp_path, monkeypatch):
+def test_voice_gen_bounded_concurrency_preserves_order(tmp_path, monkeypatch, capsys):
     import asyncio
+    import re
 
     voice_gen = importlib.import_module("voice_gen")
     monkeypatch.chdir(tmp_path)
@@ -431,5 +432,17 @@ def test_voice_gen_bounded_concurrency_preserves_order(tmp_path, monkeypatch):
     monkeypatch.setattr(voice_gen, "synth_with_retry", fake_synth_with_retry)
     asyncio.run(voice_gen.main_async())
 
-    assert 1 <= max_seen <= voice_gen.MAX_CONCURRENCY
-    assert sorted(seen_order) == [0, 1, 2, 3, 4]
+    # Tasks really overlapped (a sequential loop would give 1), but never past the cap.
+    assert 1 < max_seen <= voice_gen.MAX_CONCURRENCY
+    # Later chunks sleep less, so completion order differs from input order...
+    assert seen_order != [0, 1, 2, 3, 4]
+    # ...yet results are reported in input order.
+    reported = [int(n) for n in re.findall(r"chunk \d+ ok: (\d+) bytes", capsys.readouterr().out)]
+    assert reported == [100, 101, 102, 103, 104]
+
+
+@pytest.mark.parametrize("raw", ["inf", "-inf", "nan", "Infinity"])
+def test_assemble_env_float_rejects_non_finite(monkeypatch, raw):
+    assemble = importlib.import_module("assemble")
+    monkeypatch.setenv("MAX_VIDEO_SECONDS", raw)
+    assert assemble._env_float("MAX_VIDEO_SECONDS", 55.0) == 55.0

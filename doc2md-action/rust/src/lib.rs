@@ -4,6 +4,25 @@ use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
+/// Python's `str.strip()` treats U+001C..U+001F as whitespace; Rust's `trim()` does not.
+fn is_py_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+trait PyStrip {
+    fn py_trim(&self) -> &str;
+    fn py_trim_end(&self) -> &str;
+}
+
+impl PyStrip for str {
+    fn py_trim(&self) -> &str {
+        self.trim_matches(is_py_space)
+    }
+    fn py_trim_end(&self) -> &str {
+        self.trim_end_matches(is_py_space)
+    }
+}
+
 /// Notice appended when `build_llms_full_txt` truncates content to fit a token budget.
 pub const TRUNCATION_NOTICE: &str = "\n\n[... truncated to fit token budget ...]";
 
@@ -27,7 +46,10 @@ pub fn estimate_tokens(text: &str) -> usize {
     if text.is_empty() {
         return 0;
     }
-    ((text.chars().count() as f64) / 4.0).round().max(1.0) as usize
+    // round_ties_even matches Python's banker's rounding in `approx_tokens`.
+    ((text.chars().count() as f64) / 4.0)
+        .round_ties_even()
+        .max(1.0) as usize
 }
 
 /// Expand shell-style `{a,b}` brace alternatives up to `max_expansions` results.
@@ -94,8 +116,8 @@ fn compact_prose(text: &str) -> String {
     let trailing_ws =
         TRAILING_WS_RE.get_or_init(|| Regex::new(r"[ \t]+\n").expect("valid trailing ws regex"));
     let multi_nl = MULTI_NL_RE.get_or_init(|| Regex::new(r"\n{3,}").expect("valid multi nl regex"));
-    let inline_ws =
-        INLINE_WS_RE.get_or_init(|| Regex::new(r"(\S)[ \t]{2,}").expect("valid inline ws regex"));
+    let inline_ws = INLINE_WS_RE
+        .get_or_init(|| Regex::new(r"([^\s\x1c-\x1f])[ \t]{2,}").expect("valid inline ws regex"));
 
     let s = trailing_ws.replace_all(text, "\n");
     let s = multi_nl.replace_all(&s, "\n\n");
@@ -178,7 +200,7 @@ pub fn compact_markdown(text: &str) -> String {
 
     flush_prose(&mut prose_lines, &mut out, had_fence_before, false);
     let joined = out.join("\n");
-    let trimmed = joined.trim();
+    let trimmed = joined.py_trim();
     if trimmed.is_empty() {
         String::new()
     } else {
@@ -193,7 +215,7 @@ fn md_cell(value: &str) -> String {
         .replace('|', "\\|")
         .replace("\r\n", " ")
         .replace(['\r', '\n'], " ")
-        .trim()
+        .py_trim()
         .to_string()
 }
 
@@ -274,8 +296,8 @@ pub fn csv_to_markdown(csv_text: &str, title: &str) -> String {
     let data_rows = &escaped_rows[1..];
 
     let mut lines = Vec::with_capacity(data_rows.len() + 4);
-    if !title.trim().is_empty() {
-        lines.push(format!("## {}", title.trim()));
+    if !title.py_trim().is_empty() {
+        lines.push(format!("## {}", title.py_trim()));
         lines.push(String::new());
     }
 
@@ -394,7 +416,7 @@ pub fn html_to_markdown(html: &str) -> String {
             .get(1)
             .or_else(|| caps.get(2))
             .map_or("", |m| m.as_str())
-            .trim();
+            .py_trim();
         let text = tag_re.replace_all(&caps[3], "");
         let clean_text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         format!("[{clean_text}]({href})")
@@ -421,20 +443,20 @@ fn extract_summary(document: &str, max_chars: usize) -> String {
     let normalized = document.replace("\r\n", "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
     let mut idx = 0;
-    if lines.first().is_some_and(|l| l.trim() == "---") {
-        if let Some(close_rel) = lines[1..].iter().position(|l| l.trim() == "---") {
+    if lines.first().is_some_and(|l| l.py_trim() == "---") {
+        if let Some(close_rel) = lines[1..].iter().position(|l| l.py_trim() == "---") {
             idx = close_rel + 2;
         }
     }
 
     for raw_line in lines.get(idx..).unwrap_or(&[]) {
-        let line = raw_line.trim();
+        let line = raw_line.py_trim();
         if line.is_empty() || line.starts_with('#') || line == "---" {
             continue;
         }
         if line.chars().count() > max_chars {
             let cut: String = line.chars().take(max_chars.saturating_sub(3)).collect();
-            return format!("{}...", cut.trim_end());
+            return format!("{}...", cut.py_trim_end());
         }
         return line.to_string();
     }
@@ -540,16 +562,20 @@ pub fn build_llms_full_txt(entries: &[DocEntry], token_budget: Option<usize>) ->
                 .chain(snippet.rfind(' '))
                 .max();
             if let Some(pos) = cut {
-                if pos > bound / 2 {
+                // Compare char counts, not byte offsets, to match Python's `cut > remaining // 2`.
+                if snippet[..pos].chars().count() > remaining_chars / 2 {
                     snippet = &snippet[..pos];
                 }
             }
-            parts.push(format!("{prefix}{}{TRUNCATION_NOTICE}", snippet.trim_end()));
+            parts.push(format!(
+                "{prefix}{}{TRUNCATION_NOTICE}",
+                snippet.py_trim_end()
+            ));
         } else if parts.is_empty() {
             let budget_chars = max_chars.saturating_sub(notice_chars);
             if budget_chars > 0 {
                 let bound = byte_index_for_chars(doc, budget_chars);
-                parts.push(format!("{}{TRUNCATION_NOTICE}", doc[..bound].trim_end()));
+                parts.push(format!("{}{TRUNCATION_NOTICE}", doc[..bound].py_trim_end()));
             } else {
                 let bound = byte_index_for_chars(doc, max_chars);
                 parts.push(doc[..bound].to_string());
@@ -575,6 +601,9 @@ mod tests {
         assert_eq!(estimate_tokens(""), 0);
         assert_eq!(estimate_tokens("hi"), 1);
         assert_eq!(estimate_tokens("12345678"), 2);
+        // Ties round to even, like Python: 10/4=2.5 -> 2, 14/4=3.5 -> 4.
+        assert_eq!(estimate_tokens("0123456789"), 2);
+        assert_eq!(estimate_tokens("01234567890123"), 4);
     }
 
     #[test]
@@ -748,5 +777,38 @@ mod tests {
         assert!(full.contains("\n\n---\n\n"));
         assert!(!full.contains(TRUNCATION_NOTICE));
         assert!(estimate_tokens(&full) <= 25);
+    }
+
+    #[test]
+    fn compact_markdown_treats_info_separators_as_space_like_python() {
+        assert_eq!(compact_markdown("x\u{1c}  y"), "x\u{1c}  y\n");
+        assert_eq!(compact_markdown("x  y"), "x y\n");
+    }
+
+    #[test]
+    fn py_trim_matches_python_strip_for_info_separators() {
+        assert_eq!("b\u{1f}\u{1c} \n".py_trim_end(), "b");
+        assert_eq!("\u{1d}\u{a0}x\u{3000}".py_trim(), "x");
+    }
+
+    #[test]
+    fn build_llms_full_txt_word_cut_uses_char_index_like_python() {
+        let entry = |content: String| DocEntry {
+            source: "a.md".to_string(),
+            output: String::new(),
+            kind: "text".to_string(),
+            content,
+        };
+        let entries = vec![
+            entry("x".repeat(40)),
+            entry(format!("{} {}", "a".repeat(30), "🚀".repeat(100))),
+        ];
+        // Matches Python build_llms_full_txt on the same input: cut at the space.
+        let expected = format!(
+            "{}\n\n---\n\n{}{TRUNCATION_NOTICE}",
+            "x".repeat(40),
+            "a".repeat(30)
+        );
+        assert_eq!(build_llms_full_txt(&entries, Some(35)), expected);
     }
 }

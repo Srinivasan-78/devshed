@@ -40,3 +40,5 @@ ci-cost optimize . --apply
   with:
     format: markdown
 ```
+
+The action uses `actions/setup-python@v7`, which runs on Node 24. GitHub-hosted runners are fine; self-hosted runners need a runner version that supports `node24` actions.

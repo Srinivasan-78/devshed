@@ -38,6 +38,8 @@ const WINDOWS_SIGNALS: &[&str] = &[
     "pwsh",
     ".ps1",
     "choco ",
+    "choco.exe",
+    "ghaction-chocolatey",
     "winget",
     "msbuild",
     "msvc",
@@ -1763,6 +1765,37 @@ jobs:
                 .iter()
                 .any(|f| f.rule_id == RuleId::ExpensiveRunnerOs),
             "expected 'chocolate' not to match 'choco ' signal"
+        );
+    }
+
+    #[test]
+    fn windows_signals_match_choco_exe_and_chocolatey_action() {
+        let yaml = r#"
+name: WinChoco
+on:
+  push:
+    paths-ignore: ['**.md']
+concurrency:
+  group: g
+  cancel-in-progress: true
+jobs:
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - run: choco.exe install foo
+  action:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: crazy-max/ghaction-chocolatey@v3
+"#;
+        let findings = analyze_workflow_str(yaml, ".github/workflows/win.yml");
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.rule_id == RuleId::ExpensiveRunnerOs),
+            "expected choco.exe / ghaction-chocolatey to justify the Windows runner"
         );
     }
 }

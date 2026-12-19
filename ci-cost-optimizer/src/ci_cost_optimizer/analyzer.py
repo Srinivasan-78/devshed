@@ -41,7 +41,7 @@ STALE_ACTION_MIN_MAJOR: dict[str, int] = {
 MUTABLE_BRANCH_REFS = frozenset({"main", "master", "head", "latest", "dev", "develop"})
 
 MACOS_SIGNALS = ("xcode", "xcodebuild", "xcrun", "pod ", "cocoapods", "brew ", "codesign", "notarytool", "macos", "darwin", ".dmg", ".app")
-WINDOWS_SIGNALS = ("powershell", "pwsh", ".ps1", "choco ", "winget", "msbuild", "msvc", "vswhere", "wix", "candle.exe", "light.exe", ".msi", "windows")
+WINDOWS_SIGNALS = ("powershell", "pwsh", ".ps1", "choco ", "choco.exe", "ghaction-chocolatey", "winget", "msbuild", "msvc", "vswhere", "wix", "candle.exe", "light.exe", ".msi", "windows")
 NON_MATRIX_JOB_KEYWORDS = (
     "lint",
     "typecheck",

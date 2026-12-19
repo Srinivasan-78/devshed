@@ -58,7 +58,9 @@ function openTextInputDialog({ title, label, placeholder = '', defaultValue = ''
   const field = $('inputDialogField');
   const cancelBtn = $('inputDialogCancel');
   if (!dlg || !form || !field || typeof dlg.showModal !== 'function') {
-    return Promise.resolve(null);
+    // No <dialog> support: fall back to the native blocking prompt.
+    const val = window.prompt(label || title || 'Value', defaultValue);
+    return Promise.resolve(val === null || (!allowEmpty && !val.trim()) ? null : val);
   }
   const prevFocus = document.activeElement;
   titleEl.textContent = title || 'Enter value';
@@ -341,6 +343,7 @@ async function enterWorkspace(){
       ? `Backend: ${currentUrl} — click a thumbnail, then click existing text to edit.`
       : 'Edit Text needs a local/self-hosted FastAPI backend (browser-pdf-tools/main.py).';
     const cfgBtn = document.createElement('button');
+    cfgBtn.id = 'backendCfgBtn';
     cfgBtn.className = 'btn secondary small';
     cfgBtn.type = 'button';
     cfgBtn.textContent = currentUrl ? 'Change Backend URL' : 'Set Backend URL';
@@ -374,7 +377,13 @@ async function enterWorkspace(){
           localStorage.removeItem(BACKEND_STORAGE_KEY);
         } catch (e) {}
       }
-      enterWorkspace();
+      try {
+        await enterWorkspace();
+      } finally {
+        // The rebuild removed the old button; return focus to its replacement (even if thumbnails failed).
+        const newCfgBtn = $('backendCfgBtn');
+        if (newCfgBtn) newCfgBtn.focus({ preventScroll: true });
+      }
     };
     toolbar.append(hint, cfgBtn);
   }

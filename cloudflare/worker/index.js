@@ -104,49 +104,46 @@ function isBlockedIpv4(host) {
   return false;
 }
 
-function isBlockedMappedIpv4(mapped) {
-  if (isBlockedIpv4(mapped)) return true;
-  // URL() normalizes IPv4-mapped IPv6 like [::ffff:127.0.0.1] to ::ffff:7f00:1
-  const hexPair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(mapped);
-  if (!hexPair) return false;
-  const hi = parseInt(hexPair[1], 16);
-  const lo = parseInt(hexPair[2], 16);
-  const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-  return isBlockedIpv4(ipv4);
+// Expand a URL()-normalized IPv6 literal (always hex, no dotted tail) to 8 hextets.
+function ipv6Hextets(host) {
+  const [head, tail] = host.split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const fill = tail === undefined ? [] : Array(8 - h.length - t.length).fill("0");
+  return [...h, ...fill, ...t].map((x) => parseInt(x, 16));
 }
+
+function isBlockedIpv6(host) {
+  const [a, b] = ipv6Hextets(host);
+  // Allow only global unicast 2000::/3; this drops loopback, mapped/translated/
+  // compatible IPv4, NAT64, link/site/unique-local and multicast in one rule.
+  if (a < 0x2000 || a > 0x3fff) return true;
+  if (a === 0x2001 && b <= 0x01ff) return true; // 2001::/23: Teredo, ORCHID, benchmarking
+  if (a === 0x2001 && b === 0x0db8) return true; // documentation
+  if (a === 0x2002) return true; // 6to4 embeds an arbitrary IPv4
+  if (a === 0x3fff && b <= 0x0fff) return true; // 3fff::/20 documentation
+  return false;
+}
+
+// Wildcard DNS services that resolve any name to an embedded (often private) IP.
+const REBINDING_SUFFIXES = ["nip.io", "sslip.io", "xip.io", "localtest.me", "lvh.me", "localh.st", "traefik.me"];
 
 function isBlockedHostname(rawHost) {
   const host = rawHost.toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
   if (!host) return true;
+  // Text-only policy: DNS rebinding can't be fully stopped without resolution (Workers
+  // can't resolve), but Cloudflare's edge can't reach private networks anyway.
   if (
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
-    host.endsWith(".internal")
+    host.endsWith(".internal") ||
+    REBINDING_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`))
   ) {
     return true;
   }
-  if (
-    host === "::1" ||
-    host === "::" ||
-    /^fe[89ab][0-9a-f]:/.test(host) ||
-    /^f[cd][0-9a-f]{2}:/.test(host) ||
-    /^ff[0-9a-f]{2}:/.test(host) ||
-    host.startsWith("64:ff9b:") ||
-    host.startsWith("100::") ||
-    host.startsWith("2001:db8:")
-  ) {
-    return true;
-  }
-  if (host.startsWith("::ffff:")) {
-    const mapped = host.slice("::ffff:".length);
-    if (isBlockedMappedIpv4(mapped)) return true;
-  } else if (host.startsWith("::")) {
-    const rest = host.slice(2);
-    // IPv4-compatible IPv6 (e.g. [::127.0.0.1] normalized by URL() to ::7f00:1)
-    if (isBlockedMappedIpv4(rest) || /^[0-9a-f]{1,4}$/i.test(rest)) {
-      return true;
-    }
+  if (host.includes(":")) {
+    return isBlockedIpv6(host);
   }
   // Block integer / hex IPv4 literals (e.g. 2130706433 or 0x7f000001)
   if (/^(0x[0-9a-f]+|\d+)$/i.test(host)) {
@@ -173,6 +170,9 @@ export function validateExternalUrl(rawUrl) {
   }
   if (parsed.username || parsed.password) {
     return { ok: false, error: "URLs with embedded credentials are blocked" };
+  }
+  if (parsed.port) { // URL() already strips the default :443
+    return { ok: false, error: "Only the default https port is allowed" };
   }
   if (isBlockedHostname(parsed.hostname)) {
     return { ok: false, error: "Target host is blocked by SSRF policy" };
@@ -272,7 +272,9 @@ async function handleFetchUrl(urlParam) {
   }
 
   const contentType = sanitizeProxyContentType(upstream.headers.get("content-type"));
-  return new Response(bodyResult.text, {
+  // Response() throws if a null-body status is given a body.
+  const nullBody = [204, 205].includes(upstream.status);
+  return new Response(nullBody ? null : bodyResult.text, {
     status: upstream.status,
     headers: {
       "Content-Type": contentType,

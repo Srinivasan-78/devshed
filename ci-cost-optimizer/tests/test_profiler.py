@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from ci_cost_optimizer import profiler
-from ci_cost_optimizer.profiler import fetch_github_runs, profile_from_runs_data
+from ci_cost_optimizer.profiler import fetch_github_runs, profile_from_runs_data, validate_repo_slug
 
 
 def test_profile_from_runs_data_computes_spend_and_cancelled_waste() -> None:
@@ -89,8 +89,23 @@ def test_fetch_github_runs_stops_early_when_first_page_incomplete(monkeypatch: A
 
 @pytest.mark.parametrize(
     "bad_repo",
-    ["", "noslash", "a/b/c", "../etc/passwd", "owner/repo?foo=1", "owner/.."],
+    [
+        "",
+        "noslash",
+        "a/b/c",
+        "../etc/passwd",
+        "owner/repo?foo=1",
+        "owner/..",
+        "owner/repo\n",
+        "owner/.",
+        "./.",
+        "../repo",
+    ],
 )
 def test_fetch_github_runs_rejects_invalid_repo_slug(bad_repo):
     with pytest.raises(ValueError, match="invalid repository slug"):
         fetch_github_runs(bad_repo)
+
+
+def test_validate_repo_slug_accepts_dotted_names():
+    assert validate_repo_slug("my.org/repo..v2") == "my.org/repo..v2"

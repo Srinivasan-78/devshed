@@ -17,7 +17,7 @@ install -d -o "$MC_USER" -g "$MC_USER" -m 750 "$MC_BACKUP_DIR"
 level="$(grep -m1 '^level-name=' "$MC_ROOT/server.properties" 2>/dev/null | cut -d= -f2- | tr -d '\r' || true)"
 level="${level:-world}"
 case "$level" in
-  ""|.|..|*/*|*..*) die "invalid level-name '$level' in $MC_ROOT/server.properties" ;;
+  -*|.|..|*/*|*..*) die "invalid level-name '$level' in $MC_ROOT/server.properties" ;;
 esac
 
 worlds=()
@@ -62,10 +62,10 @@ tmp_archive="$(mktemp "$MC_BACKUP_DIR/.world-$stamp.tar.gz.XXXXXX")"
 tar_excludes=(--exclude='*/logs' --exclude='*/crash-reports' --exclude='logs' --exclude='crash-reports')
 if command -v pigz >/dev/null 2>&1; then
   log "Archiving world data to $archive (parallel pigz compression)"
-  tar "${tar_excludes[@]}" -I pigz -cf "$tmp_archive" -C "$MC_ROOT" "${worlds[@]}"
+  tar "${tar_excludes[@]}" -I pigz -cf "$tmp_archive" -C "$MC_ROOT" -- "${worlds[@]}"
 else
   log "Archiving world data to $archive (gzip compression)"
-  tar "${tar_excludes[@]}" -czf "$tmp_archive" -C "$MC_ROOT" "${worlds[@]}"
+  tar "${tar_excludes[@]}" -czf "$tmp_archive" -C "$MC_ROOT" -- "${worlds[@]}"
 fi
 log "Verifying archive integrity"
 tar -tzf "$tmp_archive" >/dev/null

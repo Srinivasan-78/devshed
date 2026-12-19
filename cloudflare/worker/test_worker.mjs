@@ -47,6 +47,21 @@ test("SSRF policy blocks private, loopback, metadata, non-https, and local hosts
     "https://[febf::1]/",
     "https://[ff02::1]/",
     "https://[64:ff9b:1::127.0.0.1]/",
+    "https://[::ffff:0:7f00:1]/",
+    "https://[2002:7f00:1::]/",
+    "https://[fec0::1]/",
+    "https://[2001:10::1]/",
+    "https://[2001::1]/",
+    "https://[2001:db8::1]/",
+    "https://[::]/",
+    "https://127.0.0.1.nip.io/",
+    "https://10-0-0-1.sslip.io/",
+    "https://app.localtest.me/",
+    "https://lvh.me/",
+    "https://app.traefik.me/",
+    "https://foo.localhost/",
+    "https://example.com:8443/",
+    "https://example.com:22/",
   ];
 
   for (const url of blocked) {
@@ -58,6 +73,9 @@ test("SSRF policy blocks private, loopback, metadata, non-https, and local hosts
     "https://example.com/docs/readme.md",
     "https://fdic.gov/resources/",
     "https://fc2.com/",
+    "https://example.com:443/",
+    "https://[2606:4700:4700::1111]/",
+    "https://nip.io.example.com/",
   ]) {
     const allowed = validateExternalUrl(url);
     assert.equal(allowed.ok, true, `Expected ${url} to be allowed`);
@@ -195,6 +213,24 @@ test("GET /devshed/api/fetch-url neutralizes active Content-Types and sets sandb
     assert.equal(jsonRes.headers.get("content-type"), "application/json; charset=utf-8");
     assert.equal(jsonRes.headers.get("x-content-type-options"), "nosniff");
     assert.equal(jsonRes.headers.get("content-security-policy"), "default-src 'none'; sandbox");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("GET /devshed/api/fetch-url passes through null-body statuses without throwing", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const status of [204, 205]) {
+      globalThis.fetch = async () => new Response(null, { status });
+      const req = new Request(
+        `https://srinidevops.com/devshed/api/fetch-url?url=${encodeURIComponent("https://example.com/empty")}`
+      );
+      const res = await worker.fetch(req);
+      assert.equal(res.status, status);
+      assert.equal(res.headers.get("content-security-policy"), "default-src 'none'; sandbox");
+      assert.equal(await res.text(), "");
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }

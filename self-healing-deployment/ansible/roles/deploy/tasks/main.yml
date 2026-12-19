@@ -106,7 +106,7 @@
 - name: Wait for container to accept connections
   ansible.builtin.wait_for:
     port: "{{ host_port_active }}"
-    host: localhost
+    host: 127.0.0.1
     delay: 1
     timeout: 15
   register: wait_new

@@ -103,12 +103,12 @@ def profile_from_runs_data(
     )
 
 
-_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
 def validate_repo_slug(repo: str) -> str:
     """Ensure `repo` is a strict `owner/repo` slug with no path traversal."""
-    if not _REPO_RE.match(repo or "") or ".." in repo:
+    if not _REPO_RE.fullmatch(repo or "") or any(p in (".", "..") for p in repo.split("/")):
         raise ValueError(f"invalid repository slug {repo!r}; expected owner/repo")
     return repo
 

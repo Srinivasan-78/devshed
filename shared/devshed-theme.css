@@ -504,7 +504,7 @@ dialog::backdrop {
 .cmd-search {
   flex: 1;
   min-width: 0;
-  min-height: 2.4rem;
+  min-height: 2.75rem;
   padding: 0.35rem 0.5rem;
   border: 0;
   border-radius: var(--ds-radius-sm);
@@ -525,7 +525,8 @@ dialog::backdrop {
 
 .cmd-close {
   flex-shrink: 0;
-  min-height: 2rem;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
   padding: 0 0.6rem;
   border: 1px solid var(--c-rule-strong);
   border-radius: 6px;

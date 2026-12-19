@@ -64,6 +64,8 @@ jobs:
           node --check cloudflare/worker/index.js
       - name: Run Cloudflare Worker tests
         run: node --test cloudflare/worker/test_worker.mjs
+      - name: Run frontend static tests
+        run: node --test tests/test_frontend_e2e.mjs
       - name: ShellCheck scripts
         run: |
           shellcheck -S warning \
