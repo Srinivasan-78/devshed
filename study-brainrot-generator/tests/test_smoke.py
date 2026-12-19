@@ -164,8 +164,11 @@ def test_call_gemini_retries_server_error_and_succeeds(monkeypatch):
         SimpleNamespace(text='```{"chunks": []}```'),
     ]
 
+    seen = []
+
     class FakeModels:
-        def generate_content(self, **_kwargs):
+        def generate_content(self, **kwargs):
+            seen.append(kwargs)
             item = calls.pop(0)
             if isinstance(item, Exception):
                 raise item
@@ -179,6 +182,7 @@ def test_call_gemini_retries_server_error_and_succeeds(monkeypatch):
 
     monkeypatch.setattr(genai_pkg, "Client", FakeClient)
     assert script_gen.call_gemini("prompt", "key") == '{"chunks": []}'
+    assert seen[-1]["config"].max_output_tokens == script_gen.MAX_OUTPUT_TOKENS
 
 
 def test_call_deepseek_handles_none_and_retries_transient_errors(monkeypatch):
@@ -191,8 +195,11 @@ def test_call_deepseek_handles_none_and_retries_transient_errors(monkeypatch):
 
     calls = [APITimeoutError(request=req), ok_resp]
 
+    seen = []
+
     class FakeCompletions:
-        def create(self, **_kwargs):
+        def create(self, **kwargs):
+            seen.append(kwargs)
             item = calls.pop(0)
             if isinstance(item, Exception):
                 raise item
@@ -206,6 +213,7 @@ def test_call_deepseek_handles_none_and_retries_transient_errors(monkeypatch):
 
     monkeypatch.setattr(openai_pkg, "OpenAI", FakeOpenAI)
     assert script_gen.call_deepseek("prompt", "key") == '{"ok": true}'
+    assert seen[-1]["max_tokens"] == script_gen.MAX_OUTPUT_TOKENS
 
     # None content should not crash strip_fences and should raise RuntimeError after retries
     calls[:] = [empty_resp, empty_resp]
@@ -446,3 +454,26 @@ def test_assemble_env_float_rejects_non_finite(monkeypatch, raw):
     assemble = importlib.import_module("assemble")
     monkeypatch.setenv("MAX_VIDEO_SECONDS", raw)
     assert assemble._env_float("MAX_VIDEO_SECONDS", 55.0) == 55.0
+
+
+def test_requirements_lock_satisfies_requirements_txt():
+    """Dependabot bumps requirements.txt only; fail CI until requirements.lock is regenerated."""
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    root = pathlib.Path(__file__).resolve().parent.parent
+    locked = {}
+    for line in (root / "requirements.lock").read_text(encoding="utf-8").splitlines():
+        if "==" in line and not line.lstrip().startswith("#"):
+            name, version = line.split("==", 1)
+            locked[canonicalize_name(name.strip())] = version.split()[0].rstrip("\\").strip()
+    for line in (root / "requirements.txt").read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        req = Requirement(line)
+        name = canonicalize_name(req.name)
+        assert name in locked, f"{req.name} missing from requirements.lock; regenerate it"
+        assert req.specifier.contains(locked[name], prereleases=True), (
+            f"requirements.lock pins {req.name}=={locked[name]}, outside {req.specifier}; regenerate it"
+        )

@@ -1,20 +1,47 @@
 ---
-- name: Build image for target version
+# Remote hosts have no build context: they pull the image CI pushed to the
+# registry. A local build is only possible when the control node is the target.
+- name: Require a registry image for remote hosts
+  ansible.builtin.assert:
+    that: image_ref | length > 0 or ansible_connection | default('ssh') == 'local'
+    fail_msg: >-
+      {{ inventory_hostname }} is a remote host: pass -e image_ref=<registry/image:tag>
+      (CI pushes one to GHCR). Local builds only work with ansible_connection=local.
+
+- name: Set the image this run deploys
+  ansible.builtin.set_fact:
+    deploy_image: "{{ image_ref if image_ref | length > 0 else image_name ~ ':' ~ target_version }}"
+
+- name: Log in to the registry (private images only)
   ansible.builtin.command:
-    argv: [docker, build, -t, "{{ image_name }}:{{ target_version }}", "{{ playbook_dir }}/../app"]
+    argv: [docker, login, "{{ image_ref.split('/')[0] }}", -u, "{{ registry_username }}", --password-stdin]
+    stdin: "{{ registry_password }}"
+  register: registry_login
+  when:
+    - image_ref | length > 0
+    - registry_username | length > 0
+    - registry_password | length > 0
+  no_log: true
+  failed_when: false
+  changed_when: false
+
+# Same register for both paths, so the rest of the play only checks one rc.
+- name: Pull (or, on localhost without image_ref, build) the target image
+  ansible.builtin.command:
+    argv: >-
+      {{ [ 'docker', 'pull', image_ref ] if image_ref | length > 0
+         else [ 'docker', 'build', '-t', deploy_image, playbook_dir ~ '/../app' ] }}
   register: build_result
   failed_when: false
   changed_when: build_result.rc == 0
 
-# Only touch existing containers once we know we have an image to deploy.
-# A failed build must leave the currently-serving version completely alone.
-- name: Remove stale "previous" slot left over from an earlier rollback
+# Do not leave the (short-lived) CI token in the host's docker config.
+- name: Log out of the registry
   ansible.builtin.command:
-    argv: [docker, rm, -f, "{{ app_name }}-previous"]
-  register: rm_stale_previous
-  when: build_result.rc == 0
+    argv: [docker, logout, "{{ image_ref.split('/')[0] }}"]
+  when: registry_login is not skipped
   failed_when: false
-  changed_when: rm_stale_previous.rc == 0
+  changed_when: false
 
 - name: Look up the currently active container
   ansible.builtin.command:
@@ -22,6 +49,20 @@
   register: active_container
   failed_when: false
   changed_when: false
+
+# Only touch existing containers once we know we have an image to deploy.
+# A failed build must leave the currently-serving version completely alone.
+# With no -active (a run killed between demote and start), -previous is the
+# last-known-good version and must survive.
+- name: Remove stale "previous" slot left over from an earlier rollback
+  ansible.builtin.command:
+    argv: [docker, rm, -f, "{{ app_name }}-previous"]
+  register: rm_stale_previous
+  when:
+    - build_result.rc == 0
+    - active_container.stdout | trim | length > 0
+  failed_when: false
+  changed_when: rm_stale_previous.rc == 0
 
 # The active container holds host_port_active. It must be stopped (not removed)
 # before the new version can bind the same port, and kept on disk so a rollback
@@ -43,7 +84,8 @@
       register: rename_active
       changed_when: rename_active.rc == 0
   rescue:
-    # Nothing new was started yet: bring the old version back, record it, abort.
+    # Nothing new was started yet: bring the old version back, then let the
+    # playbook's failure path log, alert and fail like any other failure.
     - name: Restart the old active container
       ansible.builtin.command:
         argv: [docker, start, "{{ app_name }}-active"]
@@ -56,26 +98,12 @@
         msg: "Failed to restart {{ app_name }}-active after demote error: {{ restart_old_active.stderr | default('unknown error') }}"
       when: restart_old_active.rc | default(1) != 0
 
-    - name: Append failure event to deployment log
-      ansible.builtin.command:
-        argv:
-          - python3
-          - "{{ playbook_dir }}/../scripts/log_event.py"
-          - --status
-          - failed
-          - --version
-          - "{{ target_version }}"
-          - --log-path
-          - "{{ deployment_log_path }}"
-          - --reason
-          - "{{ 'demote_failed' if (restart_old_active.rc | default(1) == 0) else 'demote_failed; old_container_restart_failed' }}"
-      changed_when: false
-
-    - name: Abort deployment
-      ansible.builtin.fail:
-        msg: >-
-          Could not demote {{ app_name }}-active to -previous; {{ target_version }} was not deployed.
-          {{ 'Old active container restarted.' if (restart_old_active.rc | default(1) == 0) else 'WARNING: old active container failed to restart!' }}
+    - name: Record the demote failure
+      ansible.builtin.set_fact:
+        demote_failed: true
+        demote_failure_reason: >-
+          {{ 'demote_failed' if (restart_old_active.rc | default(1) == 0)
+             else 'demote_failed; old_container_restart_failed' }}
 
 - name: Start new version on active port
   ansible.builtin.command:
@@ -97,9 +125,11 @@
       - "APP_VERSION={{ target_version }}"
       - -e
       - "FORCE_FAIL={{ force_fail }}"
-      - "{{ image_name }}:{{ target_version }}"
+      - "{{ deploy_image }}"
   register: start_new
-  when: build_result.rc == 0
+  when:
+    - build_result.rc == 0
+    - not (demote_failed | default(false) | bool)
   failed_when: false
   changed_when: start_new.rc == 0
 
@@ -119,7 +149,7 @@
       {{ (build_result.rc == 0)
          and (start_new.rc | default(1) == 0)
          and (wait_new.failed | default(true) == false) }}
-    # False when the build failed: nothing was stopped, renamed or started, so
-    # the previously-running version is still serving and rollback must not
-    # tear it down.
-    deploy_touched_containers: "{{ build_result.rc == 0 }}"
+    # False when the build or the demote failed: nothing new was started and
+    # the previous version is (back) on -active, so rollback must not tear it
+    # down.
+    deploy_touched_containers: "{{ build_result.rc == 0 and not (demote_failed | default(false) | bool) }}"

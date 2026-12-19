@@ -28,6 +28,7 @@ updates:
   - package-ecosystem: "pip"
     directories:
       - "/browser-pdf-tools"
+      - "/ci-cost-optimizer"
       - "/doc2md-action"
       - "/multicloud-free-tier/api"
       - "/self-healing-deployment/app"
@@ -37,6 +38,16 @@ updates:
     open-pull-requests-limit: 10
     groups:
       pip-dependencies:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    groups:
+      cargo-dependencies:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 

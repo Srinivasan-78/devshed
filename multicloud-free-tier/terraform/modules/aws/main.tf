@@ -155,6 +155,10 @@ output "public_ip" {
   value = aws_instance.demo.public_ip
 }
 
+output "ssh_enabled" {
+  value = var.ssh_cidr != null
+}
+
 output "status" {
   value = aws_instance.demo.instance_state
 }

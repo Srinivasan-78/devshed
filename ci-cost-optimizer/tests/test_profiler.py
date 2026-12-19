@@ -109,3 +109,39 @@ def test_fetch_github_runs_rejects_invalid_repo_slug(bad_repo):
 
 def test_validate_repo_slug_accepts_dotted_names():
     assert validate_repo_slug("my.org/repo..v2") == "my.org/repo..v2"
+
+
+def test_profile_prices_runs_by_local_workflow_runs_on(tmp_path) -> None:
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "mac.yml").write_text(
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n  b:\n    runs-on: macos-14\n", encoding="utf-8"
+    )
+    families = profiler.workflow_runner_families(tmp_path)
+    assert families == {".github/workflows/mac.yml": "macos"}
+
+    run = {
+        "name": "Mac",
+        "path": ".github/workflows/mac.yml@refs/heads/main",
+        "conclusion": "success",
+        "run_started_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:10:00Z",
+    }
+    summary = profile_from_runs_data([run], repo="acme/app", workflow_families=families)
+    assert summary.workflows[0].minutes_by_os == {"macos": 10.0}
+    assert summary.total_estimated_usd == 0.8
+
+
+def test_fetch_github_runs_warns_when_truncated(monkeypatch: Any, capsys) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setattr(
+        profiler,
+        "_fetch_runs_page",
+        lambda repo, since, page, token, opener=None: {
+            "total_count": 500,
+            "workflow_runs": [{"id": page * 1000 + i} for i in range(100)],
+        },
+    )
+    runs = fetch_github_runs("acme/app", max_pages=2)
+    assert len(runs) == 200
+    assert "truncated to 200 of 500" in capsys.readouterr().err

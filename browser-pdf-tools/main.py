@@ -15,17 +15,29 @@ Run:
     uvicorn main:app --host 0.0.0.0 --port 8000
 """
 
-import io
 import json
 import math
+import multiprocessing
 import os
-import re
+import threading
 from typing import Annotated
 
-import pymupdf
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response
+
+from pdf_work import (  # noqa: F401 - re-exported for callers and tests
+    FALLBACK_FONTS,
+    MAX_PAGE_CONTENT_BYTES,
+    MAX_PAGES,
+    MAX_SPANS,
+    _pdf_child,
+    apply_edits_pdf,
+    check_page_content,
+    inspect_pdf,
+    open_pdf,
+    pick_fallback_font,
+)
 
 app = FastAPI(title="PDF Tools backend")
 
@@ -37,7 +49,17 @@ MAX_NEW_TEXT_CHARS = 1000
 _env_origins = os.getenv("ALLOWED_ORIGINS")
 _raw_origins = _env_origins if _env_origins is not None else "http://localhost:8000,http://127.0.0.1:8000"
 ALLOWED_ORIGINS = [o.strip() for o in _raw_origins.split(",") if o.strip()]
-SUBSET_PREFIX = re.compile(r"^[A-Z]{6}\+")
+# A small PDF can hold millions of content operators, so PyMuPDF work runs in a child
+# process that is killed at the deadline (a thread cannot be stopped), behind caps that
+# reject the obvious bombs before any parsing.
+PDF_WORK_TIMEOUT_S = float(os.getenv("PDF_WORK_TIMEOUT_S", "20"))
+MAX_CONCURRENT_PDF_JOBS = int(os.getenv("MAX_CONCURRENT_PDF_JOBS", "2"))
+_pdf_jobs = threading.BoundedSemaphore(MAX_CONCURRENT_PDF_JOBS)
+# forkserver (Linux) is cheap and fork-safe under uvicorn's threads; spawn elsewhere.
+_mp = multiprocessing.get_context("forkserver" if "forkserver" in multiprocessing.get_all_start_methods() else "spawn")
+# Browsers cannot send a custom header cross-origin without a CORS preflight, so requiring
+# one stops other sites from firing "simple" form POSTs at a local backend.
+CLIENT_HEADER_VALUE = "devshed-pdf"
 
 
 # Registered before CORS so CORS wraps it and the browser can read the 413.
@@ -93,40 +115,13 @@ app.add_middleware(
     # Local development pages (any port) work without explicit ALLOWED_ORIGINS configuration.
     allow_origin_regex=None if _env_origins is not None else r"http://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "X-Requested-With"],
 )
 
 
-FALLBACK_FONTS = {
-    # (bold, italic, serif, mono)
-    (False, False, False, False): "Helvetica",
-    (True, False, False, False): "Helvetica-Bold",
-    (False, True, False, False): "Helvetica-Oblique",
-    (True, True, False, False): "Helvetica-BoldOblique",
-    (False, False, True, False): "Times-Roman",
-    (True, False, True, False): "Times-Bold",
-    (False, True, True, False): "Times-Italic",
-    (True, True, True, False): "Times-BoldItalic",
-    (False, False, False, True): "Courier",
-    (True, False, False, True): "Courier-Bold",
-    (False, True, False, True): "Courier-Oblique",
-    (True, True, False, True): "Courier-BoldOblique",
-    (False, False, True, True): "Courier",
-    (True, False, True, True): "Courier-Bold",
-    (False, True, True, True): "Courier-Oblique",
-    (True, True, True, True): "Courier-BoldOblique",
-}
-
-
-def pick_fallback_font(flags: int) -> str:
-    """Metric-matched PDF standard font, used only when the original font
-    can't be extracted/embedded. Bits per PyMuPDF span['flags']:
-    0 superscript, 1 italic, 2 serifed, 3 monospaced, 4 bold."""
-    bold = bool(flags & (1 << 4))
-    italic = bool(flags & (1 << 1))
-    serif = bool(flags & (1 << 2))
-    mono = bool(flags & (1 << 3))
-    return FALLBACK_FONTS.get((bold, italic, serif, mono), "Helvetica")
+def require_client_header(x_requested_with: Annotated[str | None, Header()] = None):
+    if x_requested_with != CLIENT_HEADER_VALUE:
+        raise HTTPException(status_code=403, detail=f"missing X-Requested-With: {CLIENT_HEADER_VALUE} header")
 
 
 def read_upload_bounded(file: UploadFile) -> bytes:
@@ -148,14 +143,34 @@ def read_upload_bounded(file: UploadFile) -> bytes:
     return b"".join(chunks)
 
 
-def open_pdf(data: bytes):
-    """Open an upload, or answer 400 saying why."""
-    if not data:
-        raise HTTPException(status_code=400, detail="no file content received")
+def run_pdf_job(fn, *args):
+    """Run fn(*args) in a child process, killed after PDF_WORK_TIMEOUT_S."""
+    if not _pdf_jobs.acquire(timeout=PDF_WORK_TIMEOUT_S):
+        raise HTTPException(status_code=503, detail="server is busy with other PDFs; try again shortly")
     try:
-        return pymupdf.open(stream=data, filetype="pdf")
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="could not open this file as a PDF") from exc
+        parent, child = _mp.Pipe(duplex=False)
+        proc = _mp.Process(target=_pdf_child, args=(child, fn, args), daemon=True)
+        proc.start()
+        child.close()
+        try:
+            if not parent.poll(PDF_WORK_TIMEOUT_S):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"PDF is too complex: processing exceeded {PDF_WORK_TIMEOUT_S:g} s",
+                )
+            msg = parent.recv()
+        except EOFError as exc:
+            raise HTTPException(status_code=500, detail="PDF processing crashed") from exc
+        finally:
+            parent.close()
+            if proc.is_alive():
+                proc.kill()
+            proc.join()
+    finally:
+        _pdf_jobs.release()
+    if msg[0] == "error":
+        raise HTTPException(status_code=msg[1], detail=msg[2])
+    return msg[1]
 
 
 def parse_edits(edits: str):
@@ -214,146 +229,18 @@ def health():
     return {"status": "ok"}
 
 
-@app.post("/api/inspect")
+@app.post("/api/inspect", dependencies=[Depends(require_client_header)])
 def inspect(file: Annotated[UploadFile, File()], page: Annotated[int, Form()]):
-    data = read_upload_bounded(file)
-    doc = open_pdf(data)
-    try:
-        if not 0 <= page < doc.page_count:
-            raise HTTPException(
-                status_code=400,
-                detail=f"page {page} out of range: this document has {doc.page_count} pages",
-            )
-        pg = doc[page]
-        if pg.rotation:
-            # Span bboxes are in unrotated coordinates; the browser overlay assumes they are not.
-            raise HTTPException(status_code=400, detail="Edit Text does not support rotated pages yet")
-        rect = pg.rect
-        raw = pg.get_text("dict")
-
-        spans = []
-        sid = 0
-        for block in raw.get("blocks", []):
-            if block.get("type") != 0:  # 0 = text block
-                continue
-            for line in block.get("lines", []):
-                for span in line.get("spans", []):
-                    text = span.get("text", "")
-                    if not text.strip():
-                        continue
-                    color_int = span.get("color", 0)
-                    r = (color_int >> 16) & 255
-                    g = (color_int >> 8) & 255
-                    b = color_int & 255
-                    spans.append({
-                        "id": sid,
-                        "bbox": list(span["bbox"]),
-                        "text": text,
-                        "font": span.get("font", ""),
-                        "size": span.get("size", 12),
-                        "flags": span.get("flags", 0),
-                        "color": [r, g, b],
-                    })
-                    sid += 1
-
-        return {"width": rect.width, "height": rect.height, "spans": spans}
-    finally:
-        doc.close()
+    return run_pdf_job(inspect_pdf, read_upload_bounded(file), page)
 
 
-@app.post("/api/apply-edits")
+@app.post("/api/apply-edits", dependencies=[Depends(require_client_header)])
 def apply_edits(file: Annotated[UploadFile, File()], edits: Annotated[str, Form()]):
     data = read_upload_bounded(file)
     edit_list = parse_edits(edits)
-    doc = open_pdf(data)
-    try:
-        by_page = {}
-        for e in edit_list:
-            page_num = e["page"]
-            if not 0 <= page_num < doc.page_count:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"edit targets page {page_num}, but this document has {doc.page_count} pages",
-                )
-            by_page.setdefault(page_num, []).append(e)
-
-        for page_num, page_edits in by_page.items():
-            pg = doc[page_num]
-            if pg.rotation:
-                raise HTTPException(status_code=400, detail="Edit Text does not support rotated pages yet")
-
-            font_cache = {}
-            # basefont -> [xref, ...]; span["font"] omits the "ABCDEF+" subset tag that basefont carries
-            page_fonts: dict[str, list[int]] = {}
-            for f in pg.get_fonts(full=False):
-                page_fonts.setdefault(SUBSET_PREFIX.sub("", f[3]), []).append(f[0])
-
-            for e in page_edits:
-                rect = pymupdf.Rect(e["bbox"])
-                rect.x0 -= 1
-                rect.x1 += 1
-                rect.y0 -= 1
-                rect.y1 += 2
-                pg.add_redact_annot(rect, fill=(1, 1, 1))
-            pg.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
-
-            for e in page_edits:
-                basefont = e.get("font", "")
-                cached = font_cache.get(basefont)
-
-                if not cached and basefont in page_fonts:
-                    for xref in page_fonts[basefont]:
-                        try:
-                            extracted = doc.extract_font(xref)
-                            fontbuffer = extracted[3]
-                            if fontbuffer:
-                                font_obj = pymupdf.Font(fontbuffer=fontbuffer)
-                                entry = [f"F_{xref}", font_obj, fontbuffer]
-                                cached = entry
-                                if all(font_obj.has_glyph(ord(c)) for c in e["newText"]):
-                                    font_cache[basefont] = entry
-                                    break
-                        except Exception:  # noqa: BLE001
-                            continue
-
-                # A subset font may lack glyphs for the new text; reuse it only if it has them all.
-                fontname = None
-                if cached and all(cached[1].has_glyph(ord(c)) for c in e["newText"]):
-                    try:
-                        if cached[2] is not None:
-                            pg.insert_font(fontname=cached[0], fontbuffer=cached[2])
-                            cached[2] = None  # inserted once per page
-                        fontname = cached[0]
-                    except Exception:  # noqa: BLE001
-                        fontname = None
-
-                if not fontname:
-                    fontname = pick_fallback_font(e.get("flags", 0))
-
-                color = tuple(c / 255 for c in e.get("color", [0, 0, 0]))
-                x0, _y0, _x1, y1 = e["bbox"]
-                size = e.get("size", 12)
-                baseline_y = y1 - size * 0.2
-
-                try:
-                    pg.insert_text((x0, baseline_y), e["newText"], fontsize=size, fontname=fontname, color=color)
-                except Exception:  # noqa: BLE001
-                    fallback = pick_fallback_font(e.get("flags", 0))
-                    try:
-                        pg.insert_text((x0, baseline_y), e["newText"], fontsize=size, fontname=fallback, color=color)
-                    except Exception as exc:
-                        raise HTTPException(
-                            status_code=400,
-                            detail=f"could not render replacement text on page {page_num}",
-                        ) from exc
-
-        out = io.BytesIO()
-        doc.save(out)
-        out.seek(0)
-        return StreamingResponse(
-            out,
-            media_type="application/pdf",
-            headers={"Content-Disposition": "attachment; filename=edited.pdf"},
-        )
-    finally:
-        doc.close()
+    # Plain Response: StreamingResponse over BytesIO iterates line by line (20 MB took ~27 s).
+    return Response(
+        content=run_pdf_job(apply_edits_pdf, data, edit_list),
+        media_type="application/pdf",
+        headers={"Content-Disposition": "attachment; filename=edited.pdf"},
+    )

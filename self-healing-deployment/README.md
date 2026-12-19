@@ -61,9 +61,10 @@ Nothing needs to be installed locally. It all runs inside GitHub Actions.
 ```mermaid
 flowchart TD
     A[Push to main under self-healing-deployment/,<br/>or click Run workflow] --> B[GitHub Actions starts a fresh machine]
-    B --> C[Ansible: build a Docker image of the new version]
-    C -->|build failed| Z1[Nothing was touched.<br/>Old version still serving.<br/>Log failed, fail the run]
-    C -->|build OK| D[Stop the current version<br/>and rename it previous]
+    B --> B2[Build job: build app/ and push it to GHCR]
+    B2 --> C[Ansible: docker pull the image on each target host]
+    C -->|pull failed| Z1[Nothing was touched.<br/>Old version still serving.<br/>Log failed, fail the run]
+    C -->|pull OK| D[Stop the current version<br/>and rename it previous]
     D --> E[Start the new version on 127.0.0.1:8080<br/>named active]
     E --> F[Health gate: validate.py knocks on /health]
     F -->|HTTP 200 + status healthy + fast enough| G[Delete the previous container<br/>Log success]
@@ -161,10 +162,10 @@ sequenceDiagram
 |---|---|---|---|
 | Nothing — new version is healthy | Yes | Old version deleted, new one keeps serving | `success` |
 | New version starts but fails the health gate | Yes | Old version restored and started | `rollback` |
-| Docker image fails to build | No | Old version was never stopped, still serving | `failed` |
+| Docker image fails to pull (or, locally, to build) | No | Old version was never stopped, still serving | `failed` |
 | First ever deploy fails, no old version exists | Yes | Nothing to restore — service is down, run fails loudly | `failed` |
 
-The third row matters: a failed build must never turn into an outage. The
+The third row matters: a failed pull or build must never turn into an outage. The
 rollback role checks whether the deploy actually touched anything before it
 tears down the running container.
 
@@ -226,9 +227,66 @@ is slow to boot and exercise the health gate's retry loop.
 
 ---
 
+## Deploying to real hosts
+
+CI never builds on the target. The workflow has two jobs:
+
+1. **build** (`packages: write`) builds `app/`, pushes it to
+   `ghcr.io/<owner, lowercased>/demo-service` tagged with the commit SHA and the
+   version (`target_version` input, else the SHA), and outputs the pushed digest.
+2. **deploy** (`packages: read`) runs Ansible with
+   `-e image_ref=ghcr.io/<owner>/demo-service@sha256:...`. On each host the role
+   runs `docker pull`, then demote/start as before. Pinning the digest means every
+   host runs exactly the bytes the build job pushed.
+
+Where each step runs:
+
+| Step | Runs on | Why |
+|---|---|---|
+| `docker pull` / `run` / `stop` / `rename` | target host | that is where the containers live |
+| `validate.py` (health gate) | target host, copied there by `ansible.builtin.script` | the app binds `127.0.0.1` on the host, so nothing else can reach it |
+| `log_event.py` | control node (`delegate_to: localhost`) | the log is uploaded as the run's artifact from there |
+
+Rollback needs no image transfer: the previous container (and the image it was
+created from) is still on the host, so it is renamed back and restarted.
+
+Requirements on each target host: Docker, `python3` (3.10+, for Ansible and
+`validate.py`), and SSH access for the user Ansible connects as (in the
+`docker` group). Swap the inventory for your hosts, e.g.:
+
+```ini
+[demo]
+web1 ansible_host=203.0.113.10 ansible_user=deploy
+```
+
+Registry credentials: the deploy step exports `REGISTRY_USERNAME=${{ github.actor }}`
+and `REGISTRY_PASSWORD=${{ secrets.GITHUB_TOKEN }}`; the role logs in only when
+both are non-empty, pulls, then logs out. The token is valid for the job's
+lifetime, which covers the pull. If you make the GHCR package public, the login
+is harmless and you can drop the two env lines. No extra secrets are needed for
+GHCR; SSH keys for real hosts are yours to add (e.g. an `SSH_PRIVATE_KEY`
+environment secret loaded into `ssh-agent` before `ansible-playbook`).
+
+Running locally:
+
+```bash
+cd ansible
+# Local dev: no image_ref, target is localhost -> builds app/ on this machine
+ansible-playbook -i inventory.ini deploy.yml -e target_version=v1
+
+# Real hosts: pull a pushed image (export REGISTRY_USERNAME/PASSWORD if private)
+ansible-playbook -i my-hosts.ini deploy.yml \
+  -e target_version=v2 -e image_ref=ghcr.io/<owner>/demo-service:v2
+```
+
+Without `image_ref`, a run against a non-local host stops at the first task with
+a message telling you to pass one.
+
+---
+
 ## Configuration
 
-All tunable values live in one place, `ansible/group_vars/all.yml`:
+All tunable values live in one place, `ansible/group_vars/all/vars.yml`:
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -241,6 +299,8 @@ All tunable values live in one place, `ansible/group_vars/all.yml`:
 | `health_timeout_seconds` | `3` | Give up on a single request after this long |
 | `health_max_response_ms` | `1500` | Slower than this counts as unhealthy |
 | `target_version` / `force_fail` | `v1` / `false` | Defaults, overridden per run with `-e` |
+| `image_ref` | `""` | Registry image every host pulls (CI passes `ghcr.io/<owner>/demo-service@sha256:...`). Empty = build `app/` locally, allowed only for `ansible_connection=local` hosts |
+| `registry_username` / `registry_password` | env `REGISTRY_USERNAME` / `REGISTRY_PASSWORD` | Optional `docker login` on each host before the pull (`no_log`), followed by `docker logout`. Leave empty for a public image |
 
 `scripts/deploy.sh` reads the same knobs from the environment (`HOST_PORT`,
 `CONTAINER_PORT`, ...) plus two resource caps:
@@ -250,10 +310,19 @@ All tunable values live in one place, `ansible/group_vars/all.yml`:
 | `CONTAINER_MEMORY_LIMIT` | `256m` | `docker run --memory` for the active container |
 | `CONTAINER_CPU_LIMIT` | `0.5` | `docker run --cpus` for the active container |
 
-Secrets are kept separately in `ansible/group_vars/vault.yml`, which in a real
-deployment is encrypted with `ansible-vault encrypt` and decrypted at run time.
-The copy in this repo is plaintext **only** because it holds placeholder values
-— it exists to document the vars/vault separation pattern.
+Secrets are kept separately in `ansible/group_vars/all/vault.yml` (under
+`all/` so they apply to every host; a top-level `group_vars/vault.yml` would
+only apply to a group named `vault`). The repo ships only
+`group_vars/all/vault.yml.example` with placeholder values, which Ansible
+ignores. To turn on rollback alerts:
+
+1. `cp ansible/group_vars/all/vault.yml.example ansible/group_vars/all/vault.yml`,
+   set `vault_notify_webhook_url`, then `ansible-vault encrypt` it.
+2. Check it starts with `$ANSIBLE_VAULT`, then `git add -f` it (the plaintext
+   name is gitignored so an unencrypted copy is never committed by accident).
+3. Add the vault password as the `ANSIBLE_VAULT_PASSWORD` secret on the
+   `self-healing` environment. The workflow passes `--vault-password-file` only
+   when `vault.yml` exists, and fails clearly if it exists without the secret.
 
 ---
 
@@ -266,9 +335,9 @@ app/
 ansible/
   deploy.yml                  The orchestrator: deploy → health gate → rollback
   inventory.ini               Which hosts to target (localhost, for the demo)
-  group_vars/all.yml          All the settings above
-  group_vars/vault.yml        Secrets separation pattern (placeholders only)
-  roles/deploy/               Build, demote the old version, start the new one
+  group_vars/all/vars.yml     All the settings above
+  group_vars/all/vault.yml.example  Secrets template (copy, encrypt, commit)
+  roles/deploy/               Pull (or build locally), demote the old version, start the new one
   roles/rollback/             Restore the last-known-good version
 healthcheck/validate.py       The health gate (HTTP + body + latency + retries)
 scripts/log_event.py          Appends one event to the deployment log
@@ -282,29 +351,27 @@ dashboard/index.html          The timeline
 
 ## Known limitations
 
-- **Single-host demo, running on the Actions runner itself.** Deploy and
-  rollback act on Docker containers on the GitHub-hosted runner
-  (`ansible_connection=local` relative to that runner), not a real fleet.
-  Swapping `inventory.ini` for real SSH hosts is the only change needed to
-  point this at actual servers.
+- **The committed inventory targets the Actions runner itself.** Out of the
+  box, `inventory.ini` is `localhost ansible_connection=local`, so CI pulls
+  the image onto the runner. Real hosts work (see *Deploying to real hosts*),
+  but you have to supply the inventory and SSH access.
 - **Containers do not survive between separate workflow runs.** Each run gets
   a fresh machine, so `previous` only exists within one run's lifetime. A
   single run's deploy → chaos → rollback sequence works end to end, but rolling
-  back to a version deployed in an *earlier* run would need images pushed to a
-  registry (GHCR) and pulled by tag, instead of relying on a locally renamed
-  container.
+  back to a version deployed in an *earlier* run is only possible on a
+  persistent host (where `previous` survives between runs).
 - **The deployment log is not committed back to the repo.** Each run writes it
   on the runner and uploads it as an artifact. The published dashboard
   (the monorepo's Cloudflare Pages site) shows the committed
   `deployment_log/deployments.json`, which is seeded sample data — load a
   run's artifact with the file picker to see that run's timeline.
-- **The notification webhook is a placeholder.** `vault_notify_webhook_url`
-  points at a non-existent endpoint and a 404 is treated as acceptable. Wire in
-  a real Slack/Teams incoming webhook URL to make it live.
+- **The notification webhook is off by default.** `vault_notify_webhook_url`
+  only exists in the `.example` template, so no alert is sent until you set a
+  real Slack/Teams incoming webhook URL in the vault (see above). A failed POST
+  is logged but never fails the run.
 - **No canary or traffic splitting.** Rollback is an instant cutover, not a
   gradual traffic shift. Fine for a demo; a real load-balanced setup would
   drain connections first.
-- **The vault file is committed in plaintext** because it holds no real
-  secrets. It documents the pattern only — a real deployment must run
-  `ansible-vault encrypt group_vars/vault.yml` and never commit the decrypted
-  file.
+- **No vault is committed.** Only the `.example` template is, so alerts are
+  off until you follow the vault steps above. Never commit a decrypted
+  `group_vars/all/vault.yml`.

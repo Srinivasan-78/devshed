@@ -119,6 +119,9 @@ minecraft-server-gitops/
 │   ├── sync-config.sh         copy config/ onto the server
 │   ├── backup.sh              safely zip up the world
 │   ├── status.sh              print a little health report
+│   ├── wait-ready.sh          wait until the server is really up after a restart
+│   ├── rollback.sh            snapshot the running build / put it back on failure
+│   ├── install.sh             install these scripts root-owned (step 3)
 │   └── runtime/
 │       ├── minecraft.service  tells Linux how to keep the server running
 │       └── run.sh             the command that actually starts Java
@@ -183,7 +186,7 @@ flowchart TD
     shared --> B["💾 <b>minecraft-backup.yml</b><br/>Photocopy the world"]
 
     P --> P1["Install Java, jq, curl<br/>Create the 'minecraft' user<br/>Make /opt/minecraft<br/>Accept the EULA<br/>Install the systemd unit<br/>Download the jar<br/>Start it up"]
-    D --> D1["Back up first<br/>Swap the jar if the version changed<br/>Copy config/ across<br/>Restart<br/>Check it came back"]
+    D --> D1["Back up first<br/>Swap the jar if the version changed<br/>Copy config/ across<br/>Restart<br/>Wait for Done + open port<br/>Roll back if it never comes up"]
     B --> B1["Pause world saves<br/>Flush to disk<br/>tar.gz the world folders<br/>Resume saves<br/>Keep the newest 7"]
 ```
 
@@ -202,12 +205,14 @@ You can't just zip up a Minecraft world while the game is running — the server
 ```mermaid
 flowchart LR
     A["save-off<br/>(stop writing)"] --> B["save-all flush<br/>(finish what you started)"]
-    B --> C["wait 10s"]
+    B --> C["wait for 'Saved the game'<br/>(give up after 60s)"]
     C --> D["📦 tar -czf world.tar.gz"]
     D --> E["save-on<br/>(carry on)"]
     E --> F["🗑️ delete all but<br/>the newest 7"]
     style D fill:#2d6a4f,color:#fff
 ```
+
+Deploys take their own backup first (`backup.sh --pre-deploy`). Those are named `predeploy-*.tar.gz` and pruned separately (newest 3, `MC_PREDEPLOY_KEEP`), so a burst of deploys can never push out the weekly `world-*.tar.gz` backups.
 
 And it uses a *trap* — a "no matter what happens, do this on the way out" instruction — so that even if the zipping fails catastrophically, `save-on` still runs. Leaving a live server with saving switched off would be genuinely bad.
 
@@ -283,25 +288,35 @@ az network public-ip update -g minecraft-rg -n minecraft-vmPublicIP \
 
 ### 3. Let the deploy user run the scripts as root
 
-Installing Java and restarting a service need admin powers. Rather than handing over blanket admin rights, you list exactly which commands are allowed:
+Installing Java and restarting a service need admin powers. Rather than handing over blanket admin rights, you install the scripts somewhere the deploy user **cannot edit**, and allow exactly those:
 
 ```bash
+# On your machine: put a first copy of this folder on the host (the workflows keep it in sync after that).
+rsync -a minecraft-server-gitops/ <user>@<host>:minecraft-deploy/
+
+# On the host, as an admin: review the scripts, then install them root-owned.
+sudo bash ~<user>/minecraft-deploy/scripts/install.sh
+
 sudo tee /etc/sudoers.d/minecraft-deploy >/dev/null <<'EOF'
-<user> ALL=(ALL) NOPASSWD:SETENV: /home/<user>/minecraft-deploy/scripts/provision.sh, \
-                                  /home/<user>/minecraft-deploy/scripts/update.sh, \
-                                  /home/<user>/minecraft-deploy/scripts/sync-config.sh
-<user> ALL=(ALL) NOPASSWD: /home/<user>/minecraft-deploy/scripts/backup.sh, \
-                           /home/<user>/minecraft-deploy/scripts/status.sh, \
-                           /usr/bin/systemctl restart minecraft
+<user> ALL=(root) NOPASSWD: /usr/local/lib/mc-deploy/scripts/provision.sh, \
+                            /usr/local/lib/mc-deploy/scripts/update.sh, \
+                            /usr/local/lib/mc-deploy/scripts/sync-config.sh, \
+                            /usr/local/lib/mc-deploy/scripts/backup.sh, \
+                            /usr/local/lib/mc-deploy/scripts/status.sh, \
+                            /usr/local/lib/mc-deploy/scripts/rollback.sh, \
+                            /usr/local/lib/mc-deploy/scripts/wait-ready.sh, \
+                            /usr/bin/systemctl restart minecraft
 <user> ALL=(minecraft) NOPASSWD: /usr/bin/cat /opt/minecraft/backups/world-*.tar.gz
 EOF
 sudo chmod 440 /etc/sudoers.d/minecraft-deploy
 sudo visudo -cf /etc/sudoers.d/minecraft-deploy   # check it before you log out
 ```
 
-Replace `<user>` with your actual SSH username. Two details that look fussy but aren't:
+Replace `<user>` with your actual SSH username. Details that look fussy but aren't:
 
-- **`SETENV:`** on the first three. The workflows pass one-off overrides as environment variables (`sudo MC_RESTART=false … update.sh`), and `sudo` refuses to set variables it wasn't told to allow. Without that tag every deploy fails with *"sorry, you are not allowed to set the following environment variables"*.
+- **The scripts live in `/usr/local/lib/mc-deploy`, owned by root (`0755`).** If sudoers pointed at the rsynced copy in the deploy user's home, that user could rewrite a script and run anything as root. `install.sh` copies `scripts/` there and links `/usr/local/lib/mc-deploy/config` to the synced `config/`, which the scripts treat as untrusted data (read with the deploy user's own permissions, only `MC_*` keys honoured).
+- **Script changes need a manual re-install.** Pushing a change to `scripts/` syncs it to the host but does **not** activate it; an admin reviews it and re-runs `sudo bash ~<user>/minecraft-deploy/scripts/install.sh`. Changes to `config/` go live on the next deploy as before.
+- **No `SETENV:`.** The workflows pass options as arguments (`update.sh --no-restart`, `provision.sh MC_VERSION=1.21.4`), never as environment variables, so the caller can never set root's environment.
 - **The backup download runs as `minecraft`, not root.** In sudoers a `*` also matches spaces, so `world-*.tar.gz` cannot truly pin the argument — `cat` could be handed extra paths. That is why this rule uses `(minecraft)`: whatever it is tricked into reading, it can only read what the unprivileged `minecraft` user could read anyway. The backup workflow runs exactly `sudo -u minecraft /usr/bin/cat /opt/minecraft/backups/world-<stamp>.tar.gz`.
 
 Then read [Safety and security](#safety-and-security), because this step has a catch worth understanding.
@@ -391,6 +406,8 @@ The other choices:
 | `update-jar-only` | Backup, update jar, restart — leave config alone |
 | `restart-only` | Just restart (no backup — nothing is changing) |
 
+Every choice ends by waiting (up to `MC_READY_TIMEOUT`, default 120 s) for the server to log `Done (` and open its port. If it does not, a deploy that changed anything restores the previous jar, `server.env` and config from the snapshot taken before the change, restarts, checks again, and still fails the run so you notice.
+
 ### Restore a backup
 
 On the host. Move the current world aside first — extracting on top of it would leave behind any region files created after the backup, giving you a mix of old and new:
@@ -427,7 +444,7 @@ You don't need this section to use the project. It's here for when you get curio
 /opt/minecraft/                 ← the server's home
 ├── server.jar        →  jars/paper-1.21.4.jar   (symlink)
 ├── jars/                       every version ever downloaded
-├── backups/                    the newest 7 world archives
+├── backups/                    the newest 7 world-* and 3 predeploy-* archives
 ├── bin/run.sh                  what actually launches Java
 ├── server.env                  the host's copy of your settings
 ├── console.in                  the FIFO you type commands into
@@ -438,6 +455,8 @@ You don't need this section to use the project. It's here for when you get curio
 
 /etc/systemd/system/minecraft.service    the "keep this running" instruction
 /home/<user>/minecraft-deploy/           where the robot rsyncs this folder
+/usr/local/lib/mc-deploy/                root-owned scripts sudo runs (config -> the rsynced config/)
+/var/lib/mc-deploy/last-good/            the build a failed deploy rolls back to
 ```
 
 ### Why there's a `run.sh` and not just a `java` command
@@ -496,7 +515,8 @@ The `minecraft.service` file locks the server into a small box:
 | Deploy fails with *"still contains the placeholder UUID"* | You didn't replace the fake UUIDs | Put real UUIDs in `ops.json` / `whitelist.json`, or use `[]` |
 | Robot can't connect at all | Wrong `SSH_HOST`, wrong key, or port 22 closed | Try `ssh -i ~/.ssh/mc_deploy <user>@<host>` yourself |
 | *"sudo: a password is required"* | The sudoers file from step 3 is missing or has the wrong username/path | Recheck `/etc/sudoers.d/minecraft-deploy` |
-| *"you are not allowed to set the following environment variables"* | The sudoers rule is missing the `SETENV:` tag | Re-apply step 3 — `provision.sh`, `update.sh` and `sync-config.sh` all need it |
+| *"sudo: a password is required"* right after a script was added | The new script is not installed, or the sudoers file predates it | Re-run `install.sh` and re-apply the sudoers file from step 3 |
+| Deploy fails at *Wait until the server is ready*, then rolls back | The new jar/config never logged `Done (` or never opened the port within `MC_READY_TIMEOUT` (default 120 s) | Read the journal tail in the log; raise the `MC_READY_TIMEOUT` repository variable for big worlds |
 | Server starts, then dies seconds later | `MC_MEMORY` is bigger than the machine's actual RAM | Lower it; leave ~2 GB for the OS |
 | Friends can't join, but the workflow is green | Port 25565 open in only one of the two firewalls | Check the cloud firewall *and* `ufw` |
 | Wrong Java version errors | Newer Minecraft needs newer Java | Bump `MC_JAVA_VERSION` and re-run *Provision Server* |
@@ -517,7 +537,7 @@ Four things worth knowing plainly:
 
 **1. Port 22 is open to the entire internet.** It has to be — GitHub's runners don't have fixed IP addresses, so there's nothing you can allow-list. Defend it properly: keep `PasswordAuthentication no` in `/etc/ssh/sshd_config` so only keys work, and consider installing `fail2ban` to block repeat guessers.
 
-**2. Push access to `main` is effectively root on the host.** The sudoers rule in step 3 only allows specific scripts — but those scripts come *from this repository*. Anyone who can change a script and push it can make the host run it as root. So:
+**2. Push access to `main` controls the server.** The sudoers rule in step 3 only allows the root-owned copies of the scripts, so a pushed script change does nothing until an admin reviews it and re-runs `install.sh`. A push can still change `config/` (which jar, JVM flags, who is op), and that runs as the `minecraft` user. So:
 
 - Keep the list of people with **write access** short.
 - **Protect `main`** with branch protection.

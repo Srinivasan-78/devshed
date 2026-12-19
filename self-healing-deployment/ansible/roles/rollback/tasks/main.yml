@@ -38,22 +38,18 @@
       changed_when: start_restored.rc == 0
 
     - name: Validate restored container health
-      ansible.builtin.command:
-        argv:
-          - python3
-          - "{{ playbook_dir }}/../healthcheck/validate.py"
-          - --url
-          - "http://127.0.0.1:{{ host_port_active }}{{ health_endpoint }}"
-          - --retries
-          - "{{ health_retries }}"
-          - --delay
-          - "{{ health_delay_seconds }}"
-          - --timeout
-          - "{{ health_timeout_seconds }}"
-          - --backoff
-          - "{{ health_backoff }}"
-          - --max-response-ms
-          - "{{ health_max_response_ms }}"
+      # The app binds 127.0.0.1 on the target, so the gate must run there:
+      # `script` copies validate.py from the control node and runs it on the host.
+      ansible.builtin.script:
+        cmd: >-
+          {{ playbook_dir }}/../healthcheck/validate.py
+          --url http://127.0.0.1:{{ host_port_active }}{{ health_endpoint }}
+          --retries {{ health_retries }}
+          --delay {{ health_delay_seconds }}
+          --timeout {{ health_timeout_seconds }}
+          --backoff {{ health_backoff }}
+          --max-response-ms {{ health_max_response_ms }}
+        executable: python3
       register: validate_restored
       when: start_restored.rc | default(1) == 0
       failed_when: false
@@ -62,7 +58,7 @@
 - name: Report that the previous version was left untouched
   ansible.builtin.debug:
     msg: >-
-      Nothing was deployed (image build failed), so no rollback was needed —
+      Nothing was deployed (image pull or build failed), so no rollback was needed —
       the previously running {{ app_name }}-active container is still serving.
   when: not (deploy_touched_containers | default(false) | bool)
 

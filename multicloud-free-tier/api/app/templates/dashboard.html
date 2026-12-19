@@ -43,6 +43,15 @@
         </label>
         <button type="submit">Save credentials</button>
       </form>
+      {% for p in configured %}
+        <div class="resource">
+          <div><strong>{{ p }}</strong> · <span class="muted small">configured</span></div>
+          <form method="post" action="{{ url_for('credentials.delete', provider=p) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="danger" aria-label="Delete {{ p }} credentials">Delete</button>
+          </form>
+        </div>
+      {% endfor %}
     </section>
 
     <section class="card">

@@ -22,30 +22,26 @@ on:
 permissions:
   contents: read
 
+# One global queue: every run drives the same containers, whatever the ref.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: self-healing-deploy
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  # Remote hosts have no build context, so CI builds once and every host pulls.
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: self-healing-deployment/ansible
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      image_ref: ${{ steps.image.outputs.repo }}@${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
-        with:
-          python-version: "3.12"
-
-      # The playbook only uses ansible.builtin modules; no collections needed.
-      - name: Install Ansible
-        run: pip install "ansible-core>=2.17,<2.19"
 
       # Inputs go through env, never straight into the script body, so a
       # crafted workflow_dispatch input cannot inject shell commands.
@@ -64,13 +60,84 @@ jobs:
           esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # GHCR repository names must be lowercase; the owner login may not be.
+      - name: Resolve image name
+        id: image
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: echo "repo=ghcr.io/${OWNER,,}/demo-service" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: self-healing-deployment/app
+          push: true
+          tags: |
+            ${{ steps.image.outputs.repo }}:${{ github.sha }}
+            ${{ steps.image.outputs.repo }}:${{ steps.version.outputs.version }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: self-healing
+    timeout-minutes: 20
+    # packages: read lets GITHUB_TOKEN pull the image if the package is private.
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        working-directory: self-healing-deployment/ansible
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"
+
+      # The playbook only uses ansible.builtin modules; no collections needed.
+      - name: Install Ansible
+        run: pip install "ansible-core>=2.17,<2.19"
+
       - name: Deploy with self-healing gate
         env:
-          TARGET_VERSION: ${{ steps.version.outputs.version }}
+          TARGET_VERSION: ${{ needs.build.outputs.version }}
+          IMAGE_REF: ${{ needs.build.outputs.image_ref }}
           FORCE_FAIL: ${{ inputs.force_fail || 'false' }}
+          ANSIBLE_VAULT_PASSWORD: ${{ secrets.ANSIBLE_VAULT_PASSWORD }}
+          # Read by group_vars (env lookup) for `docker login` on each host; the
+          # token is valid until this job ends and the role logs out after pulling.
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ansible-playbook -i inventory.ini deploy.yml \
+          vault_args=()
+          # Only an encrypted group_vars/all/vault.yml needs the password; runs
+          # without one (the default) work as before.
+          if [ -f group_vars/all/vault.yml ]; then
+            if [ -z "$ANSIBLE_VAULT_PASSWORD" ]; then
+              echo "::error::group_vars/all/vault.yml exists but the ANSIBLE_VAULT_PASSWORD secret is not set" >&2
+              exit 1
+            fi
+            pw_file="$RUNNER_TEMP/vault-pass"
+            ( umask 077; printf '%s' "$ANSIBLE_VAULT_PASSWORD" > "$pw_file" )
+            vault_args=(--vault-password-file "$pw_file")
+          fi
+          ansible-playbook -i inventory.ini deploy.yml "${vault_args[@]}" \
             -e "target_version=$TARGET_VERSION" \
+            -e "image_ref=$IMAGE_REF" \
             -e "force_fail=$FORCE_FAIL"
 
       - name: Upload deployment log

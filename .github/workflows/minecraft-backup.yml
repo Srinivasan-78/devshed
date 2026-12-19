@@ -45,10 +45,9 @@ jobs:
         id: backup
         env:
           TARGET: ${{ steps.ssh.outputs.target }}
-          DIR: ${{ steps.ssh.outputs.remote_dir }}
         run: |
           set -euo pipefail
-          out="$(ssh "$TARGET" "sudo $DIR/scripts/backup.sh")"
+          out="$(ssh "$TARGET" "sudo /usr/local/lib/mc-deploy/scripts/backup.sh")"
           echo "$out"
           archive="$(printf '%s\n' "$out" | sed -n 's/^ARCHIVE=//p' | tail -1)"
           # No archive is legitimate on a server whose world has not been
@@ -71,7 +70,10 @@ jobs:
             || { echo "unexpected archive path: $ARCHIVE" >&2; exit 1; }
           mkdir -p upload
           # The archive is owned by the service user; read it as that user.
-          ssh "$TARGET" "sudo -u minecraft /usr/bin/cat '$ARCHIVE'" > "upload/$(basename "$ARCHIVE")"
+          local_copy="upload/$(basename "$ARCHIVE")"
+          ssh "$TARGET" "sudo -u minecraft /usr/bin/cat '$ARCHIVE'" > "$local_copy"
+          # A truncated transfer must not be uploaded as if it were a good backup.
+          tar -tzf "$local_copy" >/dev/null
 
       - name: Upload artifact
         if: ${{ inputs.download && steps.backup.outputs.archive != '' }}

@@ -203,11 +203,11 @@ async function ocrImage(source) {
 
 async function openPdfDoc(buffer) {
   try {
-    return await pdfjs.getDocument({ data: buffer.slice(0) }).promise;
+    return await pdfjs.getDocument({ data: buffer.slice(0), isEvalSupported: false }).promise;
   } catch (err) {
     const msg = err && err.message ? err.message : "";
     if (/worker|security|network|importScripts|script/i.test(msg)) {
-      return await pdfjs.getDocument({ data: buffer.slice(0), disableWorker: true }).promise;
+      return await pdfjs.getDocument({ data: buffer.slice(0), disableWorker: true, isEvalSupported: false }).promise;
     }
     throw err;
   }

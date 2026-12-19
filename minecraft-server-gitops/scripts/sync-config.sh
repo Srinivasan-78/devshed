@@ -7,16 +7,26 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib.sh
 source "$REPO_DIR/scripts/lib.sh"
 
+[ "${1:-}" = --no-restart ] && MC_RESTART=false
 : "${MC_RESTART:=true}"
 
 FILES=(server.properties ops.json whitelist.json banned-players.json)
 changed=false
 
+# Stage config/ through read_config so every later check and install works on
+# a root-owned copy, never on a path the deploy user can swap underneath us.
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+for f in "${FILES[@]}"; do
+  [ -f "$REPO_DIR/config/$f" ] || continue
+  read_config "$REPO_DIR/config/$f" > "$stage/$f" || die "cannot read config/$f"
+done
+
 # The committed samples ship a placeholder UUID. Pushing it would whitelist
 # nobody and op nobody, so refuse until it is replaced with real values.
 need jq
 for f in ops.json whitelist.json banned-players.json; do
-  src="$REPO_DIR/config/$f"
+  src="$stage/$f"
   [ -f "$src" ] || continue
   jq -e . "$src" >/dev/null || die "$f is not valid JSON"
   jq -e 'type == "array"' "$src" >/dev/null || die "$f must be a JSON array"
@@ -26,11 +36,12 @@ for f in ops.json whitelist.json banned-players.json; do
 done
 
 for f in "${FILES[@]}"; do
-  src="$REPO_DIR/config/$f"
+  src="$stage/$f"
   [ -f "$src" ] || continue
   if ! cmp -s "$src" "$MC_ROOT/$f"; then
     log "Updating $f"
-    install -o "$MC_USER" -g "$MC_USER" -m 640 "$src" "$MC_ROOT/$f"
+    as_mc tee "$MC_ROOT/$f" <"$src" >/dev/null
+    as_mc chmod 640 "$MC_ROOT/$f"
     changed=true
   fi
 done

@@ -7,6 +7,15 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib.sh
 source "$REPO_DIR/scripts/lib.sh"
 
+# Overrides come in as KEY=VALUE arguments: sudo will not pass env vars through.
+for arg in "$@"; do
+  case "$arg" in
+    MC_TYPE=|MC_VERSION=|MC_MEMORY=) ;;
+    MC_TYPE=*|MC_VERSION=*|MC_MEMORY=*) export "${arg?}" ;;
+    *) die "unknown argument: $arg (expected MC_TYPE=, MC_VERSION= or MC_MEMORY=)" ;;
+  esac
+done
+
 load_env "$REPO_DIR/config/server.env"
 
 : "${MC_ACCEPT_EULA:=true}"
@@ -32,14 +41,16 @@ if ! id -u "$MC_USER" >/dev/null 2>&1; then
 fi
 
 log "Preparing $MC_ROOT"
-install -d -o "$MC_USER" -g "$MC_USER" -m 750 "$MC_ROOT" "$MC_ROOT/bin" "$MC_ROOT/jars" "$MC_ROOT/backups"
+# $MC_ROOT sits in a root-owned parent, so root may create it; its contents are the service user's.
+install -d -o "$MC_USER" -g "$MC_USER" -m 750 "$MC_ROOT"
+as_mc mkdir -p -m 750 "$MC_ROOT/bin" "$MC_ROOT/jars" "$MC_ROOT/backups"
 
 log "Accepting EULA"
-printf 'eula=true\n' > "$MC_ROOT/eula.txt"
-chown "$MC_USER:$MC_USER" "$MC_ROOT/eula.txt"
+printf 'eula=true\n' | as_mc tee "$MC_ROOT/eula.txt" >/dev/null
 
 log "Installing runtime scripts"
-install -o "$MC_USER" -g "$MC_USER" -m 750 "$REPO_DIR/scripts/runtime/run.sh" "$MC_ROOT/bin/run.sh"
+as_mc tee "$MC_ROOT/bin/run.sh" <"$REPO_DIR/scripts/runtime/run.sh" >/dev/null
+as_mc chmod 750 "$MC_ROOT/bin/run.sh"
 
 log "Writing $MC_ROOT/server.env"
 write_server_env "$MC_VERSION"

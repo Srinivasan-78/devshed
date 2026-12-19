@@ -1,0 +1,12 @@
+---
+# Copy this file to vault.yml and encrypt it with ansible-vault:
+#   cp ansible/group_vars/all/vault.yml.example ansible/group_vars/all/vault.yml
+#   ansible-vault encrypt ansible/group_vars/all/vault.yml
+#   ansible-playbook -i ansible/inventory.ini ansible/deploy.yml --ask-vault-pass
+#
+# It lives under group_vars/all/ so it applies to every host. (A top-level
+# group_vars/vault.yml would only apply to a group literally named "vault".)
+#
+# Referenced via Jinja2 in tasks, e.g.: "{{ vault_notify_webhook_url }}"
+
+vault_notify_webhook_url: "https://example-webhook.invalid/notify"

@@ -1,5 +1,6 @@
 import json
 import sys
+import time
 from pathlib import Path
 
 import pymupdf
@@ -9,8 +10,9 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main as pdf_main
+import pdf_work
 
-client = TestClient(pdf_main.app)
+client = TestClient(pdf_main.app, headers={"X-Requested-With": pdf_main.CLIENT_HEADER_VALUE})
 
 
 def _make_pdf(text: str = "Hello DevShed", rotation: int = 0) -> bytes:
@@ -204,3 +206,46 @@ def test_max_upload_bytes_413(monkeypatch):
         data={"page": "0"},
     )
     assert res_file.status_code == 413
+
+
+def test_post_without_client_header_403():
+    bare = TestClient(pdf_main.app)
+    pdf_bytes = _make_pdf()
+    res = bare.post("/api/inspect", files={"file": ("s.pdf", pdf_bytes, "application/pdf")}, data={"page": "0"})
+    assert res.status_code == 403
+    res = bare.post(
+        "/api/apply-edits",
+        headers={"X-Requested-With": "XMLHttpRequest"},
+        files={"file": ("s.pdf", pdf_bytes, "application/pdf")},
+        data={"edits": "[]"},
+    )
+    assert res.status_code == 403
+
+
+def test_pdf_complexity_caps(monkeypatch):
+    # Caps are checked inside the worker; call it in-process so monkeypatch applies.
+    pdf_bytes = _make_pdf("one two")
+    monkeypatch.setattr(pdf_work, "MAX_PAGE_CONTENT_BYTES", 10)
+    with pytest.raises(HTTPException) as exc:
+        pdf_main.inspect_pdf(pdf_bytes, 0)
+    assert exc.value.status_code == 413
+
+    monkeypatch.setattr(pdf_work, "MAX_PAGE_CONTENT_BYTES", 10**6)
+    monkeypatch.setattr(pdf_work, "MAX_SPANS", 0)
+    with pytest.raises(HTTPException) as exc:
+        pdf_main.inspect_pdf(pdf_bytes, 0)
+    assert exc.value.status_code == 422
+
+    monkeypatch.setattr(pdf_work, "MAX_PAGES", 0)
+    with pytest.raises(HTTPException) as exc:
+        pdf_main.open_pdf(pdf_bytes)
+    assert exc.value.status_code == 413
+
+
+def test_pdf_job_killed_at_deadline(monkeypatch):
+    monkeypatch.setattr(pdf_main, "PDF_WORK_TIMEOUT_S", 0.5)
+    t = time.monotonic()
+    with pytest.raises(HTTPException) as exc:
+        pdf_main.run_pdf_job(time.sleep, 30)
+    assert exc.value.status_code == 422
+    assert time.monotonic() - t < 15  # spawn start-up included; far below the 30 s sleep

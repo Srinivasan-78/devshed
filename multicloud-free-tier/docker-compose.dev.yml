@@ -1,0 +1,17 @@
+# Local development override: live code mounts, flask --reload, plain-HTTP cookies.
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+services:
+  web:
+    command: ["bash", "bin/entrypoint.sh", "flask", "--app", "app:create_app", "run", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    environment:
+      SESSION_COOKIE_SECURE: "false"
+    volumes:
+      - ./api:/app
+
+  worker:
+    volumes:
+      - ./api:/app
+
+  sweeper:
+    volumes:
+      - ./api:/app

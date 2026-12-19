@@ -8,12 +8,58 @@ import subprocess
 import sys
 import urllib.error
 from pathlib import Path
+from typing import Any
+
+from ruamel.yaml import YAMLError
 
 from .analyzer import analyze_repo
 from .models import ProfileSummary, RepoReport
 from .optimizer import optimize_workflow_file
 from .profiler import profile_repo
 from .reporter import format_json, format_markdown, format_terminal
+
+
+def _add_opt_in_flags(p: argparse.ArgumentParser) -> None:
+    """Rewrites that can break client workflows; all off by default."""
+    p.add_argument(
+        "--os-switch",
+        action="store_true",
+        help="Switch windows/macos jobs to ubuntu-latest (only jobs whose run steps all use shell: bash)",
+    )
+    p.add_argument(
+        "--paths-ignore",
+        action="store_true",
+        help="Add paths-ignore to unfiltered push/pull_request triggers (can block required checks)",
+    )
+    p.add_argument(
+        "--cancel-in-progress",
+        action="store_true",
+        help="Cancel superseded runs in pull_request-only workflows with no concurrency set",
+    )
+    # Kept so existing invocations still parse; OS switching is now off unless --os-switch.
+    p.add_argument("--no-os-switch", action="store_true", help=argparse.SUPPRESS)
+
+
+def _opt_in_kwargs(args: argparse.Namespace, root: Path) -> dict[str, Any]:
+    return {
+        "include_os_switch": args.os_switch and not args.no_os_switch,
+        "include_paths_ignore": args.paths_ignore,
+        "include_cancel_in_progress": args.cancel_in_progress,
+        "repo_root": root,
+    }
+
+
+def _optimize_each(files: list[Path], root: Path, args: argparse.Namespace, *, apply: bool):
+    """Yield `(path, diff, changes)` per file; a file that fails is reported and skipped, not fatal."""
+    for wf in files:
+        rel = wf.relative_to(root).as_posix()
+        try:
+            diff, changes = optimize_workflow_file(wf, apply=apply, **_opt_in_kwargs(args, root))
+        except (OSError, ValueError, YAMLError) as exc:  # ValueError covers UnicodeDecodeError
+            print(f"error: {rel}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            yield wf, None, []
+            continue
+        yield wf, diff, changes
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -42,7 +88,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_opt = sub.add_parser("optimize", help="Generate or apply safe YAML cost optimizations")
     p_opt.add_argument("path", nargs="?", default=".", help="Repository root path")
     p_opt.add_argument("--apply", action="store_true", help="Write optimized YAML files in-place")
-    p_opt.add_argument("--no-os-switch", action="store_true", help="Do not switch windows/macos jobs to ubuntu-latest")
+    _add_opt_in_flags(p_opt)
 
     # open-pr
     p_pr = sub.add_parser("open-pr", help="Create a branch, apply optimizations, and open a PR")
@@ -54,7 +100,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default="chore(ci): optimize GitHub Actions workflows for cost",
         help="Pull request title",
     )
-    p_pr.add_argument("--no-os-switch", action="store_true", help="Do not switch windows/macos jobs to ubuntu-latest")
+    _add_opt_in_flags(p_pr)
     p_pr.add_argument("--dry-run", action="store_true", help="Preview PR body and actions without calling git/gh")
 
     return parser
@@ -68,10 +114,10 @@ def _render(report: RepoReport, fmt: str) -> str:
     return format_terminal(report)
 
 
-def _safe_profile_repo(repo: str, days: int) -> tuple[ProfileSummary | None, bool]:
+def _safe_profile_repo(repo: str, days: int, root: Path) -> tuple[ProfileSummary | None, bool]:
     """Fetch live workflow run profile, printing a clean error on failure."""
     try:
-        return profile_repo(repo, days=days), True
+        return profile_repo(repo, days=days, repo_root=root), True
     except (
         subprocess.CalledProcessError,
         subprocess.TimeoutExpired,
@@ -88,6 +134,10 @@ def _safe_profile_repo(repo: str, days: int) -> tuple[ProfileSummary | None, boo
 
 
 def main(argv: list[str] | None = None) -> int:
+    # A diff can hold characters (BOM, emoji) the Windows console cannot encode; never crash mid-run.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     parser = _build_parser()
     args = parser.parse_args(argv)
 
@@ -95,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
         root = Path(args.path).resolve()
         profile: ProfileSummary | None = None
         if args.repo:
-            profile, ok = _safe_profile_repo(args.repo, days=args.days)
+            profile, ok = _safe_profile_repo(args.repo, days=args.days, root=root)
             if not ok:
                 return 1
         count, findings = analyze_repo(root, profile=profile)
@@ -112,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "profile":
         root = Path(args.path).resolve()
-        profile, ok = _safe_profile_repo(args.repo, days=args.days)
+        profile, ok = _safe_profile_repo(args.repo, days=args.days, root=root)
         if not ok:
             return 1
         count, findings = analyze_repo(root, profile=profile)
@@ -132,18 +182,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"No .github/workflows directory found at {root}", file=sys.stderr)
             return 1
         files = sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml")))
-        total_changes = 0
-        for wf in files:
-            diff, changes = optimize_workflow_file(
-                wf,
-                apply=args.apply,
-                include_os_switch=not args.no_os_switch,
-            )
+        total_changes = failures = 0
+        for wf, diff, changes in _optimize_each(files, root, args, apply=args.apply):
+            failures += diff is None
             if changes:
                 total_changes += len(changes)
                 action = "APPLIED" if args.apply else "PROPOSED"
                 print(f"=== {action}: {wf.relative_to(root).as_posix()} ({len(changes)} changes) ===")
                 print(diff)
+        if failures:
+            print(f"{failures} workflow file(s) could not be optimized", file=sys.stderr)
+            return 1
         if total_changes == 0:
             print("All workflows are already optimized.")
         return 0
@@ -177,12 +226,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.dry_run:
             changed_files: list[str] = []
-            for wf in files:
-                _, changes = optimize_workflow_file(
-                    wf,
-                    apply=False,
-                    include_os_switch=not args.no_os_switch,
-                )
+            for wf, _, changes in _optimize_each(files, root, args, apply=False):
                 if changes:
                     changed_files.append(wf.relative_to(root).as_posix())
             if not changed_files:
@@ -220,12 +264,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             branch_created = True
             changed_paths: list[str] = []
-            for wf in files:
-                _, changes = optimize_workflow_file(
-                    wf,
-                    apply=True,
-                    include_os_switch=not args.no_os_switch,
-                )
+            for wf, _, changes in _optimize_each(files, root, args, apply=True):
                 if changes:
                     changed_paths.append(wf.relative_to(root).as_posix())
 

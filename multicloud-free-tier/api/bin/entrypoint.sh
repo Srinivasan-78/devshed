@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Web service entrypoint: wait for Postgres, apply the idempotent schema, then
-# exec the given command (normally `flask run`).
+# exec the given command (gunicorn; `flask run --reload` under docker-compose.dev.yml).
 set -euo pipefail
 
 : "${SECRET_KEY:?}" "${FERNET_KEY:?}"

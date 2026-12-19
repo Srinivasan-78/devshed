@@ -19,10 +19,10 @@ from .models import (
     runner_os_family,
 )
 
+# setup-go is absent on purpose: v4+ caches modules by default (older majors trip the stale-action rule).
 DEPENDENCY_SETUP_ACTIONS: dict[str, tuple[str, str]] = {
     "actions/setup-node": ("npm", "node_modules / npm"),
     "actions/setup-python": ("pip", "pip"),
-    "actions/setup-go": ("true", "Go modules"),
     "actions/setup-java": ("maven", "Maven/Gradle"),
 }
 
@@ -74,6 +74,26 @@ def get_triggers(workflow: dict[str, Any]) -> dict[str, Any]:
     if isinstance(raw, dict):
         return raw
     return {}
+
+
+PR_CONCURRENCY_GROUP = "${{ github.workflow }}-${{ github.event.pull_request.number }}"
+PR_CONCURRENCY_HINT = (
+    "For pull_request-only workflows add `concurrency: { group: "
+    + PR_CONCURRENCY_GROUP
+    + ", cancel-in-progress: true }`. For push, group per ref and never cancel default-branch runs."
+)
+
+
+def is_pull_request_only(triggers: dict[Any, Any]) -> bool:
+    """Only `pull_request` runs are safe to auto-cancel: each PR number is its own group."""
+    return [str(t) for t in triggers] == ["pull_request"]
+
+
+def has_concurrency(workflow: dict[str, Any]) -> bool:
+    """True if the workflow or any job sets `concurrency` (even `cancel-in-progress: false`)."""
+    jobs = workflow.get("jobs")
+    job_values = jobs.values() if isinstance(jobs, dict) else []
+    return "concurrency" in workflow or any(isinstance(j, dict) and "concurrency" in j for j in job_values)
 
 
 def _is_commit_sha(ref: str) -> bool:
@@ -234,18 +254,9 @@ def analyze_workflow_file(
     job_rates = [rate_for_runs_on(j.get("runs-on")) for j in jobs.values() if isinstance(j, dict)]
     avg_rate = sum(job_rates) / max(len(job_rates), 1)
 
-    # 1. Missing concurrency block on push/pull_request workflows
+    # 1. No concurrency group at all on push/pull_request workflows (any explicit one is the owner's choice)
     has_pr_or_push = any(t in triggers for t in ("pull_request", "pull_request_target", "push"))
-    concurrency = data.get("concurrency")
-    cancel_val = concurrency.get("cancel-in-progress") if isinstance(concurrency, dict) else None
-    has_cancel = (
-        cancel_val is True
-        or (
-            isinstance(cancel_val, str)
-            and (cancel_val.strip().lower() == "true" or "${{" in cancel_val)
-        )
-    )
-    if has_pr_or_push and not has_cancel:
+    if has_pr_or_push and not has_concurrency(data):
         # Assume ~15% of PR/push runs are superseded by rapid follow-up commits.
         saved_min = round(runs_per_month * 0.15 * avg_job_min, 1)
         saved_usd = round(saved_min * avg_rate, 2)
@@ -257,13 +268,13 @@ def analyze_workflow_file(
                 job_id=None,
                 title="Missing concurrency cancel-in-progress block",
                 description=(
-                    "Workflow runs on push/pull_request without `concurrency.cancel-in-progress`. "
+                    "Workflow runs on push/pull_request with no `concurrency` group. "
                     "Pushing quick fixes leaves outdated builds burning runner minutes."
                 ),
                 estimated_monthly_minutes_saved=saved_min,
                 estimated_monthly_dollars_saved=saved_usd,
-                auto_fixable=True,
-                fix_hint="Add `concurrency: { group: ..., cancel-in-progress: true }` at workflow root.",
+                auto_fixable=is_pull_request_only(triggers),
+                fix_hint=PR_CONCURRENCY_HINT,
             )
         )
 
@@ -310,7 +321,12 @@ def analyze_workflow_file(
         has_explicit_cache = _job_uses_actions_cache(steps)
 
         # 3a. Expensive runner OS (macos / windows -> ubuntu)
-        if os_family in ("macos", "windows") and not _job_has_os_requirement(steps, os_family):
+        # Self-hosted runners are not billed per minute: nothing to save.
+        if (
+            os_family in ("macos", "windows")
+            and "self-hosted" not in str(runs_on).lower()
+            and not _job_has_os_requirement(steps, os_family)
+        ):
             ubuntu_rate = RUNNER_RATES_USD["ubuntu"]
             saved_usd = round(runs_per_month * avg_job_min * (job_rate - ubuntu_rate), 2)
             findings.append(
@@ -409,9 +425,7 @@ def analyze_workflow_file(
 
         # 3d. Missing timeout-minutes (defaults to 360 min = 6h!)
         if "timeout-minutes" not in job:
-            # Conservative estimate: 1 hung run every 2 months saved at 120m -> 60m/mo
-            saved_min = 60.0
-            saved_usd = round(saved_min * job_rate, 2)
+            # No dollar estimate: hung-run frequency is unknowable from static YAML.
             findings.append(
                 Finding(
                     rule_id=RuleId.MISSING_TIMEOUT,
@@ -423,62 +437,39 @@ def analyze_workflow_file(
                         "Without `timeout-minutes`, a hung test or network call burns up to 6 hours "
                         "of runner billing before GitHub cancels it."
                     ),
-                    estimated_monthly_minutes_saved=saved_min,
-                    estimated_monthly_dollars_saved=saved_usd,
+                    estimated_monthly_minutes_saved=0.0,
+                    estimated_monthly_dollars_saved=0.0,
                     auto_fixable=True,
                     fix_hint=f"Set `timeout-minutes: 20` on `jobs.{job_id}`.",
                 )
             )
 
-        # 3e. Redundant matrix waste (missing fail-fast: true, or multi-OS on lint/typecheck/docs)
+        # 3e. Redundant matrix waste: multi-OS matrix on a lint/typecheck/docs job.
+        # `fail-fast` is not checked: GitHub defaults it to true, and `false` is a deliberate choice.
         strategy = job.get("strategy")
         if isinstance(strategy, dict) and isinstance(strategy.get("matrix"), dict) and strategy["matrix"]:
-            matrix = strategy["matrix"]
-            fail_fast = strategy.get("fail-fast")
-            lacks_fail_fast = fail_fast is not True
-            expensive_oses = _matrix_expensive_oses(matrix)
-            is_multi_os_non_runtime = bool(expensive_oses) and _is_lint_typecheck_docs_job(job_id, job, steps)
-
-            if is_multi_os_non_runtime or lacks_fail_fast:
-                reasons: list[str] = []
-                hints: list[str] = []
-                if is_multi_os_non_runtime:
-                    os_list = ", ".join(sorted(expensive_oses))
-                    reasons.append(
-                        f"runs a multi-OS matrix ({os_list}) on a lint/typecheck/docs job"
-                    )
-                    hints.append("restrict `runs-on` / matrix to `ubuntu-latest`")
-                if lacks_fail_fast:
-                    reasons.append(
-                        "sets `fail-fast: false`" if fail_fast is False else "omits explicit `fail-fast: true`"
-                    )
-                    hints.append("set `strategy.fail-fast: true`")
-
-                if is_multi_os_non_runtime:
-                    saved_min = round(runs_per_month * avg_job_min * 0.5, 1)
-                    max_os_rate = max(RUNNER_RATES_USD[o] for o in expensive_oses)
-                    saved_usd = round(saved_min * max_os_rate, 2)
-                    severity = Severity.HIGH if "macos" in expensive_oses else Severity.MEDIUM
-                else:
-                    saved_min = round(runs_per_month * 0.10 * avg_job_min, 1)
-                    saved_usd = round(saved_min * job_rate, 2)
-                    severity = Severity.MEDIUM
-
+            expensive_oses = _matrix_expensive_oses(strategy["matrix"])
+            if expensive_oses and _is_lint_typecheck_docs_job(job_id, job, steps):
+                os_list = ", ".join(sorted(expensive_oses))
+                saved_min = round(runs_per_month * avg_job_min * 0.5, 1)
+                max_os_rate = max(RUNNER_RATES_USD[o] for o in expensive_oses)
+                saved_usd = round(saved_min * max_os_rate, 2)
+                reason = f"runs a multi-OS matrix ({os_list}) on a lint/typecheck/docs job"
                 findings.append(
                     Finding(
                         rule_id=RuleId.REDUNDANT_MATRIX,
-                        severity=severity,
+                        severity=Severity.HIGH if "macos" in expensive_oses else Severity.MEDIUM,
                         workflow_file=rel_path,
                         job_id=job_id,
-                        title=f"Matrix waste in `{job_id}` ({'; '.join(reasons)})",
+                        title=f"Matrix waste in `{job_id}` ({reason})",
                         description=(
-                            f"Job `{job_id}` has a `strategy.matrix` that {' and '.join(reasons)}, "
+                            f"Job `{job_id}` has a `strategy.matrix` that {reason}, "
                             "multiplying runner minutes unnecessarily."
                         ),
                         estimated_monthly_minutes_saved=saved_min,
                         estimated_monthly_dollars_saved=saved_usd,
                         auto_fixable=False,
-                        fix_hint=f"In `jobs.{job_id}.strategy`, {' and '.join(hints)}.",
+                        fix_hint=f"In `jobs.{job_id}.strategy`, restrict `runs-on` / matrix to `ubuntu-latest`.",
                     )
                 )
 

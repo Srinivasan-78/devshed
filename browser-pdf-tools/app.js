@@ -14,11 +14,11 @@ async function openPdfJsDoc(bytes) {
     throw new Error('PDF.js library failed to load. Please reload the page.');
   }
   try {
-    return await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+    return await pdfjsLib.getDocument({ data: bytes.slice(0), isEvalSupported: false }).promise;
   } catch (err) {
     const msg = err && err.message ? err.message : '';
     if (/worker|security|network|importScripts|script/i.test(msg)) {
-      return await pdfjsLib.getDocument({ data: bytes.slice(0), disableWorker: true }).promise;
+      return await pdfjsLib.getDocument({ data: bytes.slice(0), disableWorker: true, isEvalSupported: false }).promise;
     }
     throw err;
   }
@@ -35,6 +35,12 @@ function getBackendUrl() {
   } catch (e) {
     return "";
   }
+}
+
+// Plain http to a remote host exposes the uploaded PDF on the network.
+function isInsecureBackendUrl(url) {
+  const { protocol, hostname } = new URL(url);
+  return protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(hostname);
 }
 
 function getScrollBehavior() {
@@ -275,6 +281,11 @@ async function handleFiles(files){
 async function enterWorkspace(){
   showScreen('screen-workspace');
   $('workspaceStatus').textContent = '';
+  const loadedBytes = state.rawPdfBytes ? state.rawPdfBytes.length : state.fileBytes.reduce((sum, b) => sum + b.byteLength, 0);
+  const loadedPages = state.pdfDoc ? state.pdfDoc.getPageCount() : 0;
+  if (loadedBytes > 100 * 1024 * 1024 || loadedPages > 300) {
+    $('workspaceStatus').textContent = `Large file (${Math.round(loadedBytes / 1048576)} MB${loadedPages ? `, ${loadedPages} pages` : ''}): processing may be slow or run out of browser memory.`;
+  }
   $('thumbs').innerHTML = '';
   $('fileList').classList.add('hidden');
   $('editorCanvasWrap').classList.add('hidden');
@@ -342,6 +353,9 @@ async function enterWorkspace(){
     hint.textContent = currentUrl
       ? `Backend: ${currentUrl} — click a thumbnail, then click existing text to edit.`
       : 'Edit Text needs a local/self-hosted FastAPI backend (browser-pdf-tools/main.py).';
+    if (currentUrl && isInsecureBackendUrl(currentUrl)) {
+      hint.textContent += ' Warning: this backend is not HTTPS and not localhost, so your PDF travels unencrypted.';
+    }
     const cfgBtn = document.createElement('button');
     cfgBtn.id = 'backendCfgBtn';
     cfgBtn.className = 'btn secondary small';
@@ -960,7 +974,7 @@ async function openEditTextEditor(pos){
   form.append('page', origIdx);
   let inspectResult;
   try{
-    const res = await fetch(`${backendUrl}/api/inspect`, { method:'POST', body: form });
+    const res = await fetch(`${backendUrl}/api/inspect`, { method:'POST', body: form, headers: { 'X-Requested-With': 'devshed-pdf' } });
     if (reqId !== editRequestId) return;
     if (!res.ok){ const body = await res.json().catch(()=>({})); throw new Error(typeof body.detail === 'string' ? body.detail : `backend returned ${res.status}`); }
     inspectResult = await res.json();
@@ -1084,7 +1098,7 @@ async function openRedactEditor(pos){
 
   function updateBoxStatus(){
     const count = state.redactions[origIdx].length;
-    $('workspaceStatus').textContent = `Page ${pos + 1}: ${count} redaction box${count === 1 ? '' : 'es'}.`;
+    $('workspaceStatus').textContent = `Page ${pos + 1}: ${count} redaction box${count === 1 ? '' : 'es'}. Pages with boxes are flattened to images on Process, so their text is removed (not selectable or searchable). Other pages that share content with a redacted page are flattened too.`;
   }
 
   function redraw(){
@@ -1622,6 +1636,9 @@ $('processBtn').addEventListener('click', async ()=>{
         throw new Error(`Unsupported tool: ${state.tool.id}`);
     }
     showResult(outBytes, filename, mime);
+    if (state.tool.id === 'redact') {
+      $('resultText').textContent += ' Redacted pages, and any page sharing content with one, were flattened to images; their original text is gone.';
+    }
   } catch(err){
     $('workspaceStatus').textContent = 'Error: ' + err.message;
   } finally {
@@ -1934,23 +1951,117 @@ async function doRedact(){
   }, 0);
   if (!totalBoxes) throw new Error('Draw or add at least one redaction box first.');
 
-  const out = await cloneDocForOrder(state.pageOrder);
-  state.pageOrder.forEach((origIdx, outIdx)=>{
-    const boxes = state.redactions[origIdx];
-    if (!boxes || !boxes.length) return;
-    const page = out.getPage(outIdx);
-    boxes.forEach(b=>{
-      const p1 = visualToPdfCoords(page, b.x / b.scale, b.y / b.scale);
-      const p2 = visualToPdfCoords(page, (b.x + b.width) / b.scale, (b.y + b.height) / b.scale);
-      page.drawRectangle({
-        x: Math.min(p1.x, p2.x),
-        y: Math.min(p1.y, p2.y),
-        width: Math.abs(p2.x - p1.x),
-        height: Math.abs(p2.y - p1.y),
-        color: rgb(0, 0, 0),
-      });
-    });
+  if (typeof PDFLib === 'undefined' || !PDFDocument) {
+    throw new Error('PDF library failed to load. Please reload the page.');
+  }
+  // A drawn rectangle leaves the text underneath extractable, so every page with a box is
+  // flattened: rendered to pixels, boxes painted in, and only that image goes into the output.
+  const RENDER_SCALE = 2; // same 2x as PDF to PNG export
+  const isRedacted = origIdx => (state.redactions[origIdx] || []).length > 0;
+  const srcBytes = await getPdfBytesForRender();
+  const src = await PDFDocument.load(srcBytes);
+  const { PDFName, PDFRef, PDFDict, PDFArray, PDFStream, PDFPageLeaf, PDFPageTree } = PDFLib;
+  const RES = PDFName.of('Resources');
+  // copyPages follows a kept page's whole object graph, so a Resources dict, form XObject,
+  // image or AcroForm field shared with a redacted page would carry its original content
+  // into the output. Any kept page whose graph touches a redacted page's graph is flattened too.
+  // Fonts (non-Type3 font dicts, descriptors, font programs) and colour spaces/ICC profiles are
+  // skipped: they hold glyph shapes and colour maths, never the text a page draws.
+  const isSafeShared = obj => {
+    const d = obj instanceof PDFStream ? obj.dict : obj;
+    if (!(d instanceof PDFDict)) return false;
+    const type = d.get(PDFName.of('Type'));
+    return type === PDFName.of('FontDescriptor')
+      || (type === PDFName.of('Font') && d.get(PDFName.of('Subtype')) !== PDFName.of('Type3'));
+  };
+  const reach = (node, followFieldParent) => {
+    const refs = new Set(), pages = new Set(), seen = new Set();
+    const walk = obj => {
+      if (obj instanceof PDFRef) {
+        const target = src.context.lookup(obj);
+        // Page objects (link /Dest, annot /P) are noted, never followed.
+        if (target instanceof PDFPageLeaf) { pages.add(obj.tag); return; }
+        if (target instanceof PDFPageTree || refs.has(obj.tag) || isSafeShared(target)) return;
+        refs.add(obj.tag);
+        walk(target);
+      } else if (obj instanceof PDFArray) {
+        obj.asArray().forEach(walk);
+      } else if (obj instanceof PDFDict || obj instanceof PDFStream) {
+        const dict = obj instanceof PDFStream ? obj.dict : obj;
+        if (seen.has(dict)) return;
+        seen.add(dict);
+        for (const [key, value] of dict.entries()) {
+          if (key === PDFName.of('ColorSpace')) continue;
+          // Widget /Parent -> field /Kids can reach a widget on a redacted page.
+          if (key === PDFName.of('Parent') && (!followFieldParent || dict instanceof PDFPageLeaf)) continue;
+          walk(value);
+        }
+      }
+    };
+    walk(node);
+    if (!node.get(RES)) walk(node.getInheritableAttribute(RES));
+    return { refs, pages };
+  };
+  const pageRef = i => src.getPage(i).ref.tag;
+  const redactedOrder = state.pageOrder.filter(isRedacted);
+  const redactedRefs = new Set(), redactedPages = new Set(redactedOrder.map(pageRef));
+  redactedOrder.forEach(i => reach(src.getPage(i).node, false).refs.forEach(r => redactedRefs.add(r)));
+  const flatten = new Set(state.pageOrder.filter(i => {
+    if (isRedacted(i)) return true;
+    const { refs, pages } = reach(src.getPage(i).node, true);
+    return [...refs].some(r => redactedRefs.has(r)) || [...pages].some(p => redactedPages.has(p));
+  }));
+  // A link that survives on a kept page still drags its target page, and through /Parent the
+  // page tree, into the copy. So inherited Resources are moved onto each page, stripped from
+  // the tree, and every flattened page is emptied before copying.
+  const tree = new Set();
+  src.getPages().forEach(({ node }) => {
+    if (!node.get(RES)) { const r = node.getInheritableAttribute(RES); if (r) node.set(RES, r); }
+    for (let p = node.Parent(); p && !tree.has(p); p = p.Parent()) tree.add(p);
   });
+  tree.forEach(t => t.delete(RES));
+  flatten.forEach(i => {
+    const node = src.getPage(i).node;
+    ['Contents', 'Resources', 'Annots', 'Thumb'].forEach(key => node.delete(PDFName.of(key)));
+  });
+  const out = await PDFDocument.create();
+  const keptOrder = state.pageOrder.filter(i => !flatten.has(i));
+  const keptPages = await out.copyPages(src, keptOrder);
+  const pjsDoc = await openPdfJsDoc(srcBytes);
+  try {
+    let keptIdx = 0;
+    for (const origIdx of state.pageOrder){
+      if (!flatten.has(origIdx)) { out.addPage(keptPages[keptIdx++]); continue; }
+      const pjsPage = await pjsDoc.getPage(origIdx + 1);
+      const canvas = document.createElement('canvas');
+      try {
+        const viewport = pjsPage.getViewport({ scale: RENDER_SCALE, rotation: pjsPage.rotate });
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const ctx = canvas.getContext('2d');
+        await pjsPage.render({ canvasContext: ctx, viewport }).promise;
+        ctx.fillStyle = '#000';
+        (state.redactions[origIdx] || []).forEach(b=>{
+          // Round outward so anti-aliased edges never leave a sliver of glyph visible.
+          const k = RENDER_SCALE / b.scale;
+          const x0 = Math.floor(b.x * k), y0 = Math.floor(b.y * k);
+          ctx.fillRect(x0, y0, Math.ceil((b.x + b.width) * k) - x0, Math.ceil((b.y + b.height) * k) - y0);
+        });
+        const blob = await new Promise((resolve, reject) => {
+          canvas.toBlob(b => (b ? resolve(b) : reject(new Error('Failed to encode redacted page.'))), 'image/png');
+        });
+        const img = await out.embedPng(await blob.arrayBuffer());
+        const w = viewport.width / RENDER_SCALE, h = viewport.height / RENDER_SCALE;
+        out.addPage([w, h]).drawImage(img, { x: 0, y: 0, width: w, height: h });
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+        if (typeof pjsPage.cleanup === 'function') pjsPage.cleanup();
+      }
+    }
+  } finally {
+    pjsDoc.destroy();
+  }
   return out.save();
 }
 
@@ -2052,7 +2163,7 @@ async function doEditText(){
   const form = new FormData();
   form.append('file', state.files[0]);
   form.append('edits', JSON.stringify(flatEdits));
-  const res = await fetch(`${getBackendUrl()}/api/apply-edits`, { method:'POST', body: form });
+  const res = await fetch(`${getBackendUrl()}/api/apply-edits`, { method:'POST', body: form, headers: { 'X-Requested-With': 'devshed-pdf' } });
   if (!res.ok){ const body = await res.json().catch(()=>({})); throw new Error(typeof body.detail === 'string' ? body.detail : `backend returned ${res.status}`); }
   const blob = await res.blob();
   return new Uint8Array(await blob.arrayBuffer());

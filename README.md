@@ -38,7 +38,7 @@ Preview locally: `sh scripts/build-site.sh /tmp/site/devshed && python -m http.s
 Install all Python tool dependencies and test/lint tools:
 
 ```sh
-python -m pip install pytest httpx ruff \
+python -m pip install pytest==9.2.0 httpx==0.28.1 ruff==0.17.6 pyyaml==6.0.4 \
   -r browser-pdf-tools/requirements.txt \
   -r ci-cost-optimizer/requirements.txt \
   -r doc2md-action/requirements.txt \
@@ -52,7 +52,8 @@ Run tests and linters locally:
 - Python tests: `pytest -q`
 - Python lint: `ruff check .`
 - Rust workspace tests & lint: `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
-- JS syntax: `node --check shared/devshed-theme.js browser-pdf-tools/app.js doc2md-action/site/app.js multicloud-free-tier/api/app/static/app.js`
+- JS syntax (`node --check` takes one file per call): `for f in shared/devshed-theme.js browser-pdf-tools/app.js doc2md-action/site/app.js multicloud-free-tier/api/app/static/app.js cloudflare/worker/index.js; do node --check "$f" || exit 1; done`
+- Minecraft config: `cargo run -q -p mc-gitops-rs -- validate-props minecraft-server-gitops/config/server.properties && cargo run -q -p mc-gitops-rs -- validate-json minecraft-server-gitops/config/banned-players.json`
 - Shell lint: `shellcheck -S warning scripts/*.sh minecraft-server-gitops/scripts/*.sh minecraft-server-gitops/scripts/runtime/*.sh multicloud-free-tier/api/bin/*.sh self-healing-deployment/scripts/*.sh`
 
 Please use Conventional Commits PR titles (under 72 chars) and see [CONTRIBUTING.md](.github/CONTRIBUTING.md) and [SECURITY.md](.github/SECURITY.md) before opening a PR.

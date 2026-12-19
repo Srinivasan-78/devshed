@@ -7,6 +7,12 @@ app_name: demo-service
 container_port: 8080
 host_port_active: 8080
 image_name: demo-service
+# Registry image to pull on every host (CI passes ghcr.io/<owner>/demo-service@sha256:...).
+# Empty = build app/ locally, which only works for ansible_connection=local.
+image_ref: ""
+# Pull credentials, read from the control node's env; empty = public image.
+registry_username: "{{ lookup('ansible.builtin.env', 'REGISTRY_USERNAME') }}"
+registry_password: "{{ lookup('ansible.builtin.env', 'REGISTRY_PASSWORD') }}"
 health_endpoint: /health
 health_retries: 5
 health_delay_seconds: 2

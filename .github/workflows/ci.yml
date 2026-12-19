@@ -38,7 +38,7 @@ jobs:
       - name: Install test & lint deps
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest httpx ruff pyyaml \
+          python -m pip install pytest==9.2.0 httpx==0.28.1 ruff==0.17.6 pyyaml==6.0.4 \
             -r browser-pdf-tools/requirements.txt \
             -r ci-cost-optimizer/requirements.txt \
             -r doc2md-action/requirements.txt \
@@ -92,3 +92,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run Cargo tests
         run: cargo test --workspace
+      # Not --strict: the sample config keeps spawn-protection=0 (a WARN). ops.json/whitelist.json ship a
+      # placeholder UUID the validator rejects by design (deploy refuses it), so only banned-players.json is checked.
+      - name: Validate committed Minecraft config
+        run: |
+          cargo run -q -p mc-gitops-rs -- validate-props minecraft-server-gitops/config/server.properties
+          cargo run -q -p mc-gitops-rs -- validate-json minecraft-server-gitops/config/banned-players.json

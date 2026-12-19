@@ -6,6 +6,7 @@ import sys
 import time
 
 BUILD_DIR = "build"
+MAX_OUTPUT_TOKENS = 8192  # hard cost cap; roomy because reasoning tokens can count against it
 
 SYSTEM_PROMPT = """You are a study-content scriptwriter for short vertical educational videos.
 Given source material on a topic, produce 12 concept chunks that teach the topic
@@ -82,6 +83,7 @@ def call_gemini(prompt, api_key):
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_PROMPT,
         response_mime_type="application/json",
+        max_output_tokens=MAX_OUTPUT_TOKENS,
     )
 
     last_err = None
@@ -136,6 +138,7 @@ def call_deepseek(prompt, api_key):
                     {"role": "user", "content": prompt},
                 ],
                 response_format={"type": "json_object"},
+                max_tokens=MAX_OUTPUT_TOKENS,
             )
             content = resp.choices[0].message.content if resp.choices else None
             if not content:

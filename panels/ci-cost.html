@@ -726,15 +726,12 @@ ci-cost optimize ..</pre>
       annualRoiBadge.textContent = `$${annualUsd.toFixed(2)}/yr saved · ${annualHours.toFixed(1)} hrs/yr`;
       co2SavedBadge.textContent = `${annualCo2Kg.toFixed(2)} kg CO2/yr`;
 
-      const badgeQuery = new URLSearchParams({
-        label: "CI ROI",
-        saved: `$${annualUsd.toFixed(0)}/yr`,
-        co2: `${annualCo2Kg.toFixed(2)}kg`,
-        hours: `${annualHours.toFixed(1)}h`,
-      }).toString();
-      const badgePath = `/devshed/api/badge?${badgeQuery}`;
-      lastRoiBadgeMarkdown = `[![CI Cost ROI](${badgePath})](https://github.com/Srinivasan-78/devshed)`;
       const svgText = `$${annualUsd.toFixed(0)}/yr · ${annualCo2Kg.toFixed(2)} kg CO2`;
+      // The worker reads only label/value/color. Always the production origin: location.origin
+      // would bake a *.pages.dev preview or file:// ("null") into a snippet meant for READMEs.
+      const badgeQuery = new URLSearchParams({ label: "CI ROI", value: svgText, color: "green" }).toString();
+      const badgeUrl = `https://srinidevops.com/devshed/api/badge?${badgeQuery}`;
+      lastRoiBadgeMarkdown = `[![CI Cost ROI](${badgeUrl})](https://github.com/Srinivasan-78/devshed)`;
       const mdCode = document.createElement("code");
       mdCode.textContent = lastRoiBadgeMarkdown;
       roiBadgePreviewEl.replaceChildren(buildRoiBadgeSvg("CI ROI", svgText), mdCode);

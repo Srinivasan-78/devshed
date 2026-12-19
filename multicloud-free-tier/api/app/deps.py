@@ -12,7 +12,14 @@ def current_user():
     uid = session.get("user_id")
     if not uid:
         return None
-    return db.query_one("SELECT id, email FROM users WHERE id = %(id)s", {"id": uid})
+    user = db.query_one(
+        "SELECT id, email, session_version FROM users WHERE id = %(id)s", {"id": uid}
+    )
+    # A logout bumps session_version, so older copies of this cookie stop working.
+    if user is None or user.get("session_version") != session.get("session_version"):
+        session.clear()
+        return None
+    return user
 
 
 def login_required(view):

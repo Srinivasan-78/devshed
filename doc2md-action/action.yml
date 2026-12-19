@@ -38,6 +38,14 @@ inputs:
     description: "Skip input files larger than this size in megabytes. 0 disables the limit."
     required: false
     default: "100"
+  max-uncompressed-mb:
+    description: "Skip zip-based inputs (zip, docx, xlsx, xlsm, pptx, epub) whose declared uncompressed size exceeds this many megabytes. 0 disables the limit."
+    required: false
+    default: "200"
+  max-zip-members:
+    description: "Skip zip-based inputs with more than this many archive members. 0 disables the limit."
+    required: false
+    default: "10000"
   compact:
     description: "Collapse blank lines, trim trailing whitespace and drop repeated page headers and footers to cut tokens."
     required: false
@@ -166,6 +174,8 @@ runs:
         INPUT_OCR_TOTAL_TIMEOUT: ${{ inputs.ocr-total-timeout }}
         INPUT_MIN_CHARS_PER_PAGE: ${{ inputs.min-chars-per-page }}
         INPUT_MAX_FILE_MB: ${{ inputs.max-file-mb }}
+        INPUT_MAX_UNCOMPRESSED_MB: ${{ inputs.max-uncompressed-mb }}
+        INPUT_MAX_ZIP_MEMBERS: ${{ inputs.max-zip-members }}
         INPUT_COMPACT: ${{ inputs.compact }}
         INPUT_MERGE_INTO: ${{ inputs.merge-into }}
         INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}

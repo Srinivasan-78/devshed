@@ -12,8 +12,11 @@ CREATE TABLE IF NOT EXISTS users (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     email           text UNIQUE NOT NULL,
     hashed_password text NOT NULL,
+    session_version integer NOT NULL DEFAULT 0,  -- bumped on logout; invalidates old session cookies
     created_at      timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version integer NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS cloud_credentials (
     id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
