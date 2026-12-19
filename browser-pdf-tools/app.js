@@ -1983,17 +1983,25 @@ async function doRedact(){
     if (obj instanceof PDFDict) return !obj.has(nm('Subtype')) && obj.values().every(isInert);
     return obj instanceof PDFNumber || obj instanceof PDFName || obj instanceof PDFBool || obj === PDFLib.PDFNull;
   };
-  // An [/ICCBased profile] colour space: the profile is reached only through this array shape.
+  // Safety comes from where an object is used, as in pdf.js, never from its own /Type: a stream
+  // labelled /Type /Font is still drawn if a page lists it as /Contents or an XObject.
   const isIcc = obj => obj instanceof PDFArray && obj.size() === 2 && obj.get(0) === nm('ICCBased');
-  const isSafeRoot = obj => {
-    if (isIcc(obj)) return true;
+  const isFontDict = obj => {
     const d = obj instanceof PDFStream ? obj.dict : obj;
     // pdf.js draws a Type0 with a Type3 descendant from the top dict's CharProcs/Resources.
     if (!(d instanceof PDFDict) || d.has(nm('CharProcs')) || d.has(nm('Resources'))) return false;
-    const type = d.get(nm('Type')), sub = d.get(nm('Subtype'));
+    const sub = d.get(nm('Subtype'));
     // Direct names only: an indirect /Subtype could resolve to Type3.
-    return type === nm('FontDescriptor') || (type === nm('Font') && sub instanceof PDFName && sub !== nm('Type3'));
+    return d.get(nm('Type')) === nm('Font') && sub instanceof PDFName && sub !== nm('Type3');
   };
+  // ctx: how the object is used. 'res' a Resources dict; 'fontmap'/'csmap' its /Font and
+  // /ColorSpace maps; 'font' a font-map entry; 'cs' a colour space.
+  const childCtx = (ctx, key) =>
+    ctx === 'res' ? (key === nm('Font') ? 'fontmap' : key === nm('ColorSpace') ? 'csmap' : null)
+      : ctx === 'fontmap' ? 'font'
+        : ctx === 'csmap' ? 'cs'
+          : key === nm('Resources') ? 'res' : key === nm('ColorSpace') ? 'cs' : null;
+  const safeAs = (ctx, obj) => (ctx === 'font' && isFontDict(obj)) || (ctx === 'cs' && isIcc(obj));
   // copyPages copies inherited Resources/MediaBox/CropBox/Rotate from the page tree onto each
   // page, so move them onto the leaves now and strip the tree: the walk then sees exactly what
   // gets copied. pdf-lib also parses any dict typed /Page or /Pages as a page object; only the
@@ -2015,8 +2023,8 @@ async function doRedact(){
   const reach = (node, kept) => {
     const refs = new Set(), pages = new Set(), seenContent = new Set(), seenSafe = new Set();
     let unreadable = false;
-    // safe: below a font/profile (redacted side only).
-    const walk = (obj, safe) => {
+    // safe: below a font or ICC profile used as such (redacted side only).
+    const walk = (obj, safe, ctx) => {
       // pdf-lib can't see inside an object it failed to parse, but pdf.js may still draw it.
       if (obj instanceof PDFInvalidObject) { unreadable = true; return; }
       if (obj instanceof PDFRef) {
@@ -2024,25 +2032,29 @@ async function doRedact(){
         if (target === undefined || target instanceof PDFInvalidObject) { unreadable = true; return; }
         // Page objects (link /Dest, annot /P) are noted, never followed.
         if (realPageTags.has(obj.tag)) { pages.add(obj.tag); return; }
-        if (treeTags.has(obj.tag)) return;
-        const nowSafe = !kept && (safe || isSafeRoot(target));
+        // copyPages copies a page-tree node whole, Kids included, so only the redacted side stops.
+        if (!kept && treeTags.has(obj.tag)) return;
+        const nowSafe = !kept && (safe || safeAs(ctx, target));
         if (kept || !(nowSafe || isInert(target))) refs.add(obj.tag);
         const seen = nowSafe ? seenSafe : seenContent;
         if (seen.has(obj.tag) || seenContent.has(obj.tag)) return;
         seen.add(obj.tag);
-        walk(target, nowSafe);
+        walk(target, nowSafe, ctx);
       } else if (obj instanceof PDFArray) {
-        obj.asArray().forEach(v => walk(v, safe || (!kept && isIcc(obj))));
+        const iccSafe = !kept && ctx === 'cs' && isIcc(obj);
+        obj.asArray().forEach(v => walk(v, safe || iccSafe, ctx === 'cs' ? 'cs' : null));
       } else if (obj instanceof PDFDict || obj instanceof PDFStream) {
         const dict = obj instanceof PDFStream ? obj.dict : obj;
+        const dictSafe = safe || (!kept && safeAs(ctx, obj));
         for (const [k, value] of dict.entries()) {
-          // Widget /Parent -> field /Kids can reach a widget on a redacted page.
-          if (k === nm('Parent') && (!kept || realLeaves.has(dict))) continue;
-          walk(value, safe);
+          // A page's /Parent is the tree, handled above. Any other /Parent (a widget's field,
+          // which holds its /V value) is followed on both sides.
+          if (k === nm('Parent') && realLeaves.has(dict)) continue;
+          walk(value, dictSafe, childCtx(ctx, k));
         }
       }
     };
-    walk(node, false);
+    walk(node, false, null);
     return { refs, pages, unreadable };
   };
   const pageRef = i => src.getPage(i).ref.tag;
