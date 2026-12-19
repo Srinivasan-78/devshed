@@ -173,6 +173,7 @@ All optional — the defaults are sensible.
 | `ocr` | `auto` | `auto` reads scans only when a page has no text, `always` reads every page as an image (slow), `off` never does |
 | `ocr-lang` | `eng` | Language of the scans. Combine with `+`, e.g. `eng+deu` |
 | `ocr-dpi` | `200` | Higher values read small print better but take longer |
+| `ocr-total-timeout` | `600` | Most seconds spent on OCR per document; later pages are skipped with a warning. `0` means no limit |
 | `min-chars-per-page` | `100` | A PDF page with fewer characters than this is treated as a scan |
 | `max-file-mb` | `100` | Files bigger than this are skipped. `0` means no limit |
 | `compact` | `true` | Strips blank lines and the headers and footers repeated on every page |

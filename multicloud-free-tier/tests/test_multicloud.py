@@ -687,3 +687,47 @@ def test_app_db_closes_broken_connection_on_operational_error(monkeypatch):
 
     assert len(putconn_calls) == 1
     assert putconn_calls[0][1] is True
+
+
+@pytest.mark.parametrize("exc_name", ["QueryCanceled", "SerializationFailure", "DeadlockDetected"])
+def test_app_db_keeps_healthy_connection_on_cancel_or_rollback_error(monkeypatch, exc_name):
+    import psycopg2
+    import psycopg2.errors
+    from app import db as app_db
+
+    exc_cls = getattr(psycopg2.errors, exc_name)
+    putconn_calls = []
+    rollbacks = []
+
+    class FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, *_a, **_kw):
+            raise exc_cls("canceling statement")
+
+    class FakeConn:
+        closed = 0
+
+        def cursor(self, **_kw):
+            return FakeCursor()
+
+        def rollback(self):
+            rollbacks.append(True)
+
+    class FakePool:
+        def getconn(self):
+            return FakeConn()
+
+        def putconn(self, conn, close=False):
+            putconn_calls.append((conn, close))
+
+    monkeypatch.setattr(app_db, "_POOL", FakePool())
+    with pytest.raises(exc_cls):
+        app_db.query_one("SELECT 1")
+
+    assert rollbacks == [True]
+    assert putconn_calls[0][1] is False

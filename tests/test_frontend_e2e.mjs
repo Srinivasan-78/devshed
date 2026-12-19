@@ -108,6 +108,8 @@ test("doc2md-action/site/app.js guards CDN globals and self-healing allowlists s
 test("cloudflare/_headers CSP permits blob workers, blob frame downloads, and same-origin framing", () => {
   const headers = readRel("cloudflare/_headers");
   assert.match(headers, /worker-src[^;\n]*blob:/);
+  // Blob workers need worker-src only; blob: in script-src would allow injected blob scripts.
+  assert.doesNotMatch(headers, /script-src[^;\n]*blob:/);
   assert.match(headers, /frame-src[^;\n]*blob:/);
   assert.match(headers, /frame-ancestors\s+'self'/);
 });
@@ -146,6 +148,13 @@ test("UX & a11y: contrast, CSS vars, standalone theme toggle, focus, touch targe
   assert.match(pdfHtml, /<dialog id="inputDialog"/);
 
   const pdfJs = readRel("browser-pdf-tools/app.js");
-  assert.doesNotMatch(pdfJs, /\bprompt\(/);
+  // prompt() allowed only as the no-<dialog> fallback.
+  assert.equal((pdfJs.match(/\bprompt\(/g) || []).length, 1);
+  assert.match(pdfJs, /typeof dlg\.showModal !== 'function'\)[\s\S]{0,200}window\.prompt\(/);
+  assert.doesNotMatch(pdfJs, /\b(confirm|alert)\(/);
+  assert.match(pdfJs, /await enterWorkspace\(\);[\s\S]{0,200}backendCfgBtn/);
+
+  assert.match(themeCss, /\.cmd-close\s*\{[^}]*min-width:\s*2\.75rem[^}]*min-height:\s*2\.75rem/);
+  assert.doesNotMatch(readRel("panels/ci-cost.html"), /\.sev-med\s*\{[^}]*border:[^;]*--c-signal\)/);
   assert.match(pdfJs, /function openTextInputDialog\(/);
 });

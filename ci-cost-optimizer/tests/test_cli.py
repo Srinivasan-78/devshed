@@ -121,3 +121,155 @@ def test_cli_open_pr_rejects_dash_branch_and_handles_timeout(tmp_path: Path, mon
     rc_timeout = main(["open-pr", str(tmp_path), "--branch", "chore/test"])
     assert rc_timeout == 1
     assert "open-pr failed:" in capsys.readouterr().err
+
+
+def test_cli_open_pr_rolls_back_when_commit_times_out(tmp_path: Path, monkeypatch, capsys) -> None:
+    import subprocess
+
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    wf = wf_dir / "ci.yml"
+    original = "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"
+    wf.write_text(original, encoding="utf-8")
+    lock = tmp_path / ".git" / "index.lock"
+    calls: list[list[str]] = []
+
+    def _fake_run(cmd, **_kw):
+        calls.append(cmd)
+        if cmd[:2] == ["git", "commit"]:
+            lock.parent.mkdir(exist_ok=True)
+            lock.write_text("", encoding="utf-8")  # what a killed git leaves behind
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=30)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    rc = main(["open-pr", str(tmp_path), "--branch", "chore/test"])
+
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "open-pr failed:" in err
+    assert wf.read_text(encoding="utf-8") == original
+    assert lock.exists() and "index.lock exists" in err  # never deleted: may not be ours
+    assert ["git", "checkout", "-q", "-"] in calls
+    assert ["git", "branch", "-D", "chore/test"] in calls
+    assert not any(c[:2] == ["git", "push"] for c in calls)
+
+
+def test_cli_open_pr_rollback_keeps_preexisting_index_lock(tmp_path: Path, monkeypatch, capsys) -> None:
+    import subprocess
+
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "ci.yml").write_text(
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+        encoding="utf-8",
+    )
+    lock = tmp_path / ".git" / "index.lock"
+    lock.parent.mkdir()
+    lock.write_text("", encoding="utf-8")
+
+    def _fake_run(cmd, **_kw):
+        if cmd[:2] == ["git", "commit"]:
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=30)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    assert main(["open-pr", str(tmp_path), "--branch", "chore/test"]) == 1
+    assert lock.exists()
+    assert "index.lock exists" in capsys.readouterr().err
+
+
+def test_cli_open_pr_keeps_branch_when_push_times_out(tmp_path: Path, monkeypatch, capsys) -> None:
+    import subprocess
+
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "ci.yml").write_text(
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+        encoding="utf-8",
+    )
+    calls: list[list[str]] = []
+
+    def _fake_run(cmd, **_kw):
+        calls.append(cmd)
+        if cmd[:2] == ["git", "push"]:
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=60)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    assert main(["open-pr", str(tmp_path), "--branch", "chore/test"]) == 1
+    assert "may exist on origin" in capsys.readouterr().err
+    assert ["git", "branch", "-D", "chore/test"] not in calls
+
+
+def test_cli_open_pr_rolls_back_when_push_is_rejected(tmp_path: Path, monkeypatch, capsys) -> None:
+    import subprocess
+
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "ci.yml").write_text(
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+        encoding="utf-8",
+    )
+    calls: list[list[str]] = []
+
+    def _fake_run(cmd, **_kw):
+        calls.append(cmd)
+        if cmd[:2] == ["git", "push"]:
+            raise subprocess.CalledProcessError(1, cmd, stderr="rejected")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    assert main(["open-pr", str(tmp_path), "--branch", "chore/test"]) == 1
+    assert ["git", "branch", "-D", "chore/test"] in calls
+
+
+def _git(repo: Path, *args: str) -> str:
+    import subprocess
+
+    return subprocess.run(["git", *args], cwd=repo, check=True, text=True, capture_output=True).stdout
+
+
+def _real_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    wf_dir = repo / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "ci.yml").write_text(
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+        encoding="utf-8",
+    )
+    (repo / "notes.txt").write_text("base", encoding="utf-8")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    _git(repo, "remote", "add", "origin", str(tmp_path / "no-such-remote"))
+    return repo
+
+
+def test_cli_open_pr_rollback_keeps_users_unrelated_staged_work(tmp_path: Path, monkeypatch) -> None:
+    repo = _real_repo(tmp_path)
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "t")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "t@t")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "t")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "t@t")
+    (repo / "notes.txt").write_text("USERWORK", encoding="utf-8")
+    _git(repo, "add", "notes.txt")
+    wf_before = (repo / ".github" / "workflows" / "ci.yml").read_bytes()
+
+    assert main(["open-pr", str(repo), "--branch", "chore/x"]) == 1  # push to missing remote fails
+
+    assert _git(repo, "branch", "--show-current").strip() == "main"
+    assert "chore/x" not in _git(repo, "branch")
+    assert (repo / "notes.txt").read_text(encoding="utf-8") == "USERWORK"
+    assert _git(repo, "diff", "--cached", "--name-only").split() == ["notes.txt"]
+    assert (repo / ".github" / "workflows" / "ci.yml").read_bytes() == wf_before
+
+
+def test_cli_open_pr_refuses_dirty_workflow_files(tmp_path: Path, capsys) -> None:
+    repo = _real_repo(tmp_path)
+    wf = repo / ".github" / "workflows" / "ci.yml"
+    wf.write_text(wf.read_text(encoding="utf-8") + "# local edit\n", encoding="utf-8")
+
+    assert main(["open-pr", str(repo), "--branch", "chore/x"]) == 1
+    assert "commit or stash your workflow changes" in capsys.readouterr().err
+    assert "chore/x" not in _git(repo, "branch")

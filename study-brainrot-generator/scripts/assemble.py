@@ -7,6 +7,7 @@ short-form videos rather than one over-long one.
 import concurrent.futures
 import glob
 import json
+import math
 import os
 import random
 import re
@@ -37,7 +38,7 @@ def _env_float(name, default, minimum=0.1):
         return default
     try:
         val = float(raw)
-        return val if val >= minimum else default
+        return val if math.isfinite(val) and val >= minimum else default
     except ValueError:
         return default
 

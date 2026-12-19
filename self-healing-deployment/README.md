@@ -15,7 +15,7 @@ production microservices at Thomson Reuters into an open, runnable demo.
 Think of a shop with two identical rooms and one front door.
 
 ```
-            ┌──────────────── FRONT DOOR (port 8080) ────────────────┐
+            ┌──────── FRONT DOOR (127.0.0.1:8080, loopback) ─────────┐
             │                                                        │
    ┌────────▼─────────┐                              ┌───────────────▼──┐
    │  ACTIVE room     │                              │  PREVIOUS room   │
@@ -64,7 +64,7 @@ flowchart TD
     B --> C[Ansible: build a Docker image of the new version]
     C -->|build failed| Z1[Nothing was touched.<br/>Old version still serving.<br/>Log failed, fail the run]
     C -->|build OK| D[Stop the current version<br/>and rename it previous]
-    D --> E[Start the new version on port 8080<br/>named active]
+    D --> E[Start the new version on 127.0.0.1:8080<br/>named active]
     E --> F[Health gate: validate.py knocks on /health]
     F -->|HTTP 200 + status healthy + fast enough| G[Delete the previous container<br/>Log success]
     F -->|anything else, after all retries| H[Rollback role]
@@ -119,7 +119,7 @@ Run it by hand against anything:
 
 ```bash
 python3 healthcheck/validate.py \
-  --url http://localhost:8080/health \
+  --url http://127.0.0.1:8080/health \
   --retries 5 --delay 2 --timeout 3 --backoff 1.5 --max-response-ms 1500
 ```
 
@@ -233,7 +233,7 @@ All tunable values live in one place, `ansible/group_vars/all.yml`:
 | Setting | Default | Meaning |
 |---|---|---|
 | `app_name` | `demo-service` | Container name prefix (`-active` / `-previous`) |
-| `host_port_active` | `8080` | The "front door" port |
+| `host_port_active` | `8080` | Host port for the active container, bound to `127.0.0.1` only (put a reverse proxy in front to expose it) |
 | `health_endpoint` | `/health` | What the inspector knocks on |
 | `health_retries` | `5` | How many times before giving up |
 | `health_delay_seconds` | `2` | Wait after the first failed attempt |
@@ -241,6 +241,14 @@ All tunable values live in one place, `ansible/group_vars/all.yml`:
 | `health_timeout_seconds` | `3` | Give up on a single request after this long |
 | `health_max_response_ms` | `1500` | Slower than this counts as unhealthy |
 | `target_version` / `force_fail` | `v1` / `false` | Defaults, overridden per run with `-e` |
+
+`scripts/deploy.sh` reads the same knobs from the environment (`HOST_PORT`,
+`CONTAINER_PORT`, ...) plus two resource caps:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CONTAINER_MEMORY_LIMIT` | `256m` | `docker run --memory` for the active container |
+| `CONTAINER_CPU_LIMIT` | `0.5` | `docker run --cpus` for the active container |
 
 Secrets are kept separately in `ansible/group_vars/vault.yml`, which in a real
 deployment is encrypted with `ansible-vault encrypt` and decrypted at run time.

@@ -18,6 +18,11 @@ _DSN = settings.DATABASE_URL.replace("postgresql+psycopg2://", "postgresql://")
 _POOL = None
 _POOL_LOCK = threading.Lock()
 _CONNECT_TIMEOUT_SECONDS = 10
+# OperationalError subclasses raised by the server mid-statement; the connection itself is fine.
+_HEALTHY_CONN_ERRORS = (
+    psycopg2.extensions.QueryCanceledError,
+    psycopg2.extensions.TransactionRollbackError,
+)
 
 
 def _get_pool():
@@ -40,13 +45,13 @@ def _cursor(commit):
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             yield cur
         conn.commit() if commit else conn.rollback()
-    except (psycopg2.OperationalError, psycopg2.InterfaceError):
-        broken = True
+    except (psycopg2.OperationalError, psycopg2.InterfaceError) as exc:
+        broken = not isinstance(exc, _HEALTHY_CONN_ERRORS)
         if not getattr(conn, "closed", True):
             try:
                 conn.rollback()
             except psycopg2.Error:
-                pass
+                broken = True
         raise
     except Exception:
         if not getattr(conn, "closed", True):

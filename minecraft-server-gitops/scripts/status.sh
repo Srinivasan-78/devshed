@@ -13,6 +13,8 @@ source "$REPO_DIR/scripts/lib.sh"
   port="$(grep -m1 '^server-port=' "$MC_ROOT/server.properties" 2>/dev/null | cut -d= -f2 | tr -d '\r' || true)"
   level="$(grep -m1 '^level-name=' "$MC_ROOT/server.properties" 2>/dev/null | cut -d= -f2- | tr -d '\r' || true)"
   level="${level:-world}"
+  # Same rules as backup.sh: never hand an option-like or path-escaping name to du.
+  case "$level" in -*|.|..|*/*|*..*) level="" ;; esac
 
   printf '### Minecraft server\n\n'
   printf '| Field | Value |\n|---|---|\n'
@@ -26,7 +28,7 @@ source "$REPO_DIR/scripts/lib.sh"
       "${mc_version:-unknown}"
   fi
   printf '| Port | %s |\n' "${port:-n/a}"
-  printf '| World size | %s |\n' "$(du -sh "$MC_ROOT/$level" 2>/dev/null | cut -f1 || echo n/a)"
+  printf '| World size | %s |\n' "$({ [ -n "$level" ] && du -sh -- "$MC_ROOT/$level" 2>/dev/null; } | cut -f1 | grep . || echo n/a)"
 }
 
 # Fenced: this is appended to $GITHUB_STEP_SUMMARY, where unfenced log lines

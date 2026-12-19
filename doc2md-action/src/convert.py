@@ -18,8 +18,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from glob import glob
 from pathlib import Path
@@ -75,6 +77,7 @@ class Config:
     fail_on_error: bool
     llms_txt: bool = False
     token_budget: int = 0
+    ocr_total_timeout: int = 600
 
 
 @dataclass
@@ -254,7 +257,7 @@ def compact_markdown(text: str) -> str:
 
 def approx_tokens(text: str) -> int:
     """Rough token estimate: about four characters per token for English prose."""
-    return max(1, round(len(text) / 4))
+    return max(1, round(len(text) / 4)) if text else 0  # same as Rust estimate_tokens
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +278,23 @@ def tesseract_available() -> bool:
         return _tesseract_available
 
 
-def ocr_image_bytes(data: bytes, cfg: Config) -> str:
+def ocr_deadline(cfg: Config) -> float:
+    """Monotonic time after which OCR stops for the current document; 0 disables the cap."""
+    return time.monotonic() + cfg.ocr_total_timeout if cfg.ocr_total_timeout > 0 else float("inf")
+
+
+def ocr_budget_warning(cfg: Config) -> str:
+    return f"OCR time budget of {cfg.ocr_total_timeout}s exceeded, remaining pages not OCRed"
+
+
+def _warn_once(result: Result, warning: str) -> None:
+    if warning not in result.warnings:
+        result.warnings.append(warning)
+
+
+def ocr_image_bytes(
+    data: bytes, cfg: Config, deadline: float = float("inf"), on_skip: Callable[[], None] | None = None
+) -> str:
     import pytesseract
     from PIL import Image, ImageSequence
 
@@ -283,6 +302,10 @@ def ocr_image_bytes(data: bytes, cfg: Config) -> str:
     with Image.open(io.BytesIO(data)) as image:
         # Multi-page TIFFs and animated GIFs carry text on every frame, not just the first.
         for frame in ImageSequence.Iterator(image):
+            if time.monotonic() >= deadline:
+                if on_skip:
+                    on_skip()
+                break
             if frame.mode not in {"L", "RGB"}:
                 frame = frame.convert("RGB")
             text = pytesseract.image_to_string(frame, lang=cfg.ocr_lang, timeout=60).strip()
@@ -307,16 +330,21 @@ def convert_pdf(path: Path, cfg: Config, result: Result) -> str:
         pages: list[str] = []
         dpi = min(max(cfg.ocr_dpi, 72), 600)
         zoom = dpi / 72.0
+        deadline = ocr_deadline(cfg)
 
         for page in doc:
             text = page.get_text("text").strip()
             needs_ocr = cfg.ocr == "always" or (
                 cfg.ocr == "auto" and len(text) < cfg.min_chars_per_page
             )
-            if needs_ocr and tesseract_available():
+            if needs_ocr and time.monotonic() >= deadline:
+                _warn_once(result, ocr_budget_warning(cfg))
+            elif needs_ocr and tesseract_available():
                 try:
                     pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
-                    ocr_text = ocr_image_bytes(pixmap.tobytes("png"), cfg)
+                    ocr_text = ocr_image_bytes(
+                        pixmap.tobytes("png"), cfg, deadline, on_skip=lambda: _warn_once(result, ocr_budget_warning(cfg))
+                    )
                     # Keep whichever extraction actually produced more content.
                     if len(ocr_text) > len(text):
                         text = ocr_text
@@ -351,7 +379,9 @@ def convert_image(path: Path, cfg: Config, result: Result) -> str:
     if not tesseract_available():
         result.warnings.append("tesseract not installed, image produced no text")
         return ""
-    text = ocr_image_bytes(path.read_bytes(), cfg)
+    deadline = ocr_deadline(cfg)
+    # Warn only when a frame was actually skipped, not merely when the clock ran past the deadline.
+    text = ocr_image_bytes(path.read_bytes(), cfg, deadline, on_skip=lambda: _warn_once(result, ocr_budget_warning(cfg)))
     result.ocr_used = bool(text)
     return text
 
@@ -630,6 +660,7 @@ def load_config(argv: list[str] | None = None) -> Config:
         fail_on_error=env_bool("INPUT_FAIL_ON_ERROR", False),
         llms_txt=llms_txt,
         token_budget=max(0, token_budget),
+        ocr_total_timeout=max(0, env_int("INPUT_OCR_TOTAL_TIMEOUT", 600)),
     )
 
 

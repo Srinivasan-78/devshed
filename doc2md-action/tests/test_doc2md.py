@@ -277,3 +277,102 @@ def test_convert_one_missing_file_records_failed_instead_of_crashing(tmp_path):
     assert result.status == "failed"
     assert "FileNotFoundError" in result.error
     assert doc == ""
+
+
+def test_convert_pdf_stops_ocr_after_total_document_budget(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import pymupdf
+
+    pdf = tmp_path / "scan.pdf"
+    doc = pymupdf.open()
+    for _ in range(5):
+        doc.new_page()
+    doc.save(pdf)
+    doc.close()
+
+    now = [0.0]
+    ocr_calls = []
+
+    def fake_ocr(_data, _cfg, _deadline=float("inf"), on_skip=None):
+        ocr_calls.append(now[0])
+        now[0] += 40.0  # each page burns 40s of the budget
+        return f"ocr text {len(ocr_calls)}"
+
+    monkeypatch.setattr(convert, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(convert, "tesseract_available", lambda: True)
+    monkeypatch.setattr(convert, "ocr_image_bytes", fake_ocr)
+    cfg = convert.Config(
+        patterns=[],
+        output_dir=tmp_path,
+        ocr="always",
+        ocr_lang="eng",
+        ocr_dpi=72,
+        min_chars_per_page=100,
+        max_file_bytes=0,
+        compact=False,
+        merge_into="",
+        fail_on_error=False,
+        ocr_total_timeout=100,
+    )
+    result = convert.Result(source=str(pdf))
+    body = convert.convert_pdf(pdf, cfg, result)
+
+    assert len(ocr_calls) == 3  # pages 1-3 start before t=100s; pages 4-5 are skipped
+    assert "ocr text 3" in body and "## Page 4" not in body
+    assert result.warnings == [convert.ocr_budget_warning(cfg)]
+
+
+def test_load_config_reads_ocr_total_timeout(monkeypatch):
+    monkeypatch.setenv("INPUT_OCR_TOTAL_TIMEOUT", "42")
+    assert convert.load_config([]).ocr_total_timeout == 42
+    monkeypatch.setenv("INPUT_OCR_TOTAL_TIMEOUT", "-5")
+    assert convert.load_config([]).ocr_total_timeout == 0
+    monkeypatch.delenv("INPUT_OCR_TOTAL_TIMEOUT")
+    assert convert.load_config([]).ocr_total_timeout == 600
+
+
+def test_ocr_budget_warns_only_when_a_frame_is_skipped(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import pytesseract
+    from PIL import Image
+
+    gif = tmp_path / "two.gif"
+    frames = [Image.new("L", (8, 8), c) for c in (0, 255)]
+    frames[0].save(gif, save_all=True, append_images=frames[1:])
+
+    now = [0.0]
+
+    def fake_tess(_frame, lang=None, timeout=None):
+        now[0] += 40.0  # each frame burns 40s
+        return f"frame {now[0]}"
+
+    monkeypatch.setattr(convert, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(convert, "tesseract_available", lambda: True)
+    monkeypatch.setattr(pytesseract, "image_to_string", fake_tess)
+
+    def run(budget):
+        now[0] = 0.0
+        cfg = convert.Config(
+            patterns=[], output_dir=tmp_path, ocr="always", ocr_lang="eng", ocr_dpi=72,
+            min_chars_per_page=100, max_file_bytes=0, compact=False, merge_into="",
+            fail_on_error=False, ocr_total_timeout=budget,
+        )
+        result = convert.Result(source=str(gif))
+        convert.convert_image(gif, cfg, result)
+        return result.warnings, cfg
+
+    # Budget 50s: frame 1 runs (t=0), frame 2 starts at t=40 < 50 and runs; clock ends at 80 but nothing skipped.
+    warnings, _ = run(50)
+    assert warnings == []
+    # Budget 30s: frame 2 would start at t=40 >= 30, so it is skipped and warned once.
+    warnings, cfg = run(30)
+    assert warnings == [convert.ocr_budget_warning(cfg)]
+
+
+def test_approx_tokens_matches_rust_estimate_tokens():
+    assert convert.approx_tokens("") == 0
+    assert convert.approx_tokens("hi") == 1
+    assert convert.approx_tokens("0123456789") == 2  # 2.5 rounds to even
+    assert convert.approx_tokens("01234567890123") == 4  # 3.5 rounds to even

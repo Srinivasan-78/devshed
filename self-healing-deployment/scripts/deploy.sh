@@ -54,7 +54,7 @@ run_validate() {
 restore_previous_container() {
   local failure_reason="$1"
   docker rm -f "$APP_NAME-active" 2>/dev/null || true
-  if docker ps -aq --filter "name=^/${APP_NAME}-previous$" | grep -q .; then
+  if [ -n "$(docker ps -aq --filter "name=^/${APP_NAME}-previous$")" ]; then
     if docker rename "$APP_NAME-previous" "$APP_NAME-active" && docker start "$APP_NAME-active" >/dev/null; then
       run_log_event --status rollback --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "$failure_reason" || true
       echo "Rollback restored successfully."
@@ -82,7 +82,7 @@ fi
 
 # 2. Demote current active container to previous slot
 docker rm -f "$APP_NAME-previous" 2>/dev/null || true
-if docker ps -aq --filter "name=^/${APP_NAME}-active$" | grep -q .; then
+if [ -n "$(docker ps -aq --filter "name=^/${APP_NAME}-active$")" ]; then
   echo "Demoting current active container to previous..."
   if ! docker stop "$APP_NAME-active" >/dev/null; then
     echo "Failed to stop active container." >&2
@@ -112,9 +112,9 @@ if ! docker run -d --name "$APP_NAME-active" \
 fi
 
 # 4. Health check validation gate
-echo "Validating health check at http://localhost:$HOST_PORT$HEALTH_ENDPOINT..."
+echo "Validating health check at http://127.0.0.1:$HOST_PORT$HEALTH_ENDPOINT..."
 if run_validate \
-  --url "http://localhost:$HOST_PORT$HEALTH_ENDPOINT" \
+  --url "http://127.0.0.1:$HOST_PORT$HEALTH_ENDPOINT" \
   --retries 5 --delay 2 --timeout 3 --backoff 1.5 --max-response-ms 1500; then
   echo "Health check succeeded. Discarding previous container."
   docker rm -f "$APP_NAME-previous" 2>/dev/null || true

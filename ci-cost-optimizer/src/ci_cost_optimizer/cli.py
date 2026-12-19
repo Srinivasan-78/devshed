@@ -195,7 +195,21 @@ def main(argv: list[str] | None = None) -> int:
             print(pr_body)
             return 0
 
+        originals = {wf: wf.read_bytes() for wf in files}
+        branch_created = push_started = False
         try:
+            # Uncommitted edits to these files would be swept into the PR and lost on rollback.
+            dirty = subprocess.run(
+                ["git", "status", "--porcelain", "--", *(wf.relative_to(root).as_posix() for wf in files)],
+                cwd=root,
+                check=True,
+                text=True,
+                capture_output=True,
+                timeout=30,
+            ).stdout.strip()
+            if dirty:
+                print("open-pr failed: commit or stash your workflow changes first:\n" + dirty, file=sys.stderr)
+                return 1
             subprocess.run(
                 ["git", "checkout", "-b", args.branch],
                 cwd=root,
@@ -204,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
                 capture_output=True,
                 timeout=30,
             )
+            branch_created = True
             changed_paths: list[str] = []
             for wf in files:
                 _, changes = optimize_workflow_file(
@@ -216,6 +231,7 @@ def main(argv: list[str] | None = None) -> int:
 
             if not changed_paths:
                 print("All workflows are already optimized; no PR needed.")
+                _rollback_open_pr(root, args.branch, originals)
                 return 0
 
             subprocess.run(
@@ -227,13 +243,14 @@ def main(argv: list[str] | None = None) -> int:
                 timeout=30,
             )
             subprocess.run(
-                ["git", "commit", "-m", args.title],
+                ["git", "commit", "-m", args.title, "--", *changed_paths],
                 cwd=root,
                 check=True,
                 text=True,
                 capture_output=True,
                 timeout=30,
             )
+            push_started = True
             subprocess.run(
                 ["git", "push", "-u", "origin", args.branch],
                 cwd=root,
@@ -258,9 +275,40 @@ def main(argv: list[str] | None = None) -> int:
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as exc:
             err = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
             print(f"open-pr failed: {err}", file=sys.stderr)
+            push_failed_cleanly = isinstance(exc, subprocess.CalledProcessError) and exc.cmd[:2] == ["git", "push"]
+            if branch_created and (not push_started or push_failed_cleanly):
+                _rollback_open_pr(root, args.branch, originals)
+            elif push_started:
+                # A timed-out push may already have reached the remote: keep the local branch to match it.
+                print(f"warning: branch {args.branch!r} may exist on origin; check before re-running", file=sys.stderr)
             return 1
 
     return 1
+
+
+def _rollback_open_pr(root: Path, branch: str, originals: dict[Path, bytes]) -> None:
+    """Best-effort undo of a failed open-pr: restore workflows, leave and delete the branch."""
+    lock = root / ".git" / "index.lock"
+    if lock.exists():
+        # Never delete it: another git process or IDE may own it.
+        print(f"warning: {lock} exists; remove it manually if no git process is running", file=sys.stderr)
+    ok = True
+    # Workflows were clean at start, so resetting them to HEAD drops only what open-pr staged.
+    paths = [wf.relative_to(root).as_posix() for wf in originals]
+    for cmd in (["git", "checkout", "-q", "-"], ["git", "reset", "-q", "--", *paths]):
+        try:
+            subprocess.run(cmd, cwd=root, check=True, text=True, capture_output=True, timeout=30)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
+            ok = False
+    for wf, data in originals.items():
+        wf.write_bytes(data)
+    if ok:
+        try:
+            subprocess.run(["git", "branch", "-D", branch], cwd=root, check=True, text=True, capture_output=True, timeout=30)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
+            ok = False
+    if not ok:
+        print(f"warning: rollback incomplete; check `git status` and branch {branch!r}", file=sys.stderr)
 
 
 if __name__ == "__main__":

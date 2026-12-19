@@ -233,3 +233,38 @@ jobs:
         encoding="utf-8",
     )
     assert analyze_workflow_file(wf_expr, tmp_path) == []
+
+
+def test_windows_signals_match_choco_exe_and_chocolatey_action(tmp_path: Path) -> None:
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    wf = wf_dir / "win.yml"
+    wf.write_text(
+        """name: WinChoco
+on:
+  push:
+    paths-ignore: ['**.md']
+concurrency:
+  group: g
+  cancel-in-progress: true
+jobs:
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - run: choco.exe install foo
+  action:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: crazy-max/ghaction-chocolatey@v3
+  candy:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo chocolate
+""",
+        encoding="utf-8",
+    )
+    os_jobs = {f.job_id for f in analyze_workflow_file(wf, tmp_path) if f.rule_id == RuleId.EXPENSIVE_RUNNER_OS}
+    assert os_jobs == {"candy"}

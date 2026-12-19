@@ -26,6 +26,10 @@ inputs:
     description: "Rasterisation DPI used when OCRing PDF pages."
     required: false
     default: "200"
+  ocr-total-timeout:
+    description: "Maximum seconds of OCR per document; remaining pages are skipped with a warning. 0 disables the limit."
+    required: false
+    default: "600"
   min-chars-per-page:
     description: "Below this many extracted characters per PDF page, auto OCR kicks in."
     required: false
@@ -159,6 +163,7 @@ runs:
         INPUT_OCR: ${{ inputs.ocr }}
         INPUT_OCR_LANG: ${{ inputs.ocr-lang }}
         INPUT_OCR_DPI: ${{ inputs.ocr-dpi }}
+        INPUT_OCR_TOTAL_TIMEOUT: ${{ inputs.ocr-total-timeout }}
         INPUT_MIN_CHARS_PER_PAGE: ${{ inputs.min-chars-per-page }}
         INPUT_MAX_FILE_MB: ${{ inputs.max-file-mb }}
         INPUT_COMPACT: ${{ inputs.compact }}
