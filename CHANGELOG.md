@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.3](https://github.com/Srinivasan-78/devshed/compare/v0.7.2...v0.7.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* close gaps from review of [#222](https://github.com/Srinivasan-78/devshed/issues/222)-[#224](https://github.com/Srinivasan-78/devshed/issues/224) ([#225](https://github.com/Srinivasan-78/devshed/issues/225)) ([cdd680a](https://github.com/Srinivasan-78/devshed/commit/cdd680a512c4da7d30dd7147a1d4ba5b1a2a7c58))
+* production-readiness audit fixes ([#227](https://github.com/Srinivasan-78/devshed/issues/227)) ([171b74d](https://github.com/Srinivasan-78/devshed/commit/171b74da539bf794ae9056c43321690af5c929e8))
+
 ## [0.7.2](https://github.com/Srinivasan-78/devshed/compare/v0.7.1...v0.7.2) (2026-12-18)
 
 
