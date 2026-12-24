@@ -1,7 +1,7 @@
 # Pinned so a fresh install a year from now builds the same backend. PyMuPDF in
 # particular moves things between releases, and an unpinned upgrade can break
 # main.py without a single line of it changing.
-fastapi==0.168.1
-uvicorn[standard]==0.57.0
-pymupdf==2.2
-python-multipart==0.0.34
+fastapi==0.168.4
+uvicorn[standard]==0.58.0
+pymupdf==2.3
+python-multipart==0.0.37
