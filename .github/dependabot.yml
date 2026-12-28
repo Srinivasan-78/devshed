@@ -31,7 +31,6 @@ updates:
       - "/ci-cost-optimizer"
       - "/doc2md-action"
       - "/multicloud-free-tier/api"
-      - "/self-healing-deployment/app"
       - "/study-brainrot-generator"
     schedule:
       interval: "weekly"

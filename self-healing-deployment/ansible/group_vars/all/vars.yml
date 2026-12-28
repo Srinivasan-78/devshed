@@ -20,6 +20,9 @@ health_timeout_seconds: 3
 health_backoff: 1.5
 health_max_response_ms: 1500
 deployment_log_path: "{{ playbook_dir }}/../deployment_log/deployments.json"
+# Health gate and log writer. Runs on the control node and is copied to every target,
+# so it must be a Linux build for their CPU (app/Dockerfile and releases provide a static one).
+selfheal_bin: "{{ playbook_dir }}/../../target/release/selfheal-rs"
 
 # Defaults for the deploy inputs. Overridden per-run with
 # `-e target_version=... -e force_fail=...` (extra vars win over group_vars).

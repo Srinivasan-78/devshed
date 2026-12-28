@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "self-healing-deployment/**"
+      - "Cargo.lock"
       - ".github/workflows/self-healing-deploy.yml"
   workflow_dispatch:
     inputs:
@@ -79,7 +80,8 @@ jobs:
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
-          context: self-healing-deployment/app
+          context: .
+          file: self-healing-deployment/app/Dockerfile
           push: true
           tags: |
             ${{ steps.image.outputs.repo }}:${{ github.sha }}
@@ -112,6 +114,21 @@ jobs:
       - name: Install Ansible
         run: pip install "ansible-core>=2.17,<2.19"
 
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The image is just the static selfheal-rs binary; the gate and the log use the same one.
+      - name: Take selfheal-rs out of the image
+        env:
+          IMAGE_REF: ${{ needs.build.outputs.image_ref }}
+        run: |
+          id="$(docker create "$IMAGE_REF")"
+          docker cp "$id:/selfheal-rs" "$RUNNER_TEMP/selfheal-rs"
+          docker rm "$id"
+
       - name: Deploy with self-healing gate
         env:
           TARGET_VERSION: ${{ needs.build.outputs.version }}
@@ -138,7 +155,8 @@ jobs:
           ansible-playbook -i inventory.ini deploy.yml "${vault_args[@]}" \
             -e "target_version=$TARGET_VERSION" \
             -e "image_ref=$IMAGE_REF" \
-            -e "force_fail=$FORCE_FAIL"
+            -e "force_fail=$FORCE_FAIL" \
+            -e "selfheal_bin=$RUNNER_TEMP/selfheal-rs"
 
       - name: Upload deployment log
         if: always()

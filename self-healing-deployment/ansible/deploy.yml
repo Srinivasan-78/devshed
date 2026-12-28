@@ -4,22 +4,28 @@
   gather_facts: false
 
   tasks:
+    # A missing or wrong-CPU binary would otherwise look like an unhealthy deploy
+    # and roll back a good version, so find out before any container is touched.
+    - name: Check that selfheal-rs runs on the target
+      ansible.builtin.script:
+        cmd: "{{ selfheal_bin }} --version"
+      changed_when: false
+
     - ansible.builtin.import_role:
         name: deploy
 
     - name: Run health validation gate
       # The app binds 127.0.0.1 on the target, so the gate must run there:
-      # `script` copies validate.py from the control node and runs it on the host.
+      # `script` copies selfheal-rs from the control node and runs it on the host.
       ansible.builtin.script:
         cmd: >-
-          {{ playbook_dir }}/../healthcheck/validate.py
+          {{ selfheal_bin }} validate
           --url http://127.0.0.1:{{ host_port_active }}{{ health_endpoint }}
           --retries {{ health_retries }}
           --delay {{ health_delay_seconds }}
           --timeout {{ health_timeout_seconds }}
           --backoff {{ health_backoff }}
           --max-response-ms {{ health_max_response_ms }}
-        executable: python3
       register: health_result
       when: deploy_started_ok | bool
       failed_when: false
@@ -50,8 +56,8 @@
         - name: Append success event to deployment log
           ansible.builtin.command:
             argv:
-              - python3
-              - "{{ playbook_dir }}/../scripts/log_event.py"
+              - "{{ selfheal_bin }}"
+              - log-event
               - --status
               - success
               - --version
@@ -74,8 +80,8 @@
         - name: Append rollback event to deployment log
           ansible.builtin.command:
             argv:
-              - python3
-              - "{{ playbook_dir }}/../scripts/log_event.py"
+              - "{{ selfheal_bin }}"
+              - log-event
               - --status
               - "{{ 'rollback' if (rollback_restored | bool) else 'failed' }}"
               - --version

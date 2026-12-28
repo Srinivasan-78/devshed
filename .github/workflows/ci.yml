@@ -30,7 +30,6 @@ jobs:
             ci-cost-optimizer/requirements.txt
             doc2md-action/requirements.txt
             multicloud-free-tier/api/requirements.txt
-            self-healing-deployment/app/requirements.txt
             study-brainrot-generator/requirements.txt
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
@@ -43,14 +42,13 @@ jobs:
             -r ci-cost-optimizer/requirements.txt \
             -r doc2md-action/requirements.txt \
             -r multicloud-free-tier/api/requirements.txt \
-            -r self-healing-deployment/app/requirements.txt \
             -r study-brainrot-generator/requirements.txt
       - name: Run Ruff checks
         run: ruff check .
       - name: Run pytest suite
         run: pytest -q
       - name: Compile-check all Python files
-        run: python -m compileall -q browser-pdf-tools ci-cost-optimizer/src ci-cost-optimizer/tests doc2md-action/src doc2md-action/tests multicloud-free-tier/api multicloud-free-tier/tests self-healing-deployment study-brainrot-generator/scripts study-brainrot-generator/tests
+        run: python -m compileall -q browser-pdf-tools ci-cost-optimizer/src ci-cost-optimizer/tests doc2md-action/src doc2md-action/tests multicloud-free-tier/api multicloud-free-tier/tests study-brainrot-generator/scripts study-brainrot-generator/tests
       - name: Validate JSON files
         run: python -c "import glob, json; [json.load(open(f, encoding='utf-8')) for f in glob.glob('**/*.json', recursive=True, include_hidden=True)]"
       - name: Validate YAML files

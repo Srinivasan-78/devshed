@@ -5,7 +5,6 @@ testpaths = [
   "ci-cost-optimizer/tests",
   "doc2md-action/tests",
   "multicloud-free-tier/tests",
-  "self-healing-deployment/tests",
   "study-brainrot-generator/tests",
 ]
 
