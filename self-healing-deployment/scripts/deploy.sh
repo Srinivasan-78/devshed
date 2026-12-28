@@ -14,45 +14,29 @@ CONTAINER_PORT="${CONTAINER_PORT:-8080}"
 HEALTH_ENDPOINT="${HEALTH_ENDPOINT:-/health}"
 [[ "$HEALTH_ENDPOINT" == /* ]] || HEALTH_ENDPOINT="/$HEALTH_ENDPOINT"
 LOG_PATH="${LOG_PATH:-$ROOT_DIR/deployment_log/deployments.json}"
-USE_RUST="${USE_RUST:-0}"
 
+# Resolved before anything is touched: the health gate and the log both need it.
 SELFHEAL_BIN=""
-if [[ "$USE_RUST" == "1" ]]; then
-  for candidate in \
-    "${SELFHEAL_RS_BIN:-}" \
-    "$(command -v selfheal-rs 2>/dev/null || true)" \
-    "$ROOT_DIR/rust/target/release/selfheal-rs" \
-    "$ROOT_DIR/../target/release/selfheal-rs"; do
-    if [[ -n "$candidate" && -x "$candidate" ]]; then
-      SELFHEAL_BIN="$candidate"
-      break
-    fi
-  done
-  if [[ -n "$SELFHEAL_BIN" ]]; then
-    echo "Using Rust fast path: $SELFHEAL_BIN"
-  else
-    echo "USE_RUST=1 set, but selfheal-rs binary not found; falling back to Python." >&2
+for candidate in \
+  "${SELFHEAL_RS_BIN:-}" \
+  "$(command -v selfheal-rs 2>/dev/null || true)" \
+  "$ROOT_DIR/../target/release/selfheal-rs"; do
+  if [[ -n "$candidate" && -x "$candidate" ]]; then
+    SELFHEAL_BIN="$candidate"
+    break
   fi
+done
+if [[ -z "$SELFHEAL_BIN" ]]; then
+  echo "selfheal-rs not found. Run 'cargo build --release --locked -p selfheal-rs', or point SELFHEAL_RS_BIN at the binary." >&2
+  exit 1
 fi
 
 run_log_event() {
-  if [[ -n "$SELFHEAL_BIN" ]]; then
-    "$SELFHEAL_BIN" log-event "$@"
-  else
-    python3 "$ROOT_DIR/scripts/log_event.py" "$@"
-  fi
-}
-
-run_validate() {
-  if [[ -n "$SELFHEAL_BIN" ]]; then
-    "$SELFHEAL_BIN" validate "$@"
-  else
-    python3 "$ROOT_DIR/healthcheck/validate.py" "$@"
-  fi
+  "$SELFHEAL_BIN" log-event "$@"
 }
 
 health_check() {
-  run_validate \
+  "$SELFHEAL_BIN" validate \
     --url "http://127.0.0.1:$HOST_PORT$HEALTH_ENDPOINT" \
     --retries 5 --delay 2 --timeout 3 --backoff 1.5 --max-response-ms 1500
 }
@@ -85,7 +69,7 @@ trap 'run_log_event --status failed --version "$TARGET_VERSION" --log-path "$LOG
 echo "=== Deploying $APP_NAME:$TARGET_VERSION ==="
 
 # 1. Build new image
-if ! docker build -t "$IMAGE_NAME:$TARGET_VERSION" "$ROOT_DIR/app"; then
+if ! docker build -t "$IMAGE_NAME:$TARGET_VERSION" -f "$ROOT_DIR/app/Dockerfile" "$ROOT_DIR/.."; then
   echo "Image build failed. Current deployment left untouched."
   run_log_event --status failed --version "$TARGET_VERSION" --log-path "$LOG_PATH" --reason "docker_build_failed" || true
   exit 1

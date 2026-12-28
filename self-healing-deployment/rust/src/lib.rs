@@ -109,7 +109,7 @@ fn is_healthy_payload(body: &Value) -> bool {
 /// A check is considered `ok` only when the HTTP status is 200 and the response
 /// body is a JSON object with `"status": "healthy"`.
 pub fn check_once(url: &str, timeout_secs: f64) -> HealthCheckResult {
-    let agent = ureq::Agent::new();
+    let agent = ureq::AgentBuilder::new().redirects(0).build();
     check_once_with_agent(&agent, url, timeout_secs)
 }
 
@@ -130,8 +130,10 @@ fn check_once_with_agent(agent: &ureq::Agent, url: &str, timeout_secs: f64) -> H
     match agent.get(url).timeout(timeout).call() {
         Ok(resp) => {
             let status = resp.status();
+            let raw = resp.into_string();
+            // Timed after the body, so a service that trickles its reply counts as slow.
             let elapsed_ms = round_one_decimal(start.elapsed().as_secs_f64() * 1000.0);
-            match resp.into_string() {
+            match raw {
                 Ok(raw) => match serde_json::from_str::<Value>(&raw) {
                     Ok(body) => {
                         let ok = status == 200 && is_healthy_payload(&body);
@@ -239,7 +241,11 @@ pub fn validate(
     if Duration::try_from_secs_f64(max_delay_secs).is_err() {
         return Err("--delay/--max-delay is too large".to_string());
     }
-    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+    // The gate requires a 200 from the endpoint itself, not from wherever it redirects.
+    let agent = ureq::AgentBuilder::new()
+        .timeout(timeout)
+        .redirects(0)
+        .build();
     let mut attempts = Vec::with_capacity(retries as usize);
     let mut wait = delay_secs;
 
@@ -355,36 +361,24 @@ fn append_log_event_locked(
     log_dir: &Path,
     event: DeployEvent,
 ) -> Result<usize, String> {
-    let mut events: Vec<DeployEvent> = if log_path.exists() {
+    // Existing entries stay raw JSON so fields this version does not know survive the rewrite.
+    let mut events: Vec<Value> = if log_path.exists() {
         let raw = fs::read_to_string(log_path)
             .map_err(|err| format!("failed to read log {}: {err}", log_path.display()))?;
-        let parsed: Value = match serde_json::from_str(&raw) {
-            Ok(val) => val,
-            Err(err) => {
+        match serde_json::from_str(&raw) {
+            Ok(Value::Array(list)) => list,
+            Ok(_) => {
                 let backup = backup_corrupt_file(log_path)?;
                 return Err(format!(
-                    "corrupt JSON in {} (backed up to {}): {err}",
+                    "expected JSON array in {} (backed up to {})",
                     log_path.display(),
                     backup.display()
                 ));
             }
-        };
-
-        if !parsed.is_array() {
-            let backup = backup_corrupt_file(log_path)?;
-            return Err(format!(
-                "expected JSON array in {} (backed up to {})",
-                log_path.display(),
-                backup.display()
-            ));
-        }
-
-        match serde_json::from_value::<Vec<DeployEvent>>(parsed) {
-            Ok(list) => list,
             Err(err) => {
                 let backup = backup_corrupt_file(log_path)?;
                 return Err(format!(
-                    "invalid deploy event entries in {} (backed up to {}): {err}",
+                    "corrupt JSON in {} (backed up to {}): {err}",
                     log_path.display(),
                     backup.display()
                 ));
@@ -394,7 +388,7 @@ fn append_log_event_locked(
         Vec::new()
     };
 
-    events.push(event);
+    events.push(serde_json::json!(event));
     let total_events = events.len();
 
     let serialized = serde_json::to_string_pretty(&events)
@@ -705,6 +699,61 @@ mod tests {
     }
 
     #[test]
+    fn check_once_reports_unreachable_host() {
+        let res = check_once("http://127.0.0.1:9/", 0.5);
+        assert!(!res.ok);
+        assert_eq!(res.http_status, None);
+        assert!(res.error.is_some());
+    }
+
+    /// Serves `response` once, pausing before the last byte.
+    fn spawn_raw_server(response: &'static str, pause: Duration) -> MockServer {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr").to_string();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _ = BufReader::new(&stream).read_line(&mut String::new());
+            let (head, tail) = response.as_bytes().split_at(response.len() - 1);
+            let _ = stream.write_all(head);
+            thread::sleep(pause);
+            let _ = stream.write_all(tail);
+        });
+        MockServer {
+            addr,
+            handle: Some(handle),
+        }
+    }
+
+    #[test]
+    fn validate_does_not_follow_redirects() {
+        let target = spawn_serve();
+        let response: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{target}/health\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .into_boxed_str(),
+        );
+        let server = spawn_raw_server(response, Duration::ZERO);
+        let summary = validate(&server.url("/health"), 1, 0.0, 1.0, 0.0, 2.0, 1500.0)
+            .expect("validate should return summary");
+        assert!(!summary.healthy);
+        assert_eq!(summary.attempts[0].http_status, Some(302));
+    }
+
+    #[test]
+    fn validate_counts_a_slow_body_as_latency() {
+        let server = spawn_raw_server(
+            "HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{\"status\":\"healthy\"}",
+            Duration::from_millis(300),
+        );
+        let summary = validate(&server.url("/health"), 1, 0.0, 1.0, 0.0, 2.0, 200.0)
+            .expect("validate should return summary");
+        assert!(!summary.healthy);
+        let error = summary.attempts[0].error.as_deref().unwrap_or("");
+        assert!(error.contains("exceeded threshold"), "{error}");
+    }
+
+    #[test]
     fn validate_recovers_after_retries() {
         let server = spawn_mock_server(3, |idx, _| {
             if idx < 2 {
@@ -790,6 +839,27 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].status, "success");
         assert_eq!(events[1].status, "rollback");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn append_log_event_keeps_existing_entries_untouched() {
+        let dir = temp_dir("keep");
+        let log_path = dir.join("deployments.json");
+        let old = serde_json::json!([
+            {"timestamp": "t", "version": 1, "status": "success", "commit": "abc"}
+        ]);
+        fs::write(&log_path, old.to_string()).expect("write old log");
+
+        let count = append_log_event(&log_path, DeployEvent::new("success", "2", None))
+            .expect("append to a log with unknown fields");
+        assert_eq!(count, 2);
+
+        let raw = fs::read_to_string(&log_path).expect("read log");
+        let events: Value = serde_json::from_str(&raw).expect("parse log");
+        assert_eq!(events[0], old[0]);
+        assert_eq!(events[1]["version"], "2");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -886,11 +956,32 @@ mod tests {
     }
 
     fn spawn_serve() -> std::net::SocketAddr {
+        spawn_serve_with(false)
+    }
+
+    fn spawn_serve_with(force_fail: bool) -> std::net::SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
         // serve_on loops forever; the detached thread ends with the test process.
-        thread::spawn(move || serve_on(listener, "1.0.0", false));
+        thread::spawn(move || serve_on(listener, "1.0.0", force_fail));
         addr
+    }
+
+    #[test]
+    fn serve_answers_every_endpoint() {
+        let addr = spawn_serve();
+        let get = |path: &str| check_once(&format!("http://{addr}{path}"), 2.0);
+
+        let root = get("/").body.expect("root body");
+        assert_eq!(root["service"], "demo-service");
+        assert_eq!(get("/version").body.expect("body")["version"], "1.0.0");
+        assert!(get("/health?probe=1").ok);
+        assert_eq!(get("/nope").http_status, Some(404));
+
+        let failing = spawn_serve_with(true);
+        let res = check_once(&format!("http://{failing}/health"), 2.0);
+        assert_eq!(res.http_status, Some(500));
+        assert!(!res.ok);
     }
 
     #[test]

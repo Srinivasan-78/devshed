@@ -13,7 +13,6 @@ Thank you for considering contributing!
      -r ci-cost-optimizer/requirements.txt \
      -r doc2md-action/requirements.txt \
      -r multicloud-free-tier/api/requirements.txt \
-     -r self-healing-deployment/app/requirements.txt \
      -r study-brainrot-generator/requirements.txt
    ```
 4. Run tests and local lint checks before opening a PR:
