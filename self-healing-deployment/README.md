@@ -44,15 +44,26 @@ at step 2.
 
 | Piece | What it is | What it does |
 |---|---|---|
-| `app/` | A tiny web service (Python + FastAPI) | The thing being deployed. Has a `/health` page that says whether it is OK. |
-| `healthcheck/validate.py` | A Python script | The inspector. Knocks on `/health`, decides healthy or not, exits `0` or `1`. |
+| `rust/` | One small Rust program, `selfheal-rs` | Three commands, below. |
+| `selfheal-rs serve` | A tiny web service | The thing being deployed. Has a `/health` page that says whether it is OK. `app/Dockerfile` packs it into an image. |
+| `selfheal-rs validate` | A health checker | The inspector. Knocks on `/health`, decides healthy or not, exits `0` or `1`. |
 | `scripts/deploy.sh` | A shell script | Lightweight deployment mover. Starts, stops, renames, health-checks, and restores containers. |
 | `ansible/` | Ansible playbook + two roles | Alternative mover. Orchestrates container transitions via Ansible. |
-| `scripts/log_event.py` | A Python script | The diary. Appends one line per deployment to a JSON file. |
+| `selfheal-rs log-event` | A log writer | The diary. Appends one line per deployment to a JSON file. |
 | `dashboard/index.html` | A single HTML page | Draws the diary as a colour-coded timeline. |
 | `.github/workflows/self-healing-deploy.yml` (monorepo root) | A GitHub Actions workflow | The button. Runs the Ansible deploy in the cloud and uploads that run's log as an artifact. |
 
 Nothing needs to be installed locally. It all runs inside GitHub Actions.
+
+To run it yourself you need the `selfheal-rs` binary, any of these ways:
+
+- Download `selfheal-rs-linux-x86_64` from the
+  [latest release](https://github.com/Srinivasan-78/devshed/releases/latest)
+  (releases after v0.7.2) and `chmod +x` it.
+- `cargo build --release --locked -p selfheal-rs` in the repository root, which writes
+  `target/release/selfheal-rs`. `deploy.sh` and Ansible look there by default.
+- `docker build -f self-healing-deployment/app/Dockerfile -o out .` in the repository root,
+  for a static Linux binary without installing Rust.
 
 ---
 
@@ -61,12 +72,12 @@ Nothing needs to be installed locally. It all runs inside GitHub Actions.
 ```mermaid
 flowchart TD
     A[Push to main under self-healing-deployment/,<br/>or click Run workflow] --> B[GitHub Actions starts a fresh machine]
-    B --> B2[Build job: build app/ and push it to GHCR]
+    B --> B2[Build job: build app/Dockerfile and push it to GHCR]
     B2 --> C[Ansible: docker pull the image on each target host]
     C -->|pull failed| Z1[Nothing was touched.<br/>Old version still serving.<br/>Log failed, fail the run]
     C -->|pull OK| D[Stop the current version<br/>and rename it previous]
     D --> E[Start the new version on 127.0.0.1:8080<br/>named active]
-    E --> F[Health gate: validate.py knocks on /health]
+    E --> F[Health gate: selfheal-rs validate knocks on /health]
     F -->|HTTP 200 + status healthy + fast enough| G[Delete the previous container<br/>Log success]
     F -->|anything else, after all retries| H[Rollback role]
     H --> I{Is there a previous<br/>container to restore?}
@@ -89,7 +100,7 @@ X is the correct outcome.
 
 A plain `curl` check is not enough. A service can return HTTP 200 while being
 completely broken, or while being so slow that it is useless. So
-`healthcheck/validate.py` requires **all three** of these to pass:
+`selfheal-rs validate` requires **all three** of these to pass:
 
 ```mermaid
 flowchart LR
@@ -119,13 +130,14 @@ Any attempt that passes stops the loop straight away and exits `0`.
 Run it by hand against anything:
 
 ```bash
-python3 healthcheck/validate.py \
+selfheal-rs validate \
   --url http://127.0.0.1:8080/health \
   --retries 5 --delay 2 --timeout 3 --backoff 1.5 --max-response-ms 1500
 ```
 
 It prints a JSON report of every attempt, and its **exit code** is the answer
-the pipeline acts on: `0` = healthy, `1` = unhealthy.
+the pipeline acts on: `0` = healthy, `1` = unhealthy, `2` = bad arguments.
+Redirects are not followed: the endpoint itself has to answer 200.
 
 ---
 
@@ -212,10 +224,11 @@ the recovery path works, on demand, without waiting for a real outage.
 Running the service on its own, if you do have Docker:
 
 ```bash
-docker build -t demo-service:v1 app/
+# from the repository root
+docker build -t demo-service:v1 -f self-healing-deployment/app/Dockerfile .
 docker run --rm -p 8080:8080 -e APP_VERSION=v1 demo-service:v1
 curl localhost:8080/health
-# {"status":"healthy","version":"v1","uptime_seconds":3.1}
+# {"status":"healthy","uptime_seconds":3.1,"version":"v1"}
 
 # and the broken version:
 docker run --rm -p 8081:8080 -e FORCE_FAIL=true demo-service:v1
@@ -231,7 +244,7 @@ is slow to boot and exercise the health gate's retry loop.
 
 CI never builds on the target. The workflow has two jobs:
 
-1. **build** (`packages: write`) builds `app/`, pushes it to
+1. **build** (`packages: write`) builds `app/Dockerfile`, pushes it to
    `ghcr.io/<owner, lowercased>/demo-service` tagged with the commit SHA and the
    version (`target_version` input, else the SHA), and outputs the pushed digest.
 2. **deploy** (`packages: read`) runs Ansible with
@@ -244,15 +257,18 @@ Where each step runs:
 | Step | Runs on | Why |
 |---|---|---|
 | `docker pull` / `run` / `stop` / `rename` | target host | that is where the containers live |
-| `validate.py` (health gate) | target host, copied there by `ansible.builtin.script` | the app binds `127.0.0.1` on the host, so nothing else can reach it |
-| `log_event.py` | control node (`delegate_to: localhost`) | the log is uploaded as the run's artifact from there |
+| `selfheal-rs validate` (health gate) | target host, copied there by `ansible.builtin.script` | the app binds `127.0.0.1` on the host, so nothing else can reach it |
+| `selfheal-rs log-event` | control node (`delegate_to: localhost`) | the log is uploaded as the run's artifact from there |
 
 Rollback needs no image transfer: the previous container (and the image it was
 created from) is still on the host, so it is renamed back and restarted.
 
-Requirements on each target host: Docker, `python3` (3.10+, for Ansible and
-`validate.py`), and SSH access for the user Ansible connects as (in the
-`docker` group). Swap the inventory for your hosts, e.g.:
+The control node takes `selfheal-rs` from `selfheal_bin` and runs that same file on
+the targets, so both must be Linux on the same CPU type. The playbook checks that it
+runs on each target before it touches a container.
+
+Requirements on each target host: Docker, `python3` (for Ansible itself), and SSH
+access for the user Ansible connects as (in the `docker` group). Swap the inventory for your hosts, e.g.:
 
 ```ini
 [demo]
@@ -270,8 +286,9 @@ environment secret loaded into `ssh-agent` before `ansible-playbook`).
 Running locally:
 
 ```bash
+cargo build --release --locked -p selfheal-rs   # or pass -e selfheal_bin=/path/to/selfheal-rs
 cd ansible
-# Local dev: no image_ref, target is localhost -> builds app/ on this machine
+# Local dev: no image_ref, target is localhost -> builds app/Dockerfile on this machine
 ansible-playbook -i inventory.ini deploy.yml -e target_version=v1
 
 # Real hosts: pull a pushed image (export REGISTRY_USERNAME/PASSWORD if private)
@@ -299,16 +316,18 @@ All tunable values live in one place, `ansible/group_vars/all/vars.yml`:
 | `health_timeout_seconds` | `3` | Give up on a single request after this long |
 | `health_max_response_ms` | `1500` | Slower than this counts as unhealthy |
 | `target_version` / `force_fail` | `v1` / `false` | Defaults, overridden per run with `-e` |
-| `image_ref` | `""` | Registry image every host pulls (CI passes `ghcr.io/<owner>/demo-service@sha256:...`). Empty = build `app/` locally, allowed only for `ansible_connection=local` hosts |
+| `image_ref` | `""` | Registry image every host pulls (CI passes `ghcr.io/<owner>/demo-service@sha256:...`). Empty = build `app/Dockerfile` locally, allowed only for `ansible_connection=local` hosts |
+| `selfheal_bin` | `target/release/selfheal-rs` | The binary that checks health and writes the log |
 | `registry_username` / `registry_password` | env `REGISTRY_USERNAME` / `REGISTRY_PASSWORD` | Optional `docker login` on each host before the pull (`no_log`), followed by `docker logout`. Leave empty for a public image |
 
 `scripts/deploy.sh` reads the same knobs from the environment (`HOST_PORT`,
-`CONTAINER_PORT`, ...) plus two resource caps:
+`CONTAINER_PORT`, ...) plus:
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `CONTAINER_MEMORY_LIMIT` | `256m` | `docker run --memory` for the active container |
 | `CONTAINER_CPU_LIMIT` | `0.5` | `docker run --cpus` for the active container |
+| `SELFHEAL_RS_BIN` | `selfheal-rs` on `PATH`, then `target/release/` | Path to the `selfheal-rs` binary |
 
 Secrets are kept separately in `ansible/group_vars/all/vault.yml` (under
 `all/` so they apply to every host; a top-level `group_vars/vault.yml` would
@@ -329,9 +348,9 @@ ignores. To turn on rollback alerts:
 ## Repo layout
 
 ```
-app/
-  main.py                     FastAPI service: /, /health, /version
-  Dockerfile                  Builds it
+app/Dockerfile                Builds the service image (just the static binary)
+rust/                         selfheal-rs: serve, validate, log-event, and their tests
+scripts/deploy.sh             The shell alternative to the playbook
 ansible/
   deploy.yml                  The orchestrator: deploy → health gate → rollback
   inventory.ini               Which hosts to target (localhost, for the demo)
@@ -339,8 +358,6 @@ ansible/
   group_vars/all/vault.yml.example  Secrets template (copy, encrypt, commit)
   roles/deploy/               Pull (or build locally), demote the old version, start the new one
   roles/rollback/             Restore the last-known-good version
-healthcheck/validate.py       The health gate (HTTP + body + latency + retries)
-scripts/log_event.py          Appends one event to the deployment log
 deployment_log/deployments.json  The log itself
 dashboard/index.html          The timeline
 ../.github/workflows/

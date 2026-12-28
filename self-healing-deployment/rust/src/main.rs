@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::path::PathBuf;
 use std::process;
 
@@ -65,12 +66,22 @@ enum Commands {
         #[arg(long, env = "APP_VERSION", default_value = "unknown")]
         version: String,
         /// Force /health to return HTTP 500 for chaos testing.
-        #[arg(long, env = "FORCE_FAIL", default_value_t = false)]
+        #[arg(long, env = "FORCE_FAIL", default_value_t = false, value_parser = parse_force_fail)]
         force_fail: bool,
         /// Simulated startup delay in seconds before binding the listener.
-        #[arg(long, env = "STARTUP_DELAY", default_value_t = 0.0)]
+        #[arg(long, env = "STARTUP_DELAY", default_value_t = 0.0, value_parser = parse_startup_delay)]
         startup_delay: f64,
     },
+}
+
+// Both arrive as container env vars. Ansible renders booleans as `True`/`False` and an unset
+// shell variable as an empty string; neither may stop the service from starting.
+fn parse_force_fail(raw: &str) -> Result<bool, Infallible> {
+    Ok(raw.eq_ignore_ascii_case("true"))
+}
+
+fn parse_startup_delay(raw: &str) -> Result<f64, Infallible> {
+    Ok(raw.trim().parse().unwrap_or(0.0))
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -123,9 +134,10 @@ fn main() {
                     process::exit(1);
                 }
             }
+            // 1 means "unhealthy" to callers; a bad argument is a usage error, as in clap.
             Err(err) => {
                 eprintln!("Error: {err}");
-                process::exit(1);
+                process::exit(2);
             }
         },
         Commands::LogEvent {
@@ -159,6 +171,23 @@ fn main() {
                 eprintln!("Error: {err}");
                 process::exit(1);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_settings_tolerate_odd_env_values() {
+        assert_eq!(parse_force_fail("True"), Ok(true));
+        for raw in ["", "False", "0", "junk"] {
+            assert_eq!(parse_force_fail(raw), Ok(false), "{raw:?}");
+        }
+        assert_eq!(parse_startup_delay("0.25"), Ok(0.25));
+        for raw in ["", "not-a-number"] {
+            assert_eq!(parse_startup_delay(raw), Ok(0.0), "{raw:?}");
         }
     }
 }

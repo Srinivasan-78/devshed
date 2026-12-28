@@ -6,7 +6,7 @@ Unified 7-in-1 developer & SRE utility suite (Python, Rust, TypeScript/JS, Terra
 
 1. **Browser PDF Tools** (`browser-pdf-tools/`) — Merge, split, rotate, watermark, redact, and rearrange PDFs client-side, with optional PyMuPDF text editing and Doc2MD handoff.
 2. **Doc2MD** (`doc2md-action/`) — Convert documents to Markdown and token-budgeted `llms.txt` / `llms-full.txt` bundles in the browser, via GitHub Action, or with the Rust CLI (`doc2md-rs`).
-3. **Self-Healing Deployment** (`self-healing-deployment/`) — Blue/green deployment pipeline, live SRE KPIs & rollback dashboard, and Rust health/logging CLI (`selfheal-rs`).
+3. **Self-Healing Deployment** (`self-healing-deployment/`) — Blue/green deployment pipeline, live SRE KPIs & rollback dashboard, all run by one Rust binary (`selfheal-rs`).
 4. **Multi-Cloud Free Tier** (`multicloud-free-tier/`) — Provision and monitor free-tier servers with TTL auto-expiry across AWS, GCP, Azure, and Oracle Cloud.
 5. **Study Brainrot Generator** (`study-brainrot-generator/`) — Generate short vertical captioned study videos from Wikipedia topics or local Markdown/text files.
 6. **Minecraft Server GitOps** (`minecraft-server-gitops/`) — Declarative 24/7 Minecraft server management via Git, `server.properties` validator, verified backups, and Rust ops CLI (`mc-gitops-rs`).
@@ -43,7 +43,6 @@ python -m pip install pytest==9.2.0 httpx==0.28.1 ruff==0.17.6 pyyaml==6.0.4 \
   -r ci-cost-optimizer/requirements.txt \
   -r doc2md-action/requirements.txt \
   -r multicloud-free-tier/api/requirements.txt \
-  -r self-healing-deployment/app/requirements.txt \
   -r study-brainrot-generator/requirements.txt
 ```
 

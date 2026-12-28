@@ -30,7 +30,8 @@
   ansible.builtin.command:
     argv: >-
       {{ [ 'docker', 'pull', image_ref ] if image_ref | length > 0
-         else [ 'docker', 'build', '-t', deploy_image, playbook_dir ~ '/../app' ] }}
+         else [ 'docker', 'build', '-t', deploy_image,
+                '-f', playbook_dir ~ '/../app/Dockerfile', playbook_dir ~ '/../..' ] }}
   register: build_result
   failed_when: false
   changed_when: build_result.rc == 0
