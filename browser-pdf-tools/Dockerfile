@@ -1,5 +1,5 @@
 # Digest from `docker buildx imagetools inspect python:3.15-slim` (2026-12-19); bump tag and digest together.
-FROM python:3.15-slim@sha256:5983850b940f437e4bd323858be75fbdcca783d988d0101e4de0b7f4c56d74f5
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 RUN useradd --create-home --shell /bin/bash appuser
 WORKDIR /app
