@@ -109,12 +109,6 @@ fn is_healthy_payload(body: &Value) -> bool {
 /// A check is considered `ok` only when the HTTP status is 200 and the response
 /// body is a JSON object with `"status": "healthy"`.
 pub fn check_once(url: &str, timeout_secs: f64) -> HealthCheckResult {
-    let agent = ureq::AgentBuilder::new().redirects(0).build();
-    check_once_with_agent(&agent, url, timeout_secs)
-}
-
-fn check_once_with_agent(agent: &ureq::Agent, url: &str, timeout_secs: f64) -> HealthCheckResult {
-    let start = Instant::now();
     let Ok(timeout) = Duration::try_from_secs_f64(timeout_secs.max(0.001)) else {
         return HealthCheckResult {
             ok: false,
@@ -126,11 +120,28 @@ fn check_once_with_agent(agent: &ureq::Agent, url: &str, timeout_secs: f64) -> H
             retry_in_seconds: None,
         };
     };
+    check_once_with_agent(&health_agent(timeout), url)
+}
 
-    match agent.get(url).timeout(timeout).call() {
-        Ok(resp) => {
-            let status = resp.status();
-            let raw = resp.into_string();
+fn health_agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        // The gate requires a 200 from the endpoint itself, not from wherever it redirects.
+        .max_redirects(0)
+        // A 4xx/5xx is a result to report, not a transport error.
+        .http_status_as_error(false)
+        // ureq reads HTTP_PROXY by default, but the gate must test the host it was given.
+        .proxy(None)
+        .build()
+        .into()
+}
+
+fn check_once_with_agent(agent: &ureq::Agent, url: &str) -> HealthCheckResult {
+    let start = Instant::now();
+    match agent.get(url).call() {
+        Ok(mut resp) if resp.status().as_u16() < 400 => {
+            let status = resp.status().as_u16();
+            let raw = resp.body_mut().read_to_string();
             // Timed after the body, so a service that trickles its reply counts as slow.
             let elapsed_ms = round_one_decimal(start.elapsed().as_secs_f64() * 1000.0);
             match raw {
@@ -173,11 +184,13 @@ fn check_once_with_agent(agent: &ureq::Agent, url: &str, timeout_secs: f64) -> H
                 },
             }
         }
-        Err(ureq::Error::Status(code, resp)) => {
+        Ok(mut resp) => {
+            let code = resp.status().as_u16();
             let elapsed_ms = round_one_decimal(start.elapsed().as_secs_f64() * 1000.0);
-            let status_text = resp.status_text().to_string();
+            let status_text = resp.status().canonical_reason().unwrap_or_default();
             let body = resp
-                .into_string()
+                .body_mut()
+                .read_to_string()
                 .ok()
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok());
             HealthCheckResult {
@@ -190,7 +203,7 @@ fn check_once_with_agent(agent: &ureq::Agent, url: &str, timeout_secs: f64) -> H
                 retry_in_seconds: None,
             }
         }
-        Err(ureq::Error::Transport(err)) => HealthCheckResult {
+        Err(err) => HealthCheckResult {
             ok: false,
             http_status: None,
             elapsed_ms: None,
@@ -241,16 +254,12 @@ pub fn validate(
     if Duration::try_from_secs_f64(max_delay_secs).is_err() {
         return Err("--delay/--max-delay is too large".to_string());
     }
-    // The gate requires a 200 from the endpoint itself, not from wherever it redirects.
-    let agent = ureq::AgentBuilder::new()
-        .timeout(timeout)
-        .redirects(0)
-        .build();
+    let agent = health_agent(timeout);
     let mut attempts = Vec::with_capacity(retries as usize);
     let mut wait = delay_secs;
 
     for attempt in 1..=retries {
-        let mut result = check_once_with_agent(&agent, url, timeout_secs);
+        let mut result = check_once_with_agent(&agent, url);
         result.attempt = Some(attempt);
 
         if result.ok {
