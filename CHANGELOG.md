@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.0](https://github.com/Srinivasan-78/devshed/compare/v0.7.2...v0.8.0) (2026-12-28)
+
+
+### Features
+
+* **self-healing:** run the whole tool on selfheal-rs, drop Python ([#238](https://github.com/Srinivasan-78/devshed/issues/238)) ([b545149](https://github.com/Srinivasan-78/devshed/commit/b5451490437c3054e64bcb1a6e22d86a2b0f1b3f))
+
+
+### Bug Fixes
+
+* close gaps from review of [#222](https://github.com/Srinivasan-78/devshed/issues/222)-[#224](https://github.com/Srinivasan-78/devshed/issues/224) ([#225](https://github.com/Srinivasan-78/devshed/issues/225)) ([cdd680a](https://github.com/Srinivasan-78/devshed/commit/cdd680a512c4da7d30dd7147a1d4ba5b1a2a7c58))
+* production-readiness audit fixes ([#227](https://github.com/Srinivasan-78/devshed/issues/227)) ([171b74d](https://github.com/Srinivasan-78/devshed/commit/171b74da539bf794ae9056c43321690af5c929e8))
+
 ## [0.7.2](https://github.com/Srinivasan-78/devshed/compare/v0.7.1...v0.7.2) (2026-12-18)
 
 
