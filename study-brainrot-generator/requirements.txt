@@ -2,5 +2,5 @@
 #   uv pip compile requirements.txt --generate-hashes --python-version 3.12 --python-platform x86_64-unknown-linux-gnu -o requirements.lock
 google-genai~=3.12.0
 openai~=3.76.1
-edge-tts~=7.4.2
+edge-tts~=7.4.3
 requests~=2.34.2
